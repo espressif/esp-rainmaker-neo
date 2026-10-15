@@ -230,15 +230,16 @@ The `node_ts_batch_rule` subscribes to
   "topic_name": "group-1",
   "payload": {
     "data": [
-      {"k": "temperature", "dt": "float", "t": 1743656583, "v": 25.5, "tz": "UTC"},
-      {"k": "energy", "dt": "int", "t": 1743656583, "v": 42, "cumulative": true}
+      {"k": "temperature", "dt": "float", "t": 1743656583000, "v": 25.5, "tz": "UTC"},
+      {"k": "energy", "dt": "int", "t": 1743656583000, "v": 42, "cumulative": true}
     ]
   }
 }
 ```
 
 Each point uses the same `k`, `dt`, `t`, `v`, optional `tz`, and optional
-`cumulative` fields as a single-point message. `dt` must be `bool`, `int`,
+`cumulative` fields as a single-point message, with `t` in Unix
+**milliseconds** like the firmware sends it (§2.4). `dt` must be `bool`, `int`,
 `float`, or `string`, and `v` must match it. The Lambda validates the whole
 MQTT batch before writing, so a validation error does not partially persist
 that message. Valid points are written to `raw_ts_data` with DynamoDB

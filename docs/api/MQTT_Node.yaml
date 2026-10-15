@@ -1184,14 +1184,14 @@ components:
           payload:
             k: "Sensor.Temperature"
             dt: "float"
-            t: 1743656583
+            t: 1743656583000
             v: 25.5
             tz: "Asia/Kolkata"
         - name: Energy meter (cumulative, default — device.param)
           payload:
             k: "Meter.Energy"
             dt: "float"
-            t: 1743656583
+            t: 1743656583000
             v: 1523.7
             cumulative: true
             tz: "UTC"
@@ -1219,12 +1219,12 @@ components:
             data:
               - k: "Sensor.Temperature"
                 dt: "float"
-                t: 1743656583
+                t: 1743656583000
                 v: 25.5
                 tz: "UTC"
               - k: "Sensor.Humidity"
                 dt: "float"
-                t: 1743656583
+                t: 1743656583000
                 v: 60.2
                 tz: "UTC"
 
@@ -1552,8 +1552,8 @@ components:
         t:
           type: integer
           format: int64
-          description: Unix timestamp in seconds (UTC)
-          example: 1743656583
+          description: Unix timestamp in milliseconds (UTC)
+          example: 1743656583000
         v:
           description: Parameter value; its JSON type must match `dt`
           example: 25.5

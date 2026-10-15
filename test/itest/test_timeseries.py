@@ -5,6 +5,7 @@
 import calendar
 import os
 import time
+from datetime import datetime
 
 import boto3
 import pytest
@@ -132,7 +133,7 @@ def test_timeseries_comprehensive(associated_device, basic_ingest):
         {"name": "batch_humidity", "dt": "float", "value": 62.4, "cumulative": False},
         {"name": "batch_count", "dt": "int", "value": 84, "cumulative": False},
     ]
-    batch_timestamp = int(time.time())
+    batch_timestamp = int(time.time() * 1000)
     batch_points = [
         {
             "k": data_point["name"],
@@ -231,6 +232,26 @@ def test_timeseries_comprehensive(associated_device, basic_ingest):
     # Execute basic validation with retry
     print("🔄 Executing basic timeseries validation with retry logic...")
     assert retry_validation(validate_basic_timeseries_data), "Basic timeseries data validation failed after retries"
+
+    def validate_batch_timestamp_units():
+        """Batch points must be found by a millisecond range query and bucketed into the windows that contain them."""
+        batch_epoch_s = batch_timestamp / 1000
+        for data_point in batch_test_data:
+            path, data_type = data_point["name"], data_point["dt"]
+            response = test_user1.get_node_timeseries_raw(group_id, device_thing_name, path, data_type,
+                                                          start_time=batch_timestamp - 60000, end_time=batch_timestamp + 60000)
+            assert any(entry["ts"] == batch_timestamp for entry in response["data"]), f"Raw range query should return {path}"
+
+            for window in ["hourly", "daily", "monthly"]:
+                response = test_user1.get_node_timeseries_current_aggregates(group_id, device_thing_name, path, data_type, window=window)
+                aggregate = response["aggregates"][0]
+                window_start = datetime.fromisoformat(aggregate["window_start"].replace("Z", "+00:00")).timestamp()
+                window_end = datetime.fromisoformat(aggregate["window_end"].replace("Z", "+00:00")).timestamp()
+                assert window_start <= batch_epoch_s < window_end, f"{path} {window} window should contain the batch timestamp"
+            print(f"✅ Validated batch timestamp units for {path}")
+
+    print("🔄 Validating batch timestamp units...")
+    assert retry_validation(validate_batch_timestamp_units), "Batch timestamp unit validation failed after retries"
 
     # PART 3: COMPREHENSIVE REST API TESTING
     print("🔍 Part 3: Comprehensive REST API testing...")
@@ -785,7 +806,7 @@ BATCH_INGEST_TIMEOUT_S = 90
 
 
 def _batch(param_key, start, count):
-    return [{"k": param_key, "dt": PARAM_DT, "tz": "UTC", "t": start + i, "v": float(i), "cumulative": False}
+    return [{"k": param_key, "dt": PARAM_DT, "tz": "UTC", "t": start + i * 1000, "v": float(i), "cumulative": False}
             for i in range(count)]
 
 
@@ -795,12 +816,12 @@ def test_a_refused_batch_write_stores_nothing_after_it(associated_device):
     assert connect_device_with_retry(device), "failed to connect device"
     device.get_group_info()
     node_id = device.node_thing_name
-    now = int(time.time())
+    now_ms = int(time.time() * 1000)
 
-    refused = _batch(REFUSED_KEY, now - 1000, 1)
-    assert device.publish_timeseries_batch(refused + _batch("behindrefused", now - 900, POINTS_BEHIND_REFUSED))
+    refused = _batch(REFUSED_KEY, now_ms - 1_000_000, 1)
+    assert device.publish_timeseries_batch(refused + _batch("behindrefused", now_ms - 900_000, POINTS_BEHIND_REFUSED))
     # The same shape without the refused point, so a dead pipeline or a bad payload cannot pass.
-    assert device.publish_timeseries_batch(_batch("control", now - 900, POINTS_BEHIND_REFUSED))
+    assert device.publish_timeseries_batch(_batch("control", now_ms - 900_000, POINTS_BEHIND_REFUSED))
 
     deadline = time.time() + BATCH_INGEST_TIMEOUT_S
     while _row_count(RAW_TABLE, node_id, "control") < POINTS_BEHIND_REFUSED and time.time() < deadline:

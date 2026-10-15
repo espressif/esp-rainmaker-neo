@@ -1068,7 +1068,7 @@ class Device:
     def publish_timeseries_batch(self, data_points, basic_ingest=True):
         """Publish multiple independently queryable timeseries points in one MQTT message.
 
-        Each item must contain ``k``, ``dt``, ``t`` (Unix seconds), and
+        Each item must contain ``k``, ``dt``, ``t`` (Unix milliseconds), and
         ``v``. Device-side publishing is limited to 100 items per message.
         """
         if not isinstance(data_points, list) or not data_points:
