@@ -7,8 +7,7 @@ package alexa_skill
 import (
 	"context"
 	"encoding/json"
-
-	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
+	"strconv"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
@@ -16,6 +15,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/parallel"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	rmngctx "github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
@@ -287,7 +287,7 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]Capab
 	}
 
 	for _, param := range device.Params {
-		capabilities := GetAVSCapabilities(&param.Type, &device.Type)
+		capabilities := GetCapabilitiesForParam(param)
 		for _, capability := range capabilities {
 			// Add mapping between capability interface and parameter name
 			switch capability.Interface {
@@ -301,6 +301,11 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]Capab
 				cookie["paramMap_ColorTemperatureController"] = param.ID
 			case "Alexa.ToggleController":
 				cookie["paramMap_ToggleController"] = param.ID
+			case "Alexa.RangeController":
+				cookie["paramMap_RangeController"] = param.ID
+				// Alexa's schema allows only string cookie values.
+				cookie["rangeMin"] = strconv.Itoa(capability.Configuration.SupportedRange.MinimumValue)
+				cookie["rangeMax"] = strconv.Itoa(capability.Configuration.SupportedRange.MaximumValue)
 			case "Alexa.ModeController":
 				cookie["paramMap_ModeController"] = param.ID
 			}

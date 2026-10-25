@@ -35,3 +35,9 @@ func (r *ContextPropertyList) AddCtxProperty(nameSpace, name string, value inter
 		UncertaintyInMilliseconds: 0,
 	})
 }
+
+// AddInstanceCtxProperty reports a Toggle or Range property, which Alexa matches to its capability by instance.
+func (r *ContextPropertyList) AddInstanceCtxProperty(nameSpace, instance, name string, value interface{}) {
+	r.AddCtxProperty(nameSpace, name, value)
+	(*r)[len(*r)-1].Instance = instance
+}

@@ -1581,6 +1581,7 @@ var _ = Describe("GVA Action", func() {
 		})
 
 		It("should return FanSpeed trait for speed parameter", func() {
+			min, max := 1, 5
 			device := config.NodeCfgDevice{
 				ID:   "Fan",
 				Type: "esp.device.fan",
@@ -1589,6 +1590,7 @@ var _ = Describe("GVA Action", func() {
 						ID:       "Speed",
 						Type:     "esp.param.speed",
 						DataType: "int",
+						Bounds:   &config.NodeCfgParamBounds{Min: &min, Max: &max},
 					},
 				},
 			}
@@ -1601,6 +1603,43 @@ var _ = Describe("GVA Action", func() {
 			Expect(attributes).To(HaveKey("availableFanSpeeds"))
 			fanSpeeds := attributes["availableFanSpeeds"].(map[string]interface{})
 			Expect(fanSpeeds["ordered"]).To(Equal(true))
+			// Speed names are the device's own values, so a SetFanSpeed name maps straight back to the param.
+			speeds := fanSpeeds["speeds"].([]map[string]interface{})
+			Expect(speeds).To(HaveLen(5))
+			Expect(speeds[0]["speed_name"]).To(Equal("1"))
+			Expect(speeds[4]["speed_name"]).To(Equal("5"))
+		})
+
+		It("should drive a speed parameter without bounds by percent", func() {
+			device := config.NodeCfgDevice{
+				ID:     "Fan",
+				Type:   "esp.device.fan",
+				Params: []config.NodeCfgDeviceParam{{ID: "Speed", Type: "esp.param.speed", DataType: "int"}},
+			}
+
+			_, attributes, _ := gva.GetDeviceCapabilities(device, groupID)
+
+			Expect(attributes["supportsFanSpeedPercent"]).To(Equal(true))
+			Expect(attributes).NotTo(HaveKey("availableFanSpeeds"))
+		})
+
+		It("should return Toggles trait for a bool direction parameter only", func() {
+			// The SDK's standard direction is an int (forward/reverse); the fan example's Swing is a bool.
+			device := config.NodeCfgDevice{
+				ID:   "Fan",
+				Type: "esp.device.fan",
+				Params: []config.NodeCfgDeviceParam{
+					{ID: "Swing", Type: "esp.param.direction", DataType: "bool"},
+					{ID: "Direction", Type: "esp.param.direction", DataType: "int"},
+				},
+			}
+
+			traits, attributes, customData := gva.GetDeviceCapabilities(device, groupID)
+
+			Expect(traits).To(Equal([]string{gva.TraitToggles}))
+			Expect(customData["paramMap_Toggles"]).To(Equal("Swing"))
+			toggles := attributes["availableToggles"].([]map[string]interface{})
+			Expect(toggles[0]["name"]).To(Equal("Swing"))
 		})
 
 		It("should return TemperatureSetting trait for temperature parameter", func() {
@@ -2006,14 +2045,23 @@ var _ = Describe("GVA Action", func() {
 				"paramMap_FanSpeed": "speed",
 			}
 			deviceData := map[string]interface{}{
-				"speed": float64(50),
+				"speed": float64(4),
 			}
 
 			state, err := gva.GenerateGVAStateReport(customData, deviceData)
 			Expect(err).To(BeNil())
 			Expect(state["online"]).To(Equal(true))
-			Expect(state["currentFanSpeedPercent"]).To(Equal(50))
-			Expect(state["currentFanSpeedSetting"]).To(Equal("medium"))
+			Expect(state["currentFanSpeedPercent"]).To(Equal(4))
+			Expect(state["currentFanSpeedSetting"]).To(Equal("4"))
+		})
+
+		It("should report Toggles state", func() {
+			customData := map[string]interface{}{"paramMap_Toggles": "Swing"}
+			deviceData := map[string]interface{}{"Swing": true}
+
+			state, err := gva.GenerateGVAStateReport(customData, deviceData)
+			Expect(err).To(BeNil())
+			Expect(state["currentToggleSettings"]).To(Equal(map[string]interface{}{"Swing": true}))
 		})
 
 		It("should report TemperatureSetting state", func() {

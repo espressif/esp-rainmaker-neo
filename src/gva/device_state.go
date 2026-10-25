@@ -18,6 +18,7 @@ var traitParamMappings = map[string]string{
 	"FanSpeed":           "paramMap_FanSpeed",
 	"TemperatureSetting": "paramMap_TemperatureSetting",
 	"Modes":              "paramMap_Modes",
+	"Toggles":            "paramMap_Toggles",
 }
 
 // Shared by QUERY and Report State so the two cannot drift apart.
@@ -61,15 +62,8 @@ func addTraitState(deviceData map[string]interface{}, traitName string, paramNam
 		if !ok {
 			return fmt.Errorf("invalid type for FanSpeed trait: %T", value)
 		}
-		speedPercentage := int(f)
-		state["currentFanSpeedPercent"] = speedPercentage
-		if speedPercentage <= 33 {
-			state["currentFanSpeedSetting"] = "low"
-		} else if speedPercentage <= 66 {
-			state["currentFanSpeedSetting"] = "medium"
-		} else {
-			state["currentFanSpeedSetting"] = "high"
-		}
+		state["currentFanSpeedPercent"] = int(f)
+		state["currentFanSpeedSetting"] = fmt.Sprintf("%d", int(f))
 
 	case "TemperatureSetting":
 		f, ok := toFloat64(value)
@@ -78,6 +72,13 @@ func addTraitState(deviceData map[string]interface{}, traitName string, paramNam
 		}
 		state["thermostatTemperatureSetpoint"] = f
 		state["thermostatMode"] = "heat" // Default mode, should be determined based on device state
+
+	case "Toggles":
+		boolVal, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("invalid type for Toggles trait: %T", value)
+		}
+		state["currentToggleSettings"] = map[string]interface{}{paramName: boolVal}
 
 	case "Modes":
 		var mode string

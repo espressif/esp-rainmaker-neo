@@ -43,6 +43,7 @@ type AlexaRequest struct {
 
 type ContextProperty struct {
 	NameSpace                 string      `json:"namespace"`
+	Instance                  string      `json:"instance,omitempty"`
 	Name                      string      `json:"name"`
 	Value                     interface{} `json:"value"`
 	TimeOfSample              string      `json:"timeOfSample"`
@@ -92,10 +93,45 @@ type CapabilityProperties struct {
 }
 
 type Capabilities struct {
-	Type       string                `json:"type"`
-	Interface  string                `json:"interface"`
-	Version    string                `json:"version"`
-	Properties *CapabilityProperties `json:"properties,omitempty"`
+	Type                string                   `json:"type"`
+	Interface           string                   `json:"interface"`
+	Instance            string                   `json:"instance,omitempty"`
+	Version             string                   `json:"version"`
+	Properties          *CapabilityProperties    `json:"properties,omitempty"`
+	CapabilityResources *CapabilityResources     `json:"capabilityResources,omitempty"`
+	Configuration       *CapabilityConfiguration `json:"configuration,omitempty"`
+}
+
+// FriendlyName is a text name in one locale or an asset from Alexa's global catalog, which carries its own localized synonyms.
+type FriendlyName struct {
+	Type  string            `json:"@type"`
+	Value FriendlyNameValue `json:"value"`
+}
+
+type FriendlyNameValue struct {
+	Text    string `json:"text,omitempty"`
+	Locale  string `json:"locale,omitempty"`
+	AssetID string `json:"assetId,omitempty"`
+}
+
+type CapabilityResources struct {
+	FriendlyNames []FriendlyName `json:"friendlyNames"`
+}
+
+type CapabilityConfiguration struct {
+	SupportedRange *SupportedRange `json:"supportedRange,omitempty"`
+	Presets        []RangePreset   `json:"presets,omitempty"`
+}
+
+type SupportedRange struct {
+	MinimumValue int `json:"minimumValue"`
+	MaximumValue int `json:"maximumValue"`
+	Precision    int `json:"precision"`
+}
+
+type RangePreset struct {
+	RangeValue      int                 `json:"rangeValue"`
+	PresetResources CapabilityResources `json:"presetResources"`
 }
 
 type DiscoveryEndpoint struct {

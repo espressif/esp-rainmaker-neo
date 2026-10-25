@@ -148,6 +148,9 @@ func handleCommand(ctx context.Context, userCtx *rmngctx.RmngContext, node *node
 	case CommandSetModes:
 		return handleSetModesCommand(ctx, userCtx, node, deviceName, execution.Params, customData, states)
 
+	case CommandSetToggles:
+		return handleSetTogglesCommand(ctx, userCtx, node, deviceName, execution.Params, customData, states)
+
 	default:
 		return nil, rmerror.NewRMError(fmt.Errorf("unsupported command: %s", execution.Command), "unsupported command")
 	}
@@ -328,37 +331,32 @@ func handleFanSpeedCommand(ctx context.Context, userCtx *rmngctx.RmngContext, no
 		return nil, rmerror.NewRMError(fmt.Errorf("missing FanSpeed parameter mapping"), "configuration error")
 	}
 
-	var speedPercentage int
+	var speed int
 
 	// Handle different fan speed command formats
 	if fanSpeed, exists := params["fanSpeed"].(string); exists {
-		// Named speed setting
-		switch fanSpeed {
-		case "low":
-			speedPercentage = 25
-		case "medium":
-			speedPercentage = 50
-		case "high":
-			speedPercentage = 100
-		default:
+		// Speed names are the param's own values (see fanSpeedAttributes)
+		v, err := strconv.Atoi(fanSpeed)
+		if err != nil {
 			return nil, rmerror.NewRMError(fmt.Errorf("unknown fan speed: %s", fanSpeed), "invalid parameter")
 		}
+		speed = v
 	} else if fanSpeedPercent, exists := params["fanSpeedPercent"].(float64); exists {
 		// Percentage-based speed
-		speedPercentage = int(fanSpeedPercent)
+		speed = int(fanSpeedPercent)
 	} else {
 		return nil, rmerror.NewRMError(fmt.Errorf("missing fan speed parameter"), "invalid parameter")
 	}
 
 	// Validate speed range
-	if speedPercentage < 0 || speedPercentage > 100 {
-		return nil, rmerror.NewRMError(fmt.Errorf("fan speed out of range: %d", speedPercentage), "value out of range")
+	if speed < 0 || speed > 100 {
+		return nil, rmerror.NewRMError(fmt.Errorf("fan speed out of range: %d", speed), "value out of range")
 	}
 
 	// Publish command to device
 	publishData := map[string]interface{}{
 		deviceName: map[string]interface{}{
-			paramName: speedPercentage,
+			paramName: speed,
 		},
 	}
 
@@ -367,19 +365,9 @@ func handleFanSpeedCommand(ctx context.Context, userCtx *rmngctx.RmngContext, no
 		return nil, rmerror.NewRMError(err, "failed to publish command")
 	}
 
-	// Determine speed setting name
-	var speedSetting string
-	if speedPercentage <= 33 {
-		speedSetting = "low"
-	} else if speedPercentage <= 66 {
-		speedSetting = "medium"
-	} else {
-		speedSetting = "high"
-	}
-
 	// Return current state
-	states["currentFanSpeedPercent"] = speedPercentage
-	states["currentFanSpeedSetting"] = speedSetting
+	states["currentFanSpeedPercent"] = speed
+	states["currentFanSpeedSetting"] = strconv.Itoa(speed)
 
 	return states, nil
 }
@@ -456,6 +444,34 @@ func handleSetModesCommand(ctx context.Context, userCtx *rmngctx.RmngContext, no
 	states["currentModeSettings"] = map[string]interface{}{
 		"mode": modeValue,
 	}
+
+	return states, nil
+}
+
+func handleSetTogglesCommand(ctx context.Context, userCtx *rmngctx.RmngContext, node *node.Node, deviceName string, params map[string]interface{}, customData map[string]interface{}, states map[string]interface{}) (map[string]interface{}, error) {
+	paramName, ok := customData["paramMap_Toggles"].(string)
+	if !ok || paramName == "" {
+		return nil, rmerror.NewRMError(fmt.Errorf("missing Toggles parameter mapping"), "configuration error")
+	}
+
+	// Google sends: {"updateToggleSettings": {"Swing": true}}, keyed by the param ID SYNC advertised as the toggle name
+	updateToggleSettings, _ := params["updateToggleSettings"].(map[string]interface{})
+	on, ok := updateToggleSettings[paramName].(bool)
+	if !ok {
+		return nil, rmerror.NewRMError(fmt.Errorf("invalid 'updateToggleSettings' parameter"), "invalid parameter")
+	}
+
+	publishData := map[string]interface{}{
+		deviceName: map[string]interface{}{
+			paramName: on,
+		},
+	}
+
+	if err := node.PublishToDeviceDesired(userCtx, publishData); err != nil {
+		return nil, rmerror.NewRMError(err, "failed to publish command")
+	}
+
+	states["currentToggleSettings"] = map[string]interface{}{paramName: on}
 
 	return states, nil
 }

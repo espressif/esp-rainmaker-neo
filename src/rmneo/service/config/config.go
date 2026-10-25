@@ -89,6 +89,18 @@ type NodeCfgParamValueLabel struct {
 	Label string      `json:"label"`
 }
 
+// IntBounds returns the param's min, max and step, reading a missing step as 1: {min:1, max:5} -> (1, 5, 1, true). ok is false unless both min and max are set.
+func (p NodeCfgDeviceParam) IntBounds() (lo, hi, step int, ok bool) {
+	if p.Bounds == nil || p.Bounds.Min == nil || p.Bounds.Max == nil {
+		return 0, 0, 0, false
+	}
+	step = 1
+	if p.Bounds.Step != nil && *p.Bounds.Step > 0 {
+		step = *p.Bounds.Step
+	}
+	return *p.Bounds.Min, *p.Bounds.Max, step, true
+}
+
 type NodeCfgDeviceAttr struct {
 	Name  string      `json:"name"`
 	Value interface{} `json:"value"`

@@ -69,14 +69,10 @@ func GetGVADeviceType(deviceType *string) string {
 }
 
 // GetGVATraits maps RainMaker parameter types to Google Assistant traits
-func GetGVATraits(paramType *string, deviceType *string) []string {
+func GetGVATraits(param config.NodeCfgDeviceParam) []string {
 	var traits []string
 
-	if paramType == nil {
-		return []string{TraitOnOff}
-	}
-
-	switch strings.ToLower(*paramType) {
+	switch strings.ToLower(param.Type) {
 	case "esp.param.name", "name":
 		// Name is a metadata param, not a controllable trait - skip silently
 	case "esp.param.power", "power", "switch":
@@ -91,8 +87,13 @@ func GetGVATraits(paramType *string, deviceType *string) []string {
 		traits = append(traits, TraitTemperatureSetting)
 	case "esp.param.light-mode", "esp.param.mode", "light-mode", "mode":
 		traits = append(traits, TraitModes)
+	case "esp.param.direction":
+		// The SDK's standard direction is an int (forward/reverse); only a bool one, like the fan example's Swing, is an on/off toggle.
+		if param.DataType == "bool" {
+			traits = append(traits, TraitToggles)
+		}
 	default:
-		rlog.Warn(context.TODO()).Str("paramType", *paramType).Msg("unsupported parameter type")
+		rlog.Warn(context.TODO()).Str("paramType", param.Type).Msg("unsupported parameter type")
 	}
 
 	return traits
@@ -110,15 +111,6 @@ func GetGVAAttributes(traits []string, deviceType string) map[string]interface{}
 		case TraitColorSetting:
 			// ColorSetting attributes (colorModel, colorTemperatureRange) are set in
 			// GetDeviceCapabilities based on actual device params
-		case TraitFanSpeed:
-			attributes["availableFanSpeeds"] = map[string]interface{}{
-				"speeds": []map[string]interface{}{
-					{"speed_name": "low", "speed_values": []map[string]interface{}{{"speed_synonym": []string{"low", "slow"}, "lang": "en"}}},
-					{"speed_name": "medium", "speed_values": []map[string]interface{}{{"speed_synonym": []string{"medium", "mid"}, "lang": "en"}}},
-					{"speed_name": "high", "speed_values": []map[string]interface{}{{"speed_synonym": []string{"high", "fast"}, "lang": "en"}}},
-				},
-				"ordered": true,
-			}
 		case TraitTemperatureSetting:
 			attributes["availableThermostatModes"] = []string{"heat", "cool", "heatcool", "auto", "off"}
 			// Default only. SYNC refines this from the param's declared unit, because the

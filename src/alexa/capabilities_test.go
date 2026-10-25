@@ -4,7 +4,11 @@
 
 package alexa_skill
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
+)
 
 func TestColorTemperatureReportSkipsUninitializedValue(t *testing.T) {
 	h := &ColorTemperatureControllerHandler{}
@@ -70,5 +74,75 @@ func TestPowerReportSurvivesNonBoolParam(t *testing.T) {
 	}
 	if props[0].Value != "ON" {
 		t.Errorf("power=true must report ON, got %v", props[0].Value)
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+// fanDevice mirrors the config of rmng-sdk's examples/fan.
+var fanDevice = config.NodeCfgDevice{
+	ID:   "Fan",
+	Type: RMDeviceFan,
+	Params: []config.NodeCfgDeviceParam{
+		{ID: "Name", Type: RMParamName, DataType: "string"},
+		{ID: "Power", Type: RMParamPower, DataType: "bool"},
+		{ID: "Swing", Type: RMParamDirection, DataType: "bool"},
+		{ID: "Speed", Type: RMParamSpeed, DataType: "int", Bounds: &config.NodeCfgParamBounds{Min: intPtr(1), Max: intPtr(5), Step: intPtr(1)}},
+	},
+}
+
+func TestFanDiscoveryAndReport(t *testing.T) {
+	caps, cookie, err := GetDeviceCapabilities(fanDevice, "group")
+	if err != nil {
+		t.Fatalf("GetDeviceCapabilities: %v", err)
+	}
+	byInterface := map[string]Capabilities{}
+	for _, c := range caps {
+		byInterface[c.Interface] = c
+	}
+
+	speed := byInterface["Alexa.RangeController"]
+	if speed.Instance != "Speed" || *speed.Configuration.SupportedRange != (SupportedRange{MinimumValue: 1, MaximumValue: 5, Precision: 1}) {
+		t.Errorf("speed must be a 1..5 range on instance Speed, got %+v", speed)
+	}
+	if p := speed.Configuration.Presets; len(p) != 3 || p[0].RangeValue != 1 || p[1].RangeValue != 3 || p[2].RangeValue != 5 {
+		t.Errorf("speed presets must be min, medium, max = 1, 3, 5, got %+v", p)
+	}
+	swing := byInterface["Alexa.ToggleController"]
+	if swing.Instance != "Swing" || swing.CapabilityResources.FriendlyNames[1].Value.AssetID != "Alexa.Setting.Oscillate" {
+		t.Errorf("swing must be a toggle on instance Swing named by the Oscillate asset, got %+v", swing)
+	}
+	if cookie["paramMap_RangeController"] != "Speed" || cookie["paramMap_ToggleController"] != "Swing" || cookie["rangeMin"] != "1" || cookie["rangeMax"] != "5" {
+		t.Errorf("cookie must map both instances and the range bounds, got %v", cookie)
+	}
+
+	props := ContextPropertyList{}
+	if err := ConvertCurrentStateToCtxProperty(map[string]interface{}{"Power": true, "Swing": true, "Speed": float64(4)}, cookie, &props); err != nil {
+		t.Fatalf("ConvertCurrentStateToCtxProperty: %v", err)
+	}
+	reported := map[string]ContextProperty{}
+	for _, p := range props {
+		reported[p.NameSpace] = p
+	}
+	if p := reported["Alexa.RangeController"]; p.Instance != "Speed" || p.Value != 4 {
+		t.Errorf("speed must report rangeValue 4 on instance Speed, got %+v", p)
+	}
+	if p := reported["Alexa.ToggleController"]; p.Instance != "Swing" || p.Value != "ON" {
+		t.Errorf("swing must report ON on instance Swing, got %+v", p)
+	}
+}
+
+func TestIntDirectionIsNotAToggle(t *testing.T) {
+	if caps := GetCapabilitiesForParam(config.NodeCfgDeviceParam{ID: "Direction", Type: RMParamDirection, DataType: "int"}); len(caps) != 0 {
+		t.Errorf("the SDK's int forward/reverse direction must not be exposed as a toggle, got %+v", caps)
+	}
+}
+
+func TestClampRange(t *testing.T) {
+	cookie := map[string]interface{}{"rangeMin": "1", "rangeMax": "5"}
+	for in, want := range map[int]int{-2: 1, 3: 3, 9: 5} {
+		if got := clampRange(in, cookie); got != want {
+			t.Errorf("clampRange(%d) = %d, want %d", in, got, want)
+		}
 	}
 }
