@@ -10,6 +10,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useSetState } from "react-use";
 import { useUploadOtaImageMutation } from "@/api/ota-images";
 import type { UploadOtaImageFormValues } from "../_schema/upload-ota-image-form.schema";
+import { resolveOtaFiletype } from "../_utils/resolve-ota-filetype";
 
 export type UploadOtaImageStatus = "idle" | "uploading" | "done" | "error";
 
@@ -89,6 +90,10 @@ export function useUploadOtaImageOrchestration() {
             type: values.type,
             model: values.model,
             platform: values.platform,
+            filetype: resolveOtaFiletype(
+              values.filetypeOption,
+              values.customFiletype,
+            ),
           }),
           delay(MIN_UPLOADING_MS),
         ]);

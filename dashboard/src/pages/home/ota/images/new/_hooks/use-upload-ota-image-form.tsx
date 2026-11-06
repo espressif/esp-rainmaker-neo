@@ -24,6 +24,8 @@ const DEFAULT_VALUES: UploadOtaImageFormValues = {
   type: "",
   model: "",
   platform: "",
+  filetypeOption: "firmware",
+  customFiletype: "",
 };
 
 export function useUploadOtaImageForm() {

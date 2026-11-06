@@ -6,6 +6,7 @@
 
 import { useTranslation } from "react-i18next";
 import { OtaImageTextField } from "../ota-image-text-field";
+import { OtaImageFiletypeField } from "../ota-image-filetype-field";
 import type { UploadOtaImageSectionContentProps } from "../../_config/upload-ota-image-sections.config";
 
 export function FirmwareDetailsSection({
@@ -46,6 +47,7 @@ export function FirmwareDetailsSection({
           "e.g. Light, Switch",
         )}
       />
+      <OtaImageFiletypeField />
     </div>
   );
 }

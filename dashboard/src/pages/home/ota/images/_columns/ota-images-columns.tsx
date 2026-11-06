@@ -8,6 +8,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { SimplifiedDate } from "@espressif/dashboard-ui-components";
 import { Badge } from "@espressif/dashboard-ui-components/components";
+import { OtaImageFiletypeCell } from "../_components/ota-image-filetype-cell";
 import { OtaImageNameCell } from "../_components/ota-image-name-cell";
 import { OtaImageTypeModelCell } from "../_components/ota-image-type-model-cell";
 import { OtaImagesRowActions } from "../_components/ota-images-row-actions";
@@ -51,6 +52,16 @@ export function getOtaImagesColumns(t: TFunction): ColumnDef<OtaImageRow>[] {
           <span className="text-muted-foreground text-sm">{platform}</span>
         );
       },
+    },
+    {
+      accessorKey: "filetype",
+      header: t("columns.filetype", "File Type"),
+      cell: ({ row }) => (
+        <OtaImageFiletypeCell
+          filetype={row.original.filetype}
+          tagsLoaded={row.original.tagsLoaded}
+        />
+      ),
     },
     {
       accessorKey: "version",

@@ -21,6 +21,7 @@
     "fwVersion": "FW Version",
     "typeModel": "Type / Model",
     "platform": "Platform",
+    "filetype": "File Type",
     "lastModified": "Last Modified",
     "startOta": "Start OTA"
   },
@@ -57,6 +58,20 @@
     "platform": {
       "label": "Platform",
       "placeholder": "e.g. esp32, esp32c3, esp32s3"
+    },
+    "filetype": {
+      "label": "OTA file type",
+      "options": {
+        "firmware": "Firmware (default)",
+        "host": "Host MCU",
+        "other": "Other"
+      }
+    },
+    "customFiletype": {
+      "label": "Custom file type",
+      "placeholder": "e.g. my_config",
+      "tooltip": "Must match a filetype that the custom filetype lookup handler on the device accepts.",
+      "warning": "Make sure the firmware running ESP RainMaker Neo understands this filetype. See <docs>OTA custom jobs and filetypes</docs>."
     }
   },
   "errors": {
@@ -64,7 +79,9 @@
     "firmwareFileInvalidType": "Supported file types: .bin, .elf, .img, .hex, .ota.",
     "nameRequired": "Firmware name is required.",
     "nameInvalid": "Only letters, numbers, dots, underscores and hyphens are allowed.",
-    "versionRequired": "Firmware version is required."
+    "versionRequired": "Firmware version is required.",
+    "customFiletypeRequired": "Custom file type is required.",
+    "customFiletypeInvalid": "Only letters, numbers, dots, underscores and hyphens are allowed."
   },
   "form": {
     "submit": "Upload OTA Image",
