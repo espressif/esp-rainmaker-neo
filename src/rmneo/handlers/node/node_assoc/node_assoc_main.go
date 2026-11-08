@@ -152,23 +152,10 @@ func handleVerify(ctx context.Context, request events.APIGatewayProxyRequest) (e
 			utils.NewAPIStatus("Either challenge_response or nocsr_elements is required")), nil
 	}
 
-	userID := rmngCtx.GetAccessor().(*user.User).UserID
-
-	// Get item from DynamoDB
 	assocDB := assoc_request_db.NewAssocRequestDB(rmngCtx)
-	storedEntry, err := assocDB.GetAssocRequestByID(requestID)
-	if err != nil || storedEntry == nil {
-		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Invalid request ID")), nil
-	}
-
-	// Validate that the user_id matches
-	if userID != storedEntry.UserID {
-		return utils.APIGwRespJSON(http.StatusUnauthorized, utils.NewAPIStatus("User ID mismatch")), nil
-	}
-
-	// Validate that the group_id from path matches the stored group_id
-	if pathGroupID != storedEntry.GroupID {
-		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Group ID mismatch")), nil
+	storedEntry, errResp := loadAssocRequest(rmngCtx, assocDB, requestID, pathGroupID)
+	if errResp != nil {
+		return *errResp, nil
 	}
 
 	// Verify must consume a pending request exactly once: the Matter branch below leaves the row in place for confirm, so without this a single initiate would mint NOCs for unlimited CSRs.
@@ -319,6 +306,30 @@ func handleVerify(ctx context.Context, request events.APIGatewayProxyRequest) (e
 	}
 
 	return utils.APIGwRespJSON(http.StatusOK, utils.NewAPIStatus("success")), nil
+}
+
+// loadAssocRequest fetches the request and rejects one owned by another user or group. A non-nil response is the rejection to return.
+func loadAssocRequest(rmngCtx *rmngctx.RmngContext, assocDB *assoc_request_db.AssocRequestDB, requestID, pathGroupID string) (*assoc_request_db.AssocRequestEntry, *events.APIGatewayProxyResponse) {
+	reject := func(status int, msg string) (*assoc_request_db.AssocRequestEntry, *events.APIGatewayProxyResponse) {
+		resp := utils.APIGwRespJSON(status, utils.NewAPIStatus(msg))
+		return nil, &resp
+	}
+
+	storedEntry, err := assocDB.GetAssocRequestByID(requestID)
+	if err != nil {
+		rlog.Error(rmngCtx).Err(err).Send()
+		return reject(http.StatusInternalServerError, "Failed to fetch association request")
+	}
+	if storedEntry == nil {
+		return reject(http.StatusBadRequest, "Invalid request ID")
+	}
+	if rmngCtx.GetAccessor().(*user.User).UserID != storedEntry.UserID {
+		return reject(http.StatusUnauthorized, "User ID mismatch")
+	}
+	if pathGroupID != storedEntry.GroupID {
+		return reject(http.StatusBadRequest, "Group ID mismatch")
+	}
+	return storedEntry, nil
 }
 
 // assocRequestUsable rejects replayed and stale association requests. A missing expiry is treated as expired, not eternal: every write path sets it, so its absence means the row is not one we produced.
@@ -561,23 +572,10 @@ func handleConfirm(ctx context.Context, request events.APIGatewayProxyRequest) (
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Missing requestId or groupId")), nil
 	}
 
-	userID := rmngCtx.GetAccessor().(*user.User).UserID
-
-	// Get item from DynamoDB
 	assocDB := assoc_request_db.NewAssocRequestDB(rmngCtx)
-	storedEntry, err := assocDB.GetAssocRequestByID(requestID)
-	if err != nil || storedEntry == nil {
-		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Invalid request ID")), nil
-	}
-
-	// Validate that the user_id matches
-	if userID != storedEntry.UserID {
-		return utils.APIGwRespJSON(http.StatusUnauthorized, utils.NewAPIStatus("User ID mismatch")), nil
-	}
-
-	// Validate that the group_id from path matches the stored group_id
-	if pathGroupID != storedEntry.GroupID {
-		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Group ID mismatch")), nil
+	storedEntry, errResp := loadAssocRequest(rmngCtx, assocDB, requestID, pathGroupID)
+	if errResp != nil {
+		return *errResp, nil
 	}
 
 	if err := assocRequestUsable(storedEntry, assoc_request_db.AssocStatusVerified); err != nil {
@@ -608,7 +606,7 @@ func handleConfirm(ctx context.Context, request events.APIGatewayProxyRequest) (
 	}
 
 	// Confirm the node association
-	err = confirmNodeAssociation(rmngCtx, assocDB, requestID, storedEntry.NodeID, storedEntry.GroupID, nodeCapabilities)
+	err := confirmNodeAssociation(rmngCtx, assocDB, requestID, storedEntry.NodeID, storedEntry.GroupID, nodeCapabilities)
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Msg("Failed to confirm node association")
 		return confirmFailureResponse(err), nil

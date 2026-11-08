@@ -79,6 +79,18 @@ func AssertRequestIdNotInDB(requestID string) {
 	Expect(found).To(BeFalse(), "Request ID should not be in the database")
 }
 
+// failingAssocGet fails every read of the assoc-requests table, as a throttled table would; other tables pass through so the caller's user still loads.
+type failingAssocGet struct {
+	*mock.DynamoDBMock
+}
+
+func (f failingAssocGet) GetItem(ctx context.Context, in *dynamodb.GetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	if aws.ToString(in.TableName) == assoc_request_db.AssocRequestsTable {
+		return nil, &types.ProvisionedThroughputExceededException{Message: aws.String("throttled")}
+	}
+	return f.DynamoDBMock.GetItem(ctx, in, opts...)
+}
+
 func AddNodeToGroup(ctx *rmngctx.RmngContext, groupID, nodeID string) {
 	_, err := group.AddNode(ctx, groupID, nodeID, nil)
 	Expect(err).To(BeNil())
@@ -306,6 +318,18 @@ var _ = Describe("Associate Main", func() {
 			Expect(err).To(BeNil())
 			Expect(response.StatusCode).To(Equal(http.StatusBadRequest))
 			Expect(response.Body).To(ContainSubstring("Invalid request ID"))
+		})
+
+		It("should return 500, not Invalid request ID, when the request lookup fails", func() {
+			storeInDynamoDB(ctx, requestID, challenge, userID, new_group_id)
+			awscommon.SetDynamoDBClient(failingAssocGet{dbMock})
+			DeferCleanup(awscommon.SetDynamoDBClient, dbMock)
+
+			response, err := handleVerify(ctx, verifyRequest)
+
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusInternalServerError), response.Body)
+			Expect(response.Body).ToNot(ContainSubstring("Invalid request ID"))
 		})
 
 		It("should return an error when group ID does not match stored value", func() {
@@ -734,6 +758,41 @@ var _ = Describe("Associate Main", func() {
 				test_utils.AssertNodeInGroup(targetGroupID, nodeID, "rmng")
 				test_utils.AssertNodeNotInGroup(old_group_id, nodeID)
 			})
+		})
+	})
+
+	Describe("handleConfirm", func() {
+		var confirmRequest events.APIGatewayProxyRequest
+
+		BeforeEach(func() {
+			confirmRequest = events.APIGatewayProxyRequest{
+				PathParameters: map[string]string{
+					"groupId":   "test-group-id",
+					"requestId": requestID,
+				},
+				Resource:       "/v1/groups/{groupId}/node-assoc-requests/{requestId}/confirm",
+				RequestContext: request.RequestContext,
+			}
+		})
+
+		It("should return 400 Invalid request ID for a missing request", func() {
+			response, err := handleConfirm(ctx, confirmRequest)
+
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusBadRequest))
+			Expect(response.Body).To(ContainSubstring("Invalid request ID"))
+		})
+
+		It("should return 500, not Invalid request ID, when the request lookup fails", func() {
+			storeInDynamoDBMatter(ctx, requestID, challenge, userID, "test-group-id")
+			awscommon.SetDynamoDBClient(failingAssocGet{dbMock})
+			DeferCleanup(awscommon.SetDynamoDBClient, dbMock)
+
+			response, err := handleConfirm(ctx, confirmRequest)
+
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusInternalServerError), response.Body)
+			Expect(response.Body).ToNot(ContainSubstring("Invalid request ID"))
 		})
 	})
 })

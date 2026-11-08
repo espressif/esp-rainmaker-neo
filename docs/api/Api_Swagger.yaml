@@ -356,6 +356,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
               examples:
+                requestLookupError:
+                  value:
+                    message: "Failed to fetch association request"
                 certFetchError:
                   value:
                     message: "Failed to fetch certificates for thing"
@@ -458,8 +461,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-              example:
-                message: "Failed to confirm node association"
+              examples:
+                requestLookupError:
+                  value:
+                    message: "Failed to fetch association request"
+                confirmError:
+                  value:
+                    message: "Failed to confirm node association"
 
   /v1/assumed-roles:
     post:
