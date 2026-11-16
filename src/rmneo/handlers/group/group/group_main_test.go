@@ -16,12 +16,15 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 
+	ddbu "github.com/espressif/esp-rainmaker-neo/src/awsutils/dynamodbutil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/sharing_request_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_integration_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
@@ -36,6 +39,7 @@ import (
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/google/uuid"
@@ -2290,6 +2294,164 @@ var _ = Describe("Group Main", func() {
 		})
 	})
 
+	Describe("Withdraw a group's sharing request (DELETE sharing-requests/{requestId})", func() {
+		const (
+			thirdUserID    = "third-user-id"
+			thirdUserEmail = "third-user@example.com"
+		)
+		var groupID string
+
+		BeforeEach(func() {
+			groupID = CreateGroup(ctx, "Test Group", userID)
+			test_utils.SetupTestUser(ctx, thirdUserID, thirdUserEmail)
+		})
+
+		It("should let the sender withdraw a named invite with 204, after which the invitee can no longer accept it", func() {
+			reqID := ShareViaRouter(ctx, groupID, "", userID, otherUserEmail)
+
+			dbMock.ProfileReset()
+			response := WithdrawViaRouter(ctx, groupID, reqID, userID)
+			profile := dbMock.ProfileGet()
+			Expect(response).To(Equal(events.APIGatewayProxyResponse{
+				StatusCode: http.StatusNoContent,
+				Headers:    map[string]string{"Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff"},
+			}))
+			_, writeCount := profile.TotalCounts()
+			Expect(writeCount).To(Equal(1))
+			profiles["Group Main (Withdraw Sharing Request)"] = &profile
+
+			received, err := group.GetMySharingRequests(rmngctx.NewRmngContext(user.NewUser(otherUserID)))
+			Expect(err).To(BeNil())
+			Expect(received).To(BeEmpty())
+			Expect(ActOnSharingRequestViaRouter(ctx, reqID, "accept", otherUserID).StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("should return 401 rather than crash when the caller cannot be identified", func() {
+			reqID := ShareViaRouter(ctx, groupID, "", userID, otherUserEmail)
+
+			response, err := handleRequest(ctx, events.APIGatewayProxyRequest{
+				HTTPMethod:     "DELETE",
+				Resource:       "/v1/groups/{groupId}/sharing-requests/{requestId}",
+				Path:           "/v1/groups/" + groupID + "/sharing-requests/" + reqID,
+				PathParameters: map[string]string{"groupId": groupID, "requestId": reqID},
+			})
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusUnauthorized), response.Body)
+		})
+
+		It("should return 500, not 403, when the caller's group access cannot be read", func() {
+			reqID := ShareViaRouter(ctx, groupID, "", userID, otherUserEmail)
+
+			awscommon.SetDynamoDBClient(&mock.FailingGetItem{DynamoDBMock: dbMock, TableName: user_group_db.UserGroupMappingTable})
+			DeferCleanup(func() { awscommon.SetDynamoDBClient(dbMock) })
+
+			response := WithdrawViaRouter(ctx, groupID, reqID, userID)
+			Expect(response.StatusCode).To(Equal(http.StatusInternalServerError), response.Body)
+		})
+
+		It("should let any primary user withdraw an invite another primary sent", func() {
+			ShareGroupAndApprove(ctx, groupID, userID, otherUserID, utils.GroupPrimaryAccess)
+			reqID := ShareViaRouter(ctx, groupID, "", userID, thirdUserEmail)
+
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, otherUserID).StatusCode).To(Equal(http.StatusNoContent))
+			Expect(ActOnSharingRequestViaRouter(ctx, reqID, "accept", thirdUserID).StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("should let a remaining primary withdraw the invite of a primary who has been removed", func() {
+			ShareGroupAndApprove(ctx, groupID, userID, otherUserID, utils.GroupPrimaryAccess)
+			reqID := ShareViaRouter(ctx, groupID, "", otherUserID, thirdUserEmail)
+			Expect(group.UnshareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, otherUserID)).To(Succeed())
+
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, otherUserID).StatusCode).To(Equal(http.StatusForbidden))
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, userID).StatusCode).To(Equal(http.StatusNoContent))
+			Expect(ActOnSharingRequestViaRouter(ctx, reqID, "accept", thirdUserID).StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("should let a remaining primary withdraw the invite of a primary since demoted to secondary", func() {
+			ShareGroupAndApprove(ctx, groupID, userID, otherUserID, utils.GroupPrimaryAccess)
+			reqID := ShareViaRouter(ctx, groupID, "", otherUserID, thirdUserEmail)
+			ShareGroupAndApprove(ctx, groupID, userID, otherUserID, utils.GroupSecondaryAccess)
+
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, otherUserID).StatusCode).To(Equal(http.StatusForbidden))
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, userID).StatusCode).To(Equal(http.StatusNoContent))
+		})
+
+		It("should withdraw a QR-code invite so that no scanner can claim it", func() {
+			ShareGroupAndApprove(ctx, groupID, userID, otherUserID, utils.GroupPrimaryAccess)
+			reqID := ShareViaRouter(ctx, groupID, "", userID, "")
+
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, otherUserID).StatusCode).To(Equal(http.StatusNoContent))
+			Expect(ActOnSharingRequestViaRouter(ctx, reqID, "accept", thirdUserID).StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("should withdraw a subgroup invite through the group route", func() {
+			subGroupID := CreateSubgroup(ctx, groupID, "Kitchen", userID)
+			reqID := ShareViaRouter(ctx, groupID, subGroupID, userID, otherUserEmail)
+
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, userID).StatusCode).To(Equal(http.StatusNoContent))
+			Expect(ListGroupSharingRequests(ctx, groupID, subGroupID, userID, nil, http.StatusOK).SharingRequests).To(BeEmpty())
+		})
+
+		It("should answer a withdraw of a share to an unregistered username exactly like one to a registered user", func() {
+			realID := ShareViaRouter(ctx, groupID, "", userID, otherUserEmail)
+			decoyID := ShareViaRouter(ctx, groupID, "", userID, "nobody@example.com")
+
+			registered := WithdrawViaRouter(ctx, groupID, realID, userID)
+			decoy := WithdrawViaRouter(ctx, groupID, decoyID, userID)
+			Expect(registered.StatusCode).To(Equal(http.StatusNoContent))
+			Expect(decoy).To(Equal(registered))
+			Expect(ListGroupSharingRequests(ctx, groupID, "", userID, nil, http.StatusOK).SharingRequests).To(BeEmpty())
+		})
+
+		It("should return 403 to a secondary member and to a non-member, leaving the invite claimable", func() {
+			ShareGroupAndApprove(ctx, groupID, userID, otherUserID, utils.GroupSecondaryAccess)
+			reqID := ShareViaRouter(ctx, groupID, "", userID, thirdUserEmail)
+
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, otherUserID).StatusCode).To(Equal(http.StatusForbidden))
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, thirdUserID).StatusCode).To(Equal(http.StatusForbidden))
+			Expect(ActOnSharingRequestViaRouter(ctx, reqID, "accept", thirdUserID).StatusCode).To(Equal(http.StatusOK))
+		})
+
+		It("should return 404 for an unknown request and for another group's request, leaving the latter claimable", func() {
+			Expect(WithdrawViaRouter(ctx, groupID, "no-such-request-id", userID).StatusCode).To(Equal(http.StatusNotFound))
+
+			otherGroupID := CreateGroup(ctx, "Other Group", otherUserID)
+			foreignID := ShareViaRouter(ctx, otherGroupID, "", otherUserID, thirdUserEmail)
+			Expect(WithdrawViaRouter(ctx, groupID, foreignID, userID).StatusCode).To(Equal(http.StatusNotFound))
+			Expect(ActOnSharingRequestViaRouter(ctx, foreignID, "accept", thirdUserID).StatusCode).To(Equal(http.StatusOK))
+		})
+
+		It("should return 404 for an invite already withdrawn or accepted", func() {
+			withdrawn := ShareViaRouter(ctx, groupID, "", userID, otherUserEmail)
+			Expect(WithdrawViaRouter(ctx, groupID, withdrawn, userID).StatusCode).To(Equal(http.StatusNoContent))
+			Expect(WithdrawViaRouter(ctx, groupID, withdrawn, userID).StatusCode).To(Equal(http.StatusNotFound))
+
+			accepted := ShareViaRouter(ctx, groupID, "", userID, thirdUserEmail)
+			Expect(ActOnSharingRequestViaRouter(ctx, accepted, "accept", thirdUserID).StatusCode).To(Equal(http.StatusOK))
+			Expect(WithdrawViaRouter(ctx, groupID, accepted, userID).StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("should withdraw an invite past its expiry that the TTL sweep has not removed yet", func() {
+			reqID := ShareViaRouter(ctx, groupID, "", userID, otherUserEmail)
+			requests := ddbu.NewTable[sharing_request_db.SharingRequestEntry](dbMock, ddbu.Schema{Name: sharing_request_db.SharingRequestsTable, HashKey: "user_id", RangeKey: "sharing_request_id"})
+			key := requests.Key(otherUserID, reqID)
+			_, err := requests.Update(ctx, key, expression.Set(expression.Name("expiration_time"), expression.Value(time.Now().Add(-time.Hour).Unix())))
+			Expect(err).To(BeNil())
+
+			Expect(WithdrawViaRouter(ctx, groupID, reqID, userID).StatusCode).To(Equal(http.StatusNoContent))
+			_, found, err := requests.Get(ctx, key)
+			Expect(err).To(BeNil())
+			Expect(found).To(BeFalse())
+		})
+
+		It("should refuse the sender rejecting their own QR-code invite with 400, leaving it claimable", func() {
+			reqID := ShareViaRouter(ctx, groupID, "", userID, "")
+
+			Expect(ActOnSharingRequestViaRouter(ctx, reqID, "reject", userID).StatusCode).To(Equal(http.StatusBadRequest))
+			Expect(ActOnSharingRequestViaRouter(ctx, reqID, "accept", otherUserID).StatusCode).To(Equal(http.StatusOK))
+		})
+	})
+
 	Describe("handlePatchGroup", func() {
 		It("should successfully update group name", func() {
 			groupID := CreateGroup(ctx, "Original Name", userID)
@@ -3480,6 +3642,42 @@ func ListGroupSharingRequests(ctx context.Context, groupID, subGroupID, callerID
 	var listResponse ListGroupSharingRequestsResponse
 	Expect(json.Unmarshal([]byte(response.Body), &listResponse)).To(Succeed())
 	return listResponse
+}
+
+// WithdrawViaRouter DELETEs a group's sharing request as callerID through handleRequest and returns the raw response.
+func WithdrawViaRouter(ctx context.Context, groupID, requestID, callerID string) events.APIGatewayProxyResponse {
+	response, err := handleRequest(ctx, events.APIGatewayProxyRequest{
+		HTTPMethod: "DELETE",
+		Resource:   "/v1/groups/{groupId}/sharing-requests/{requestId}",
+		Path:       "/v1/groups/" + groupID + "/sharing-requests/" + requestID,
+		RequestContext: events.APIGatewayProxyRequestContext{
+			Identity: events.APIGatewayRequestIdentity{
+				CognitoIdentityID:             callerID,
+				CognitoAuthenticationProvider: "https://issuer.example:" + callerID,
+			},
+		},
+		PathParameters: map[string]string{"groupId": groupID, "requestId": requestID},
+	})
+	Expect(err).To(BeNil())
+	return response
+}
+
+// ActOnSharingRequestViaRouter POSTs action ("accept" or "reject") on requestID as callerID through handleRequest and returns the raw response.
+func ActOnSharingRequestViaRouter(ctx context.Context, requestID, action, callerID string) events.APIGatewayProxyResponse {
+	response, err := handleRequest(ctx, events.APIGatewayProxyRequest{
+		HTTPMethod: "POST",
+		Resource:   "/v1/sharing-requests/{requestId}/" + action,
+		Path:       "/v1/sharing-requests/" + requestID + "/" + action,
+		RequestContext: events.APIGatewayProxyRequestContext{
+			Identity: events.APIGatewayRequestIdentity{
+				CognitoIdentityID:             callerID,
+				CognitoAuthenticationProvider: "https://issuer.example:" + callerID,
+			},
+		},
+		PathParameters: map[string]string{"requestId": requestID},
+	})
+	Expect(err).To(BeNil())
+	return response
 }
 
 // ShareSubgroupAndApprove shares subgroupID (under groupID, owned by ownerUserID) with

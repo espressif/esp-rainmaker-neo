@@ -101,6 +101,9 @@ const (
 // ErrLastPrimaryUser is returned when removing a user would leave the group with no primary user; handlers map it to HTTP 409.
 var ErrLastPrimaryUser = errors.New("cannot remove the last primary user from the group")
 
+// ErrUserGroupNotFound means the caller has no group-level grant on the group: no row, or a subgroup-only one.
+var ErrUserGroupNotFound = errors.New("user group not found")
+
 var userGroupSchema = ddbu.Schema{
 	Name:     UserGroupMappingTable,
 	HashKey:  userGroupMappingHashKey,
@@ -238,12 +241,12 @@ func (db *UserGroupDB) GetUserGroup(groupID string) (*UserGroupEntry, error) {
 		return nil, rmerror.NewRMError(err, "failed to get user group from DynamoDB")
 	}
 	if !exists {
-		return nil, rmerror.NewRMError(nil, "user group not found")
+		return nil, rmerror.NewRMError(ErrUserGroupNotFound, "user group not found")
 	}
 
 	// If sub_entity_ids is present, the user has access to sub groups but not the main group
 	if len(entry.SubEntityIDs) > 0 {
-		return nil, rmerror.NewRMError(nil, "user group not found")
+		return nil, rmerror.NewRMError(ErrUserGroupNotFound, "user group not found")
 	}
 
 	if err := db.Ctx.SetAllowMultiple(utils.GetGroupPermissions(entry.AccessType), groupID); err != nil {

@@ -49,7 +49,7 @@ var (
 	ErrSubGroupNodesForbidden  = errors.New("insufficient permissions to edit subgroup nodes")
 	ErrNotMatterCapable        = errors.New("group does not have Matter capability")
 	ErrCapabilityAlreadyExists = errors.New("group already has capability")
-	ErrSelfSharingRequest      = errors.New("cannot accept your own sharing request")
+	ErrSelfSharingRequest      = errors.New("cannot accept or reject your own sharing request")
 	ErrShareForbidden          = errors.New("insufficient permissions to share this group")
 )
 
@@ -584,15 +584,12 @@ func IsSubGroup(ctx *rmngctx.RmngContext, groupID, subGroupID string) (bool, err
 
 // UpdateGroup updates the information of a group
 func UpdateGroup(ctx *rmngctx.RmngContext, groupID string, groupName string) error {
-	// Check that we have access to the parent group
-	_, err := GetUserGroupAccess(ctx, groupID)
-	if err != nil {
-		return rmerror.NewRMError(errors.Join(ErrGroupAccessDenied, err), "group does not exist or access denied")
+	if err := requireGroupAccess(ctx, groupID); err != nil {
+		return err
 	}
 
 	groupDB := group_db.NewGroupDB(ctx)
-	err = groupDB.UpdateGroup(groupID, groupName)
-	if err != nil {
+	if err := groupDB.UpdateGroup(groupID, groupName); err != nil {
 		return rmerror.NewRMError(err, "failed to update group information")
 	}
 
@@ -622,9 +619,8 @@ func UpdateSubGroup(ctx *rmngctx.RmngContext, groupID string, subGroupID string,
 func DeleteGroup(ctx *rmngctx.RmngContext, groupID string) error {
 	userGroupDB := user_group_db.NewUserGroupDB(ctx)
 
-	_, err := GetUserGroupAccess(ctx, groupID)
-	if err != nil {
-		return rmerror.NewRMError(err, "parent group does not exist")
+	if err := requireGroupAccess(ctx, groupID); err != nil {
+		return err
 	}
 
 	// Load-bearing for the wipe dispatched at the end: that runs under the system actor, which authorizes nothing, so this is the only check between a caller holding GroupDeleteAutomation but not GroupDelete and the loss of a group's automations.
@@ -737,10 +733,8 @@ type ShareTarget struct {
 
 // ShareGroupWithTarget with an empty target is the QR-code flow: anyone holding the returned request ID can claim it, and a Username with no UserID stores a decoy request (see sharing_request_db).
 func ShareGroupWithTarget(ctx *rmngctx.RmngContext, groupID string, target ShareTarget, accessType utils.GroupAccessType, primaryUserInfo auth.UserInfo) (string, error) {
-	// check if we have permission to access the group
-	_, err := GetUserGroupAccess(ctx, groupID)
-	if err != nil {
-		return "", rmerror.NewRMError(err, "parent group does not exist")
+	if err := requireGroupAccess(ctx, groupID); err != nil {
+		return "", err
 	}
 
 	if target.UserID == ctx.Accessor.GetID() {
@@ -757,10 +751,8 @@ func ShareGroupWithTarget(ctx *rmngctx.RmngContext, groupID string, target Share
 
 // UnshareGroup unshares a group with a user.
 func UnshareGroup(ctx *rmngctx.RmngContext, groupID string, targetUserID string) error {
-	// check if we have permission to access the group
-	_, err := GetUserGroupAccess(ctx, groupID)
-	if err != nil {
-		return rmerror.NewRMError(err, "parent group does not exist")
+	if err := requireGroupAccess(ctx, groupID); err != nil {
+		return err
 	}
 
 	userGroupDB := user_group_db.NewUserGroupDB(ctx)
@@ -828,12 +820,20 @@ func UnshareSubGroup(ctx *rmngctx.RmngContext, parentGroupID string, subGroupID 
 	return userGroupDB.UnshareUserSubGroup(parentGroupID, subGroupID, targetUserID)
 }
 
-// claimSharingRequest resolves a sharing request for accept/reject, whether it
-// was addressed to the caller directly or is an unclaimed QR-code request (see
-// sharing_request_db.SharingRequestDB.GetUnclaimedSharingRequest). The returned
-// bool reports which of the two it was, since that decides how the row is keyed
-// and therefore how it must be deleted afterwards.
+// claimSharingRequest resolves a sharing request for accept/reject (see lookUpSharingRequest) and refuses its own sender, who withdraws it instead.
 func claimSharingRequest(sharingRequestDB *sharing_request_db.SharingRequestDB, sharingRequestID string) (*sharing_request_db.SharingRequestEntry, bool, error) {
+	sharingRequest, unclaimed, err := lookUpSharingRequest(sharingRequestDB, sharingRequestID)
+	if err != nil {
+		return nil, false, err
+	}
+	if sharingRequest.PrimaryUserID == sharingRequestDB.Ctx.Accessor.GetID() {
+		return nil, false, rmerror.NewRMError(ErrSelfSharingRequest, "cannot accept or reject your own sharing request")
+	}
+	return sharingRequest, unclaimed, nil
+}
+
+// lookUpSharingRequest finds a request addressed to the caller or an unclaimed QR-code one; the bool says which, since that decides the row's key.
+func lookUpSharingRequest(sharingRequestDB *sharing_request_db.SharingRequestDB, sharingRequestID string) (*sharing_request_db.SharingRequestEntry, bool, error) {
 	sharingRequest, err := sharingRequestDB.GetSharingRequestbyID(sharingRequestID)
 	if err == nil {
 		return sharingRequest, false, nil
@@ -871,8 +871,9 @@ func ApproveSharingRequest(ctx *rmngctx.RmngContext, sharingRequestID string) er
 		return err
 	}
 
-	if sharingRequest.PrimaryUserID == ctx.Accessor.GetID() {
-		return rmerror.NewRMError(ErrSelfSharingRequest, "cannot accept your own sharing request")
+	// Spend the request before granting access, so a withdraw or reject that lands after the read above wins instead of being overtaken.
+	if err := deleteClaimedSharingRequest(sharingRequestDB, sharingRequestID, unclaimed); err != nil {
+		return err
 	}
 
 	// The recipient is whoever is accepting right now. For a claimed request
@@ -880,12 +881,6 @@ func ApproveSharingRequest(ctx *rmngctx.RmngContext, sharingRequestID string) er
 	// request the stored UserID is only the placeholder key, so it must be
 	// overwritten before the group/user_group mapping is created.
 	sharingRequest.UserID = ctx.Accessor.GetID()
-
-	defer func() {
-		if err := deleteClaimedSharingRequest(sharingRequestDB, sharingRequestID, unclaimed); err != nil {
-			rlog.Warn(ctx).Err(err).Str("sharing_request_id", sharingRequestID).Msg("failed to delete the claimed sharing request")
-		}
-	}()
 
 	userGroupDB := user_group_db.NewUserGroupDB(ctx)
 	err = userGroupDB.ConfirmSharingRequest(sharingRequest)
@@ -918,11 +913,23 @@ func RejectSharingRequest(ctx *rmngctx.RmngContext, sharingRequestID string) err
 		return err
 	}
 
-	// Rejecting consumes the request whoever does it. A QR code invite is
-	// single-use, so a scanner declining spends it just as a named recipient
-	// declining does, and the sharer rejecting their own request is how they
-	// take it back.
+	// A QR code invite is single-use, so a scanner declining spends it just as a named recipient declining does.
 	return deleteClaimedSharingRequest(sharingRequestDB, sharingRequestID, unclaimed)
+}
+
+// WithdrawSharingRequest takes back a pending sharing request of the group, named or QR code, so it can no longer be accepted. Any primary user of the group can withdraw any of its requests, whoever sent them.
+func WithdrawSharingRequest(ctx *rmngctx.RmngContext, groupID, sharingRequestID string) error {
+	if err := requireGroupAccess(ctx, groupID); err != nil {
+		return err
+	}
+	err := sharing_request_db.NewSharingRequestDB(ctx).WithdrawGroupSharingRequest(groupID, sharingRequestID)
+	switch {
+	case errors.Is(err, sharing_request_db.ErrWithdrawForbidden):
+		return rmerror.NewRMError(err, "withdraw denied").WithClientStatus(http.StatusForbidden, "Insufficient permissions to withdraw sharing requests")
+	case errors.Is(err, sharing_request_db.ErrSharingRequestNotFound):
+		return rmerror.NewRMError(err, "sharing request not pending in the group").WithClientStatus(http.StatusNotFound, "Sharing request not found")
+	}
+	return err
 }
 
 // GetMySharingRequests returns all the sharing requests for the current user
@@ -939,10 +946,22 @@ func GetMySharingRequests(ctx *rmngctx.RmngContext) ([]*sharing_request_db.Shari
 
 // ListGroupSharingRequests lists a group's pending sharing requests for its primary users. A non-empty subGroupID narrows the list to that subgroup; a non-empty sentBy keeps only the requests that user sent.
 func ListGroupSharingRequests(ctx *rmngctx.RmngContext, groupID, subGroupID, sentBy string, limit int64, startKey string) (*sharing_request_db.ListGroupSharingRequestsOutput, error) {
-	if _, err := GetUserGroupAccess(ctx, groupID); err != nil {
-		return nil, rmerror.NewRMError(errors.Join(ErrGroupAccessDenied, err), "group does not exist or access denied")
+	if err := requireGroupAccess(ctx, groupID); err != nil {
+		return nil, err
 	}
 	return sharing_request_db.NewSharingRequestDB(ctx).ListGroupSharingRequests(groupID, subGroupID, sentBy, limit, startKey)
+}
+
+// requireGroupAccess fails with ErrGroupAccessDenied (403) unless the caller has group-level access to groupID; subgroup-only access is not enough. A failed read is not a denial, so it stays a 500.
+func requireGroupAccess(ctx *rmngctx.RmngContext, groupID string) error {
+	_, err := GetUserGroupAccess(ctx, groupID)
+	if errors.Is(err, user_group_db.ErrUserGroupNotFound) {
+		return rmerror.NewRMError(errors.Join(ErrGroupAccessDenied, err), "group does not exist or access denied").WithClientStatus(http.StatusForbidden, "Group not found or not accessible")
+	}
+	if err != nil {
+		return rmerror.NewRMError(err, "failed to check group access")
+	}
+	return nil
 }
 
 // GroupUserInfo represents a user's access to a group, enriched with user details.

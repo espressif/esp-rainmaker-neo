@@ -292,9 +292,31 @@ func handleRejectSharingRequest(context context.Context, request events.APIGatew
 		if errors.Is(err, sharing_request_db.ErrSharingRequestExpired) {
 			return utils.APIGwRespJSON(http.StatusGone, utils.NewAPIStatus("Sharing request has expired")), nil
 		}
+		if errors.Is(err, group.ErrSelfSharingRequest) {
+			return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Cannot reject your own sharing request; withdraw it instead")), nil
+		}
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to reject sharing request")), nil
 	}
 	return utils.APIGwRespJSON(http.StatusOK, utils.NewAPIStatus("Request rejected successfully")), nil
+}
+
+func handleWithdrawGroupSharingRequest(context context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+	ctx := principal.FromAPIRequest(context, request)
+	if ctx == nil {
+		return utils.APIGwRespJSON(http.StatusUnauthorized, utils.NewAPIStatus("Unauthorized")), nil
+	}
+
+	groupID := request.PathParameters["groupId"]
+	requestID := request.PathParameters["requestId"]
+	if groupID == "" || requestID == "" {
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Missing group ID or request ID")), nil
+	}
+
+	if err := group.WithdrawSharingRequest(ctx, groupID, requestID); err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIErrorRespJSON(err), nil
+	}
+	return utils.APIGwRespNoContent(), nil
 }
 
 func handleListSharingRequests(context context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
@@ -977,6 +999,11 @@ func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 			return handleListGroupSharingRequests(ctx, request)
 		case "POST":
 			return handleSharingRequest(ctx, request)
+		}
+
+	case "/v1/groups/{groupId}/sharing-requests/{requestId}":
+		if request.HTTPMethod == "DELETE" {
+			return handleWithdrawGroupSharingRequest(ctx, request)
 		}
 
 	// --- Group Users ---

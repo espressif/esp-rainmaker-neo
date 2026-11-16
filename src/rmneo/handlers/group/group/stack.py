@@ -228,6 +228,21 @@ class GroupAPI(Construct):
             group_sharing_requests_resource_id, allowed_methods=["GET", "POST"]
         )
 
+        # Add sharing-request resource: /v1/groups/{groupId}/sharing-requests/{requestId}
+        group_sharing_request_id_resource_id = get_or_create_api_resource(
+            self, "GroupSharingRequestIdResource", common_resources,
+            group_sharing_requests_resource_id, "{requestId}"
+        )
+        create_cfn_api_method(
+            self, "GroupSharingRequestIdDeleteMethod", common_resources,
+            group_sharing_request_id_resource_id, "DELETE", self.group_function
+        )
+
+        add_cors_options(
+            self, "GroupSharingRequestIdOptionsMethod", common_resources,
+            group_sharing_request_id_resource_id, allowed_methods=["DELETE"]
+        )
+
         # Add users resource: /v1/groups/{groupId}/users
         group_users_resource_id = get_or_create_api_resource(
             self, "GroupUsersResource", common_resources,

@@ -1192,14 +1192,14 @@ row for a real user's.
 in an inbox and pushes a notification, so a day is ample. A QR code has an
 offline life — printed, held up on a screen, photographed, forwarded — and
 prompts nobody, so it needs longer. Being generous costs little here: the invite
-is single-use, and the sharer can spend it themselves at any time (see below).
+is single-use, and any primary user of the group can
+[withdraw](#withdraw-a-groups-sharing-request) it at any time.
 
 **Single use**. The first person to act on the request consumes it, and a
 decline consumes it exactly as an accept does. So a scanner who declines burns
-the code, and the sharer rejecting their own request is how they cancel it — the
-same operation viewed from the other end. Anyone holding the `request_id` is
-entitled to claim it; the code itself is the credential, which is why it is
-short-lived and single-use.
+the code. The sharer cannot reject their own request; they withdraw it instead.
+Anyone else holding the `request_id` is entitled to claim it; the code itself is
+the credential, which is why it is short-lived and single-use.
 
 ### List Sharing Requests
 
@@ -1294,6 +1294,43 @@ QR-code request IDs are returned in full. A primary user can already create such
 }
 ```
 
+### Withdraw a Group's Sharing Request
+
+#### External Flow
+- A primary user opens the group's pending invites and picks one sent to the wrong person, at the wrong access level, or by someone who has since left
+- Client calls the withdraw API
+- The invite disappears from the group's list and from the invitee's inbox, and can no longer be accepted
+
+#### Internal Flow
+
+**API**: `DELETE /v1/groups/{groupId}/sharing-requests/{requestId}`
+
+**Request**: No request body.
+
+**Who can withdraw**: any user with primary access to the group, whoever sent the request. A request sent by a primary user who has since left or lost primary access can therefore still be withdrawn by one who remains. Named, QR-code, decoy and subgroup requests are all withdrawn the same way.
+
+**Process**:
+1. Check the caller has group-level access (`rmng-user-group-assoc`) and `group:share` on the group, exactly as [List a Group's Sharing Requests](#list-a-groups-sharing-requests) does. Otherwise `403`.
+2. Find the request through the `rmng-sharing-requests-by-group` GSI
+   - Partition key `group_id`; `sharing_request_id` is not an index key, so it is a filter, and every page of the group's partition is read until it matches
+   - The matching row carries the base-table `user_id`: the invitee, `req-…` for a QR-code request or `decoy-…` for a decoy
+   - No expiry filter: a request past `expiration_time` that the TTL sweep has not removed yet is withdrawn like any other
+3. Delete the row from `rmng-sharing-requests` by (`user_id`, `sharing_request_id`), on condition that it still exists and its `group_id` matches
+   - A failed condition means the request was accepted, rejected or withdrawn after step 2; it answers `404`, like a request that was never found
+   - The condition is what stops a withdraw and an accept from both succeeding: [accept](#approvedecline-groupsubgroup-sharing-request) deletes the row before it grants access, so only one of the two deletes can succeed
+
+**Why the group is in the path**: `rmng-sharing-requests` is keyed by the invitee's `user_id`, which the sharer never learns, so a request ID alone cannot address a named request's row. The existing by-group GSI can, given the group, so no new index is needed.
+
+**Account-existence oracle**: withdrawing a decoy answers exactly as withdrawing a real request (`204`), so this endpoint, like the list, cannot tell registered and unregistered usernames apart.
+
+**Response**: `204 No Content`, no body.
+
+| Status | When |
+|---|---|
+| `204` | Withdrawn |
+| `403` | Caller is not a primary user of the group |
+| `404` | No pending request with this ID in this group: unknown, another group's, or already accepted, rejected or withdrawn |
+
 ### Approve/Decline Group/Subgroup Sharing Request
 
 #### External Flow
@@ -1314,12 +1351,16 @@ QR-code request IDs are returned in full. A primary user can already create such
 1. Get sharing request
    - TableName: `rmng-sharing-requests`
    - Query by `user_id` (PK) and `sharing_request_id` (SK)
-2. Verify request exists and is not expired
-3. Verify existing access:
+2. Verify request exists and is not expired, and that the caller did not send it
+3. Delete sharing request
+   - TableName: `rmng-sharing-requests`
+   - Delete by `user_id` (PK) and `sharing_request_id` (SK), on condition that the row still exists
+   - A failed condition means the request was withdrawn, rejected or accepted since step 1, so the accept fails with `404` and grants nothing. Deleting before granting access is what makes a withdraw that lands mid-accept stick; the cost is that a failure in the next steps leaves the request spent, and the sharer must send a new one.
+4. Verify existing access:
    1. If group sharing request and user already has the same access type, reject with "no change to user group mapping"
    2. If subgroup sharing request and user already has group level access, reject with "cannot add sub-group access to a group level access"
    3. If subgroup sharing request and user already has the same subgroup in `sub_entity_ids`, reject with "no change to user group mapping"
-4. Create user-group mapping in database
+5. Create user-group mapping in database
    - TableName: `rmng-user-group-assoc`
    - Attributes: `user_id` (PK), `group_id` (SK)
    - `user_id`: Current user
@@ -1329,17 +1370,15 @@ QR-code request IDs are returned in full. A primary user can already create such
      - Append subgroup Id to list if subgroup
      - Never empty for `subentity` access — see [Scope encoding](#scope-encoding). A `subentity` grant naming no subgroup is rejected at write time.
    - `access_type`: From sharing request (`primary`, `secondary`, or `subentity`). When switching between `primary` and `secondary`, the access type is overwritten.
-5. Delete sharing request
-   - TableName: `rmng-sharing-requests`
-   - Delete by `user_id` (PK) and `sharing_request_id` (SK)
 
 **Process** (Reject):
 1. Get sharing request
    - TableName: `rmng-sharing-requests`
    - Query by `user_id` (PK) and `sharing_request_id` (SK)
-2. Delete sharing request
+2. Refuse the caller who sent the request with `400`. Rejecting is for the recipient; the sender [withdraws](#withdraw-a-groups-sharing-request) instead. Only a QR-code request reaches this check, as the sender is never the recipient of a named one.
+3. Delete sharing request
    - TableName: `rmng-sharing-requests`
-   - Delete by `user_id` (PK) and `sharing_request_id` (SK)
+   - Delete by `user_id` (PK) and `sharing_request_id` (SK), on condition that the row still exists; a failed condition answers `404`
 
 **Response**:
 ```json
@@ -1365,7 +1404,14 @@ sequenceDiagram
     SharingAPI->>SharingDB: GetSharingRequest<br/>(user_id, sharing_request_id)
     SharingDB->>SharingAPI: Return request<br/>{group_id, sub_entity_id, access_type, expiration_time}
     
-    SharingAPI->>SharingAPI: Verify request exists<br/>Verify not expired
+    SharingAPI->>SharingAPI: Verify request exists<br/>Verify not expired<br/>Verify caller is not the sender
+    
+    SharingAPI->>SharingDB: DeleteSharingRequest<br/>(user_id, sharing_request_id)<br/>if it still exists
+    break Already withdrawn, rejected or accepted
+        SharingDB->>SharingAPI: Condition failed
+        SharingAPI->>User: 404 Not Found
+    end
+    SharingDB->>SharingAPI: Success
     
     SharingAPI->>UserGroupDB: Query rmng-user-group-assoc<br/>(user_id, group_id)
     UserGroupDB->>SharingAPI: Return existing mapping (if any)
@@ -1380,9 +1426,6 @@ sequenceDiagram
     activate UserGroupDB
     UserGroupDB->>SharingAPI: Success
     deactivate UserGroupDB
-    
-    SharingAPI->>SharingDB: DeleteSharingRequest<br/>(user_id, sharing_request_id)
-    SharingDB->>SharingAPI: Success
     
     SharingAPI->>User: Success Response
     

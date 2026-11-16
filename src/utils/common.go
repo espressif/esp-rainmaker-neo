@@ -36,28 +36,27 @@ func apiStatusFromError(err error) (int, *APIStatus) {
 	return status, NewAPIStatus(message)
 }
 
-// CreateAPIGatewayResponse creates a standardized API Gateway response
+// apigwResponse sets the CORS header on every response, a bodiless 204 included, since a browser discards a cross-origin response without it. An empty contentType omits Content-Type.
+func apigwResponse(statusCode int, body string, contentType string) events.APIGatewayProxyResponse {
+	headers := map[string]string{"Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff"}
+	if contentType != "" {
+		headers["Content-Type"] = contentType
+	}
+	return events.APIGatewayProxyResponse{StatusCode: statusCode, Headers: headers, Body: body}
+}
+
 func APIGwRespJSON(statusCode int, body interface{}) events.APIGatewayProxyResponse {
 	jsonBody, err := json.Marshal(body)
 	if err != nil {
-		// If marshaling fails, return an error response
-		return events.APIGatewayProxyResponse{
-			StatusCode: http.StatusInternalServerError,
-			Headers:    map[string]string{"Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Content-Type": "application/json"},
-			Body:       `{"error": "Failed to marshal response body"}`,
-		}
+		return apigwResponse(http.StatusInternalServerError, `{"error": "Failed to marshal response body"}`, "application/json")
 	}
-	return events.APIGatewayProxyResponse{
-		StatusCode: statusCode,
-		Headers:    map[string]string{"Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Content-Type": "application/json"},
-		Body:       string(jsonBody),
-	}
+	return apigwResponse(statusCode, string(jsonBody), "application/json")
+}
+
+func APIGwRespNoContent() events.APIGatewayProxyResponse {
+	return apigwResponse(http.StatusNoContent, "", "")
 }
 
 func APIGwRespText(statusCode int, body string) events.APIGatewayProxyResponse {
-	return events.APIGatewayProxyResponse{
-		StatusCode: statusCode,
-		Headers:    map[string]string{"Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Content-Type": "text/plain"},
-		Body:       body,
-	}
+	return apigwResponse(statusCode, body, "text/plain")
 }

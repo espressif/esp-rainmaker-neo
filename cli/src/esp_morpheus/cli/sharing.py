@@ -16,7 +16,7 @@ from .context import pass_user
 
 @click.group('sharing')
 def sharing():
-    """List, accept or reject pending shares."""
+    """List, accept, reject or withdraw pending shares."""
 
 
 def _primary(request):
@@ -114,8 +114,20 @@ def accept(user, request_id):
 @click.argument('request_id')
 @pass_user
 def reject(user, request_id):
-    """Reject REQUEST_ID. The primary user who sent it can reject it to cancel."""
+    """Reject sharing request REQUEST_ID. Its sender cannot reject it; they withdraw it instead."""
     _process(user, request_id, 'reject', 'Rejected')
+
+
+@sharing.command('withdraw')
+@click.argument('group_id')
+@click.argument('request_id')
+@pass_user
+def withdraw(user, group_id, request_id):
+    """Withdraw GROUP_ID's pending sharing request REQUEST_ID, whoever in the group sent it."""
+    response = Group(user).withdraw_sharing_request_raw(group_id, request_id)
+    if response.status_code != 204:
+        output.fail_response(f"withdraw sharing request {request_id}", response)
+    output.ok(f"Withdrew sharing request {request_id}")
 
 
 # --- push clients -----------------------------------------------------------
