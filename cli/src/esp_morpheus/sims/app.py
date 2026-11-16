@@ -15,7 +15,7 @@ from prompt_toolkit import PromptSession
 from .. import paths
 from ..outputs import RmngSettings
 from ..sdk.group import Group
-from ..sdk.user import User
+from ..sdk.user import User, user_log
 from ..sdk.util import shadow_to_unstructured
 from . import prov_ble
 
@@ -65,6 +65,9 @@ class AppSim:
 
         # Cache for device states
         self.device_states = {}  # Format: {device_id: {"reported": state_dict, "timestamp": timestamp}}
+
+        # Nodes whose pushed shadow updates print; None prints every node, the rest go to -v.
+        self.shadow_focus = None
 
         # Register shadow callback
         self.user_on_named_shadow_updated = self.user.on_named_shadow_updated
@@ -118,13 +121,26 @@ class AppSim:
             return timestamp.isoformat()
         return timestamp
 
+    def _stats_line(self):
+        return f"Stats: Shadow operations: {self.shadow_ops_count}, MQTT messages: {self.mqtt_msg_count} HTTP API calls: {self.http_api_count}"
+
     def _print_stats(self):
         """Print statistics in colored output"""
         # ANSI color codes
         CYAN = '\033[96m'
         RESET = '\033[0m'
 
-        print(f"{CYAN}Stats: Shadow operations: {self.shadow_ops_count}, MQTT messages: {self.mqtt_msg_count} HTTP API calls: {self.http_api_count}{RESET}")
+        print(f"{CYAN}{self._stats_line()}{RESET}")
+
+    def _trace_stats(self):
+        """Print the running statistics under -v only."""
+        user_log(self._stats_line())
+
+    def _announces(self, topic, thing_name):
+        """Whether a shadow message prints: "$aws/things/n1/shadow/name/s/update/accepted" -> True when n1 is in focus. A get/accepted reply -> False."""
+        if not topic.endswith('/update/accepted'):
+            return False
+        return self.shadow_focus is None or thing_name in self.shadow_focus
 
     def on_named_shadow_updated(self, shadow_name, payload):
         """Callback for named shadow updates"""
@@ -132,7 +148,7 @@ class AppSim:
             # Receiving shadow updates is not a billable shadow operation
             # but it is a billable MQTT message
             self.mqtt_msg_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             # Extract the device name from the topic
             # Topic format: $aws/things/{thing_name}/shadow/name/{shadow_name}/update/accepted
@@ -147,35 +163,33 @@ class AppSim:
                 print("Error: Invalid topic format")
                 return
 
-            payload = shadow_to_unstructured(payload)
-
             thing_name = topic_parts[2]  # Device name is the third part (index 2)
 
             # Extract shadow state from the payload
-            shadow_state = payload["state"]
+            shadow_state = shadow_to_unstructured(payload["state"])
 
             # Get timestamp for our records
             timestamp = self._format_timestamp(payload.get('timestamp'))
 
             # Update device state cache if there's reported state
             if "state" in shadow_state and "reported" in shadow_state["state"]:
-                reported_state = shadow_state["state"]["reported"]
                 self.device_states[thing_name] = {
-                    "reported": reported_state,
+                    "reported": shadow_state["state"]["reported"],
                     "timestamp": timestamp
                 }
 
-                # Print the shadow state in the same format as test_user.py
-                version = shadow_state.get("version", "?")
-                print(f"\nDevice: {thing_name}")
-                print(f"[{shadow_name}][v{version}][reported] {blue}updated to{reset} {reported_state}")
-
-                if "desired" in shadow_state["state"]:
-                    desired_state = shadow_state["state"]["desired"]
-                    print(f"[{shadow_name}][v{version}][desired] {blue}updated to{reset} {desired_state}")
+            announce = self._announces(topic, thing_name)
+            version = shadow_state.get("version", "?")
+            for kind in ("reported", "desired"):
+                if kind in shadow_state.get("state", {}):
+                    prefix = f"[{thing_name}][{shadow_name}][v{version}][{kind}]"
+                    if announce:
+                        print(f"{prefix} {blue}updated to{reset} {shadow_state['state'][kind]}")
+                    else:
+                        user_log(f"{prefix} updated to {shadow_state['state'][kind]}")
 
             # call the replaced callback
-            self.user_on_named_shadow_updated(shadow_name, payload)
+            self.user_on_named_shadow_updated(shadow_name, payload, announce=False)
 
         except Exception as e:
             print(f"Error parsing named shadow update: {str(e)}")
@@ -185,7 +199,7 @@ class AppSim:
 
     def _fetch_node_configs(self, group_id, selected_group, devices_in_subgroups):
         """Fetch node configurations for all devices in a group, using cached values when possible"""
-        print("\nFetching node configurations...")
+        user_log("Fetching node configurations...")
 
         # Create the cached configurations directory if it doesn't exist
         os.makedirs(APP_CACHE_DIR, exist_ok=True)
@@ -197,7 +211,7 @@ class AppSim:
             if os.path.exists(cache_file):
                 with open(cache_file) as f:
                     config_cache = json.load(f)
-                    print(f"Loaded cached configurations for {len(config_cache)} devices")
+                    user_log(f"Loaded cached configurations for {len(config_cache)} devices")
         except Exception as e:
             print(f"Error loading cached configurations: {str(e)}")
 
@@ -218,27 +232,27 @@ class AppSim:
                 if node_id in self.device_states and 'reported' in self.device_states[node_id] and \
                    'ncfg_ver' in self.device_states[node_id]['reported']:
                     current_ncfg_ver = self.device_states[node_id]['reported']['ncfg_ver']
-                    print(f"Device {node_id} has ncfg_ver: {current_ncfg_ver}")
+                    user_log(f"Device {node_id} has ncfg_ver: {current_ncfg_ver}")
 
                 # Check if we have a cached configuration that matches the current ncfg_ver
                 cached = False
                 if node_id in config_cache and 'ncfg_ver' in config_cache[node_id] and 'config' in config_cache[node_id]:
                     if current_ncfg_ver is not None and config_cache[node_id]['ncfg_ver'] == current_ncfg_ver:
-                        print(f"Using cached configuration for device {node_id} with ncfg_ver {current_ncfg_ver}")
+                        user_log(f"Using cached configuration for device {node_id} with ncfg_ver {current_ncfg_ver}")
                         fetched_configs.add(node_id)
                         cached = True
 
                 # If not cached or ncfg_ver doesn't match, fetch the configuration
                 if not cached:
-                    print(f"Fetching configuration for device {node_id}")
+                    user_log(f"Fetching configuration for device {node_id}")
                     try:
                         node_config = self.user.get_node_config(group_id, "", node_id)
                         self.http_api_count += 1
-                        self._print_stats()
+                        self._trace_stats()
 
                         # Cache the configuration with its ncfg_ver
                         if node_config:
-                            print(f"Received configuration for device {node_id}")
+                            user_log(f"Received configuration for device {node_id}")
                             if node_id not in config_cache:
                                 config_cache[node_id] = {}
 
@@ -257,7 +271,7 @@ class AppSim:
                                 if current_ncfg_ver is not None:
                                     config_cache[node_id]['ncfg_ver'] = current_ncfg_ver
                                 cache_modified = True
-                                print(f"Updated cache for device {node_id}")
+                                user_log(f"Updated cache for device {node_id}")
 
                             fetched_configs.add(node_id)
                     except Exception as e:
@@ -278,27 +292,27 @@ class AppSim:
                     if node_id in self.device_states and 'reported' in self.device_states[node_id] and \
                        'ncfg_ver' in self.device_states[node_id]['reported']:
                         current_ncfg_ver = self.device_states[node_id]['reported']['ncfg_ver']
-                        print(f"Device {node_id} in subgroup {subgroup_id} has ncfg_ver: {current_ncfg_ver}")
+                        user_log(f"Device {node_id} in subgroup {subgroup_id} has ncfg_ver: {current_ncfg_ver}")
 
                     # Check if we have a cached configuration that matches the current ncfg_ver
                     cached = False
                     if node_id in config_cache and 'ncfg_ver' in config_cache[node_id] and 'config' in config_cache[node_id]:
                         if current_ncfg_ver is not None and config_cache[node_id]['ncfg_ver'] == current_ncfg_ver:
-                            print(f"Using cached configuration for device {node_id} in subgroup {subgroup_id} with ncfg_ver {current_ncfg_ver}")
+                            user_log(f"Using cached configuration for device {node_id} in subgroup {subgroup_id} with ncfg_ver {current_ncfg_ver}")
                             fetched_configs.add(node_id)
                             cached = True
 
                     # If not cached or ncfg_ver doesn't match, fetch the configuration
                     if not cached:
-                        print(f"Fetching configuration for device {node_id} in subgroup {subgroup_id}")
+                        user_log(f"Fetching configuration for device {node_id} in subgroup {subgroup_id}")
                         try:
                             node_config = self.user.get_node_config(group_id, subgroup_id, node_id)
                             self.http_api_count += 1
-                            self._print_stats()
+                            self._trace_stats()
 
                             # Cache the configuration with its ncfg_ver
                             if node_config:
-                                print(f"Received configuration for device {node_id} in subgroup {subgroup_id}")
+                                user_log(f"Received configuration for device {node_id} in subgroup {subgroup_id}")
                                 if node_id not in config_cache:
                                     config_cache[node_id] = {}
 
@@ -317,7 +331,7 @@ class AppSim:
                                     if current_ncfg_ver is not None:
                                         config_cache[node_id]['ncfg_ver'] = current_ncfg_ver
                                     cache_modified = True
-                                    print(f"Updated cache for device {node_id} in subgroup {subgroup_id}")
+                                    user_log(f"Updated cache for device {node_id} in subgroup {subgroup_id}")
 
                                 fetched_configs.add(node_id)
                         except Exception as e:
@@ -330,15 +344,15 @@ class AppSim:
             try:
                 with open(cache_file, 'w') as f:
                     json.dump(config_cache, f, indent=2)
-                print(f"Saved {len(config_cache)} cached configurations to {cache_file}")
+                user_log(f"Saved {len(config_cache)} cached configurations to {cache_file}")
             except Exception as e:
                 print(f"Warning: Could not save config cache: {str(e)}")
         else:
-            print("No changes to configuration cache, skipping file write")
+            user_log("No changes to configuration cache, skipping file write")
 
     def _read_device_shadows(self, group_id, selected_group, devices_in_subgroups, timeout=5):
         """Read all device shadows to get their current state including ncfg_ver values"""
-        print("\nReading device shadows to determine configuration status...")
+        user_log("Reading device shadows to determine configuration status...")
 
         # Create a mapping of device to its shadow names
         device_shadows = {}
@@ -358,7 +372,7 @@ class AppSim:
 
         for node_id, shadow_name in device_shadows.items():
             try:
-                print(f"Reading shadow for device {node_id}: {shadow_name}")
+                user_log(f"Reading shadow for device {node_id}: {shadow_name}")
                 read_count += 1
                 if not self.user.read_shadow(node_id, shadow_name):
                     print(f"Failed to read shadow for device {node_id}: {shadow_name}")
@@ -369,7 +383,7 @@ class AppSim:
                 # This is a billable shadow operation
                 self.shadow_ops_count += 1
                 self.mqtt_msg_count += 1
-                self._print_stats()
+                self._trace_stats()
 
                 if shadow_data:
                     # Extract the reported state from the response
@@ -382,7 +396,7 @@ class AppSim:
                             "reported": reported_state,
                             "timestamp": timestamp
                         }
-                        print(f"Shadow state for {node_id}: {json.dumps(reported_state, indent=2)}")
+                        user_log(f"Shadow state for {node_id}: {json.dumps(reported_state)}")
                         success_count += 1
                     else:
                         print(f"No reported state found in shadow for device {node_id}")
@@ -403,7 +417,7 @@ class AppSim:
         try:
             response = self.user.make_api_request('GET', '/v1/groups')
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
             if not response:
                 print("Error: Failed to get groups")
                 return False
@@ -416,7 +430,7 @@ class AppSim:
             self.groups = groups_data.get('groups', [])
 
             # Update our API statistics
-            self._print_stats()
+            self._trace_stats()
             return True
 
         except Exception as e:
@@ -436,7 +450,7 @@ class AppSim:
         try:
             response = self.user.make_api_request('GET', '/v1/groups')
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
             if not response:
                 print("Error: Failed to get groups")
                 return False
@@ -493,9 +507,9 @@ class AppSim:
             all_shadows.add(shadow_with_subgroups)
 
         # Subscribe to shadow topics for updates
-        print(f"\nSubscribing to shadows for group {group_id}:")
+        user_log(f"Subscribing to shadows for group {group_id}:")
         for shadow_name in sorted(all_shadows):
-            print(f"  {shadow_name}")
+            user_log(f"  {shadow_name}")
             if not self.user.subscribe_to_named_shadows('+', [shadow_name]):
                 print(f"Failed to subscribe to shadow {shadow_name}")
                 return False
@@ -503,7 +517,7 @@ class AppSim:
             self.shadow_ops_count += 1
             # MQTT subscription itself is also a message
             self.mqtt_msg_count += 3
-            self._print_stats()
+            self._trace_stats()
 
         # Read all device shadows to get their current state including ncfg_ver
         self._read_device_shadows(group_id, selected_group, devices_in_subgroups)
@@ -512,9 +526,9 @@ class AppSim:
         print(f"\nSelected group: {group_id}")
 
         # Print device to shadow mapping for debugging
-        print("\nDevice shadow mappings:")
+        user_log("Device shadow mappings:")
         for device, shadows in device_shadows.items():
-            print(f"  {device}: {', '.join(shadows)}")
+            user_log(f"  {device}: {', '.join(shadows)}")
 
         # Then fetch node configurations for all devices
         self._fetch_node_configs(group_id, selected_group, devices_in_subgroups)
@@ -531,7 +545,7 @@ class AppSim:
             return False
         print("User authenticated successfully")
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         # Connect to MQTT
         credentials = self.user.assume_role()
@@ -540,7 +554,7 @@ class AppSim:
             return False
         print("Role assumed successfully")
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         if not self.user.mqtt_connect():  # No need to pass credentials, mqtt_connect will get them if needed
             print("Failed to connect to MQTT")
@@ -549,16 +563,15 @@ class AppSim:
         # MQTT connection establishment counts as a message
         self.mqtt_msg_count += 1
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         # List groups
         groups_data = self.group_api.list_groups()
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         if "groups" in groups_data:
-            print("\nUser's Groups:")
-            print(json.dumps(groups_data, indent=2))
+            user_log(f"User's Groups: {json.dumps(groups_data)}")
             for group in groups_data["groups"]:
                 self.user.add_group_id(group["group_id"])
             print(f"Retrieved and stored {len(self.user.get_group_ids())} groups for user {self.user.username}")
@@ -624,7 +637,7 @@ class AppSim:
                 self.shadow_ops_count += 1
                 # Increment MQTT message counter (publishing is a billable MQTT message)
                 self.mqtt_msg_count += 1
-                self._print_stats()
+                self._trace_stats()
             else:
                 print(f"Failed to publish update to device {device_name}")
             return
@@ -654,7 +667,7 @@ class AppSim:
             print(json.dumps(payload, indent=2))
             self.shadow_ops_count += 1
             self.mqtt_msg_count += 1
-            self._print_stats()
+            self._trace_stats()
         else:
             print(f"Failed to publish update to group {group_id}")
 
@@ -689,7 +702,7 @@ class AppSim:
             print(json.dumps(payload, indent=2))
             self.shadow_ops_count += 1
             self.mqtt_msg_count += 1
-            self._print_stats()
+            self._trace_stats()
         else:
             print(f"Failed to publish update to subgroup {subgroup_id}")
 
@@ -741,7 +754,7 @@ class AppSim:
 
         response = self.user.create_automation(group_id, empty_automation)
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         if not response:
             print("Failed to create empty automation")
@@ -770,7 +783,7 @@ class AppSim:
         # Get existing triggers
         existing_triggers = self.user.get_node_trigger(group_id, node_id)
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         triggers = []
         if existing_triggers and 'triggers' in existing_triggers:
@@ -797,7 +810,7 @@ class AppSim:
             json.dumps({"triggers": triggers})
         )
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         if not success:
             print(f"Failed to add trigger to node {node_id}, device {device}")
@@ -820,7 +833,7 @@ class AppSim:
 
         response = self.user.update_automation(group_id, automation_id, automation)
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         if not response:
             print(f"Failed to update automation {automation_id}")
@@ -903,7 +916,7 @@ class AppSim:
             # First get the existing automation to extract its current state
             automation = self.user.get_automation(group_id, automation_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if not automation:
                 print(f"Automation {automation_id} not found")
@@ -964,7 +977,7 @@ class AppSim:
             # First get the existing automation to add the action
             automation = self.user.get_automation(group_id, automation_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if not automation:
                 print(f"Automation {automation_id} not found")
@@ -998,7 +1011,7 @@ class AppSim:
             # Get the current automation
             automation = self.user.get_automation(group_id, automation_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if not automation:
                 print(f"Automation {automation_id} not found")
@@ -1011,7 +1024,7 @@ class AppSim:
         elif sub_command == "list":
             automations = self.user.get_automations(group_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if automations:
                 print("\nAutomations:")
@@ -1027,7 +1040,7 @@ class AppSim:
             automation_id = args[1]
             automation = self.user.get_automation(group_id, automation_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if automation:
                 print(f"\nAutomation {automation_id}:")
@@ -1045,7 +1058,7 @@ class AppSim:
             # First get the automation details to find its triggers
             automation = self.user.get_automation(group_id, automation_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if not automation:
                 print(f"Automation {automation_id} not found")
@@ -1085,7 +1098,7 @@ class AppSim:
                     # Get all triggers for this node
                     existing_triggers = self.user.get_node_trigger(group_id, node_id)
                     self.http_api_count += 1
-                    self._print_stats()
+                    self._trace_stats()
 
                     if not existing_triggers or 'triggers' not in existing_triggers:
                         continue
@@ -1103,7 +1116,7 @@ class AppSim:
                         json.dumps({"triggers": updated_triggers})
                     )
                     self.http_api_count += 1
-                    self._print_stats()
+                    self._trace_stats()
 
                     if success:
                         print(f"Removed triggers from node {node_id}")
@@ -1113,7 +1126,7 @@ class AppSim:
             # Finally delete the automation
             success = self.user.delete_automation(group_id, automation_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if success:
                 print(f"Deleted automation {automation_id}")
@@ -1162,7 +1175,7 @@ class AppSim:
 
             success = self.user.set_node_schedule(group_id, None, device, dict_payload)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if success:
                 print(f"Set schedule details for device {device}")
@@ -1177,7 +1190,7 @@ class AppSim:
             device = args[1]
             schedule = self.user.get_node_schedule(group_id, None, device)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if schedule is not None:
                 print(f"Schedule details for device {device}:")
@@ -1194,7 +1207,7 @@ class AppSim:
             # Wrap the empty list like the set path; a bare [] clears the schedule but leaves get returning [] instead of {"schedules": []}.
             success = self.user.set_node_schedule(group_id, None, device, {"schedules": []})
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
 
             if success:
                 print(f"Deleted schedule details for device {device}")
@@ -1208,7 +1221,16 @@ class AppSim:
         set the timezone.
 
         Usage: prov [name_prefix]. Each of device, pop, ssid and passphrase is prompted for when None. Returns True on success.
+
+        @note While it runs, only the new node's pushed shadow updates print; the rest go to -v.
         """
+        previous_focus, self.shadow_focus = self.shadow_focus, set()
+        try:
+            return self._provision(args, device, pop, ssid, passphrase)
+        finally:
+            self.shadow_focus = previous_focus
+
+    def _provision(self, args, device, pop, ssid, passphrase):
         if not self.selected_group:
             print("Error: No group selected. Use 'select' command first.")
             return False
@@ -1237,6 +1259,7 @@ class AppSim:
 
         if not node_id:
             return False
+        self.shadow_focus.add(node_id)
 
         # A re-claimed node keeps its node ID, so it can already sit in a subgroup with its own shadow.
         shadow_name = f"params-{group_id}"
@@ -1301,7 +1324,7 @@ class AppSim:
             print("\nInitiating node association...")
             request_id, challenge = self.user.initiate_node_assoc(group_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
             if not request_id:
                 raise RuntimeError(f'Node association initiate failed: {challenge}')
 
@@ -1312,7 +1335,7 @@ class AppSim:
 
             verify_result = self.user.verify_node_assoc(group_id, request_id, sig_hex, node_id)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
             if isinstance(verify_result, str):
                 raise RuntimeError(f'Node association verify failed: {verify_result}')
             print(f"Associated node {node_id} with group {group_id}.")
@@ -1365,7 +1388,7 @@ class AppSim:
                 # The claim routes exist only on a deployment with claiming enabled, so their CORS preflight fails elsewhere.
                 raise RuntimeError(f'{CLAIM_DISABLED_MSG} ({e})') from e
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
             if init.status_code == 404:
                 raise RuntimeError(f'{CLAIM_DISABLED_MSG} (claim initiate returned 404)')
             if init.status_code not in (200, 201):
@@ -1377,7 +1400,7 @@ class AppSim:
 
             resp = self.user.claim_verify(mac_addr, csr, capabilities=capabilities)
             self.http_api_count += 1
-            self._print_stats()
+            self._trace_stats()
             if resp.status_code != 201:
                 raise RuntimeError(f'Claim verify failed ({resp.status_code}): {resp.text}')
 
@@ -1392,7 +1415,7 @@ class AppSim:
         self.user.subscribe_to_named_shadows(node_id, [shadow_name])
         self.shadow_ops_count += 1
         self.mqtt_msg_count += 3
-        self._print_stats()
+        self._trace_stats()
 
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -1405,7 +1428,7 @@ class AppSim:
                     shadow = None
                 reported = (shadow or {}).get('state', {}).get('reported', {})
                 if reported.get('online') is True:
-                    self._print_stats()
+                    self._trace_stats()
                     return True
             time.sleep(interval)
         return False
@@ -1415,7 +1438,7 @@ class AppSim:
         parameter names from the node config (esp.service.time / esp.param.tz)."""
         cfg = self.user.get_node_config(group_id, "", node_id)
         self.http_api_count += 1
-        self._print_stats()
+        self._trace_stats()
         if not cfg:
             print("Failed to fetch node config for timezone update.")
             return False
@@ -1442,7 +1465,7 @@ class AppSim:
             return False
         self.shadow_ops_count += 1
         self.mqtt_msg_count += 1
-        self._print_stats()
+        self._trace_stats()
 
         # Verify the value lands in the reported shadow state.
         deadline = time.time() + 30

@@ -1029,6 +1029,53 @@ def test_app_sim_still_reads_test_config_when_given_no_user(outputs_file, tmp_pa
     assert sim.user.username == 'seeded@example.com'
 
 
+@pytest.fixture
+def app_sim(outputs_file):
+    from esp_morpheus.sims.app import AppSim
+
+    session = Session(outputs_source=outputs_file)
+    session.password = 'pw'
+    session.select_user('someone@example.com')
+    return AppSim('someone@example.com', user=session.user, rmng_outputs_path=outputs_file)
+
+
+def _shadow_message(node_id, kind='update', online=True):
+    return {'topic': f'$aws/things/{node_id}/shadow/name/params-g1/{kind}/accepted',
+            'state': {'version': 3, 'state': {'reported': {'online': online, 'params': {'Light': {'Power': True}}}}}}
+
+
+def test_app_sim_prints_a_pushed_update_once_with_its_node(app_sim, capsys):
+    app_sim.on_named_shadow_updated('params-g1', _shadow_message('n1'))
+    lines = [line for line in capsys.readouterr().out.splitlines() if line]
+    assert len(lines) == 1
+    assert lines[0].startswith('[n1][params-g1][v3][reported]')
+    assert "'Light'" in lines[0] and "'params'" not in lines[0]
+    assert app_sim.device_states['n1']['reported']['online'] is True
+    assert app_sim.user.read_shadow_queue(timeout=1)['state']['reported']['online'] is True
+
+
+def test_app_sim_keeps_a_get_reply_and_stats_off_the_terminal(app_sim, capsys):
+    app_sim.on_named_shadow_updated('params-g1', _shadow_message('n1', kind='get'))
+    assert capsys.readouterr().out == ''
+    assert app_sim.device_states['n1']['reported']['online'] is True
+
+
+def test_app_sim_prints_only_the_nodes_in_focus(app_sim, capsys):
+    app_sim.shadow_focus = {'n1'}
+    app_sim.on_named_shadow_updated('params-g1', _shadow_message('n2'))
+    assert capsys.readouterr().out == ''
+    app_sim.on_named_shadow_updated('params-g1', _shadow_message('n1'))
+    assert '[n1]' in capsys.readouterr().out
+
+
+def test_app_sim_prov_focuses_on_nothing_until_it_knows_the_node(app_sim, monkeypatch):
+    seen = []
+    monkeypatch.setattr(app_sim, '_provision', lambda *args: seen.append(set(app_sim.shadow_focus)) or False)
+    assert app_sim.handle_prov_command([]) is False
+    assert seen == [set()]
+    assert app_sim.shadow_focus is None
+
+
 def test_neither_user_nor_app_sim_authenticates_against_the_admin_pool(run):
     """Both trees are the end-user API. The admin pool is reached under `esp-morpheus admin` alone."""
     for listing in (run('user', '--help').output, run('app-sim', '--help').output):
