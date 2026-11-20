@@ -65,7 +65,12 @@
       "secondaryText": "Creates or updates your Alexa skill and connects it to Neo in one step",
       "startButton": "Set up Alexa",
       "emptyDescription": "No skill created from here yet. You need a Login with Amazon security profile.",
-      "title": "Set up Alexa skill"
+      "title": "Set up Alexa skill",
+      "configured": "Configured",
+      "reconfigureButton": "Reconfigure",
+      "settingUpButton": "Setting up…",
+      "retryButton": "Retry setup",
+      "connectedAccount": "Amazon account used for setup (security profile)"
     },
     "setupMode": {
       "manualTab": "Manual",
@@ -93,7 +98,9 @@
         "timeout": "No answer from Amazon within five minutes. Connect again.",
         "noCode": "Amazon returned without an authorization code. Connect again."
       },
-      "docsLink": "How to create one"
+      "docsLink": "How to create one",
+      "connectedStatus": "Amazon account connected",
+      "connectedDescription": "Setup signs in to Amazon as this account."
     }
   },
   "authorizationUri": "Authorization URI",

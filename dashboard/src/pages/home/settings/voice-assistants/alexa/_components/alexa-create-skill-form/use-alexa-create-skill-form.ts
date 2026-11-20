@@ -9,7 +9,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useTranslation } from "react-i18next";
 import { toast } from "@espressif/dashboard-ui-components/components";
-import { useCreateAlexaAutoConfiguration } from "@/api/integrations";
+import { useCreateAlexaAutoConfiguration, type AlexaConfigGetResponse } from "@/api/integrations";
 import { normalizeApiError } from "@/lib/normalize-api-error";
 import {
   buildAlexaCreateSkillFormDefaults,
@@ -26,10 +26,13 @@ interface UseAlexaCreateSkillFormOptions {
    * polling rather than to report success.
    */
   onCreated?: (skillId: string) => void;
+  /** The stored configuration the form starts from. */
+  config: AlexaConfigGetResponse | undefined;
 }
 
 export function useAlexaCreateSkillForm({
   onCreated,
+  config,
 }: UseAlexaCreateSkillFormOptions) {
   const { t } = useTranslation("voice-assistants");
 
@@ -40,7 +43,7 @@ export function useAlexaCreateSkillForm({
 
   const form = useForm<AlexaCreateSkillFormValues>({
     resolver: zodResolver(schema),
-    defaultValues: useMemo(() => buildAlexaCreateSkillFormDefaults(), []),
+    defaultValues: useMemo(() => buildAlexaCreateSkillFormDefaults(config), [config]),
     mode: "onSubmit",
   });
 
@@ -48,8 +51,9 @@ export function useAlexaCreateSkillForm({
 
   const submit = voidFormSubmit(
     form.handleSubmit((values) => {
-      // An empty field must not reach the API: there "" means "restore the default brand", which would overwrite an OEM brand nobody meant to touch.
-      createMutation.mutate({ skill_name: values.skill_name, manufacturer_name: values.manufacturer_name || undefined }, {
+      // Only an edited, non-empty brand reaches the API: the prefilled one may be the default shown for an unset brand, and "" there means "restore the default".
+      const manufacturerName = form.formState.dirtyFields.manufacturer_name ? values.manufacturer_name || undefined : undefined;
+      createMutation.mutate({ skill_name: values.skill_name, manufacturer_name: manufacturerName }, {
         onSuccess: (response) => {
           toast.success(
             t(

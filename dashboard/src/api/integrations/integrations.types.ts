@@ -23,6 +23,8 @@ export type AlexaSetupState = 'IN_PROGRESS' | 'DONE' | 'FAILED'
 export interface AlexaSetupStatus {
   status: AlexaSetupState
   ref_id?: string
+  /** The skill name the run was started with, offered again on a rerun. */
+  skill_name?: string
   stage?: string
   error?: string
   updated_at: string

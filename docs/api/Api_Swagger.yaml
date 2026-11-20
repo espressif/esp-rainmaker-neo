@@ -5792,6 +5792,9 @@ components:
         ref_id:
           type: string
           description: The skill id; present on failure too, so an abandoned skill can be found at Amazon.
+        skill_name:
+          type: string
+          description: The skill name the run was started with, so a rerun can offer it again.
         stage:
           type: string
           description: The stage running, or the one that failed (e.g. `manifest build`).

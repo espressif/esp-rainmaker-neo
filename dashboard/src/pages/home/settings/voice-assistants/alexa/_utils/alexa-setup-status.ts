@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { AlexaSetupStatus } from "@/api/integrations";
+import type { AlexaConfigGetResponse, AlexaSetupStatus } from "@/api/integrations";
 
 /** The worker runs in a Lambda capped at 15 min and republishes on every stage, so an IN_PROGRESS status older than this (plus clock-skew margin) belongs to a worker that died. */
 export const SETUP_STALL_MS = 20 * 60 * 1000;
@@ -37,4 +37,16 @@ export function isSetupFinished(status: AlexaSetupStatus | undefined, skillId: s
     return false;
   }
   return status.status === "DONE" || status.status === "FAILED" || isSetupStalled(status, nowMs);
+}
+
+/** True when the last automatic run finished, or, with no run on record, a skill was set up manually. False while a run is pending or the last one failed. */
+export function isSetupConfigured(
+  config: AlexaConfigGetResponse | undefined,
+  pendingSkillId: string | undefined,
+  failed: AlexaSetupStatus | undefined,
+): boolean {
+  if (pendingSkillId || failed) {
+    return false;
+  }
+  return config?.config_status ? config.config_status.status === "DONE" : Boolean(config?.skill_id);
 }

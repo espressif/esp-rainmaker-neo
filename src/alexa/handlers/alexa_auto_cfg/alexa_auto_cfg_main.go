@@ -274,14 +274,14 @@ func handleAutoConfiguration(ctx context.Context, request events.APIGatewayProxy
 		}
 	}
 
-	alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusInProgress, skillID, stage, "")
+	alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusInProgress, skillID, req.SkillName, stage, "")
 
 	// Hand the slow build/config pipeline to a background invocation of this Lambda.
 	if err := invokeConfigWorker(ctx, configWorkerEvent{
 		SkillID: skillID, SkillName: req.SkillName, RedirectURIs: redirectURIs,
 		Existing: existing, ManufacturerName: req.ManufacturerName,
 	}); err != nil {
-		alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusFailed, skillID, "",
+		alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusFailed, skillID, req.SkillName, "",
 			"could not start configuration: "+err.Error())
 		return nil, rmerror.NewRMError(err, "Failed to start configuration")
 	}
@@ -302,7 +302,7 @@ func runConfigWorker(ctx context.Context, ev configWorkerEvent) {
 
 	// Publishing IN_PROGRESS on entry to every stage is what lets a poller print progress, and a stale updated_at tell it the worker died.
 	step := func(stage string, fn func() error) bool {
-		alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusInProgress, ev.SkillID, stage, "")
+		alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusInProgress, ev.SkillID, ev.SkillName, stage, "")
 		err := fn()
 		if err == nil {
 			return true
@@ -312,7 +312,7 @@ func runConfigWorker(ctx context.Context, ev configWorkerEvent) {
 		if !ev.Existing {
 			msg = fmt.Sprintf("%s (skill %s was created; delete it at Amazon if abandoning)", msg, ev.SkillID)
 		}
-		alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusFailed, ev.SkillID, stage, msg)
+		alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusFailed, ev.SkillID, ev.SkillName, stage, msg)
 		return false
 	}
 
@@ -369,7 +369,7 @@ func runConfigWorker(ctx context.Context, ev configWorkerEvent) {
 		return
 	}
 
-	alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusDone, ev.SkillID, "", "")
+	alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusDone, ev.SkillID, ev.SkillName, "", "")
 	rlog.Info(ctx).Str("skillID", ev.SkillID).Msg("alexa skill configured")
 }
 

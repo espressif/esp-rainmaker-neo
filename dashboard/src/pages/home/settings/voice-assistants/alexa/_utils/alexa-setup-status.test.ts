@@ -10,6 +10,7 @@ import {
   SETUP_STALL_MS,
   failedSetup,
   isSetupFinished,
+  isSetupConfigured,
   isSetupStalled,
   runningSetupSkillId,
 } from "./alexa-setup-status";
@@ -68,5 +69,23 @@ describe("runningSetupSkillId", () => {
     ["FAILED", FRESH, undefined],
   ])("%s at %d -> %s", (status, now, want) => {
     expect(runningSetupSkillId(doc(status, "skill-a"), now)).toBe(want);
+  });
+});
+
+describe("isSetupConfigured", () => {
+  it("follows the last automatic run when there is one", () => {
+    expect(isSetupConfigured({ skill_id: "skill-a", config_status: doc("DONE", "skill-a") }, undefined, undefined)).toBe(true);
+    expect(isSetupConfigured({ skill_id: "skill-a", config_status: doc("IN_PROGRESS", "skill-b") }, undefined, undefined)).toBe(false);
+  });
+
+  it("counts a manually set up skill when no run is on record", () => {
+    expect(isSetupConfigured({ skill_id: "skill-a" }, undefined, undefined)).toBe(true);
+    expect(isSetupConfigured({}, undefined, undefined)).toBe(false);
+  });
+
+  it("is false while a run is pending or after one failed", () => {
+    const done = { skill_id: "skill-a", config_status: doc("DONE", "skill-a") };
+    expect(isSetupConfigured(done, "skill-b", undefined)).toBe(false);
+    expect(isSetupConfigured(done, undefined, doc("FAILED", "skill-b"))).toBe(false);
   });
 });
