@@ -24,11 +24,10 @@ var ErrNotPureMatter = errors.New("config write is only allowed for pure Matter 
 
 // NodeCfg represents the configuration structure for a node.
 type NodeCfg struct {
-	DataModel string                    `json:"data_model,omitempty"` //"default" (RMNG) or "matter"
-	Devices   []NodeCfgDevice           `json:"devices,omitempty"`
-	Endpoints map[string]MatterEndpoint `json:"endpoints,omitempty"`
-	Services  []NodeCfgService          `json:"services,omitempty"`
-	Info      NodeCfgInfo               `json:"info"`
+	DataModel string           `json:"data_model,omitempty"` // always "default", including for Matter nodes
+	Devices   []NodeCfgDevice  `json:"devices,omitempty"`
+	Services  []NodeCfgService `json:"services,omitempty"`
+	Info      NodeCfgInfo      `json:"info"`
 }
 type NodeCfgDevice struct {
 	ID         string               `json:"id"`
@@ -75,33 +74,6 @@ type NodeCfgInfo struct {
 	// absent on most firmware; when present it overrides the deployment's configured brand in
 	// voice-assistant integrations, so one image can ship under several brands.
 	Manufacturer string `json:"manufacturer,omitempty"`
-}
-
-type MatterEndpoint struct {
-	DeviceType string                 `json:"dt,omitempty"`
-	Clusters   MatterEndpointClusters `json:"c"`
-}
-
-type MatterEndpointClusters struct {
-	Servers map[string]MatterServerCluster `json:"s,omitempty"`
-	Clients map[string]MatterClientCluster `json:"c,omitempty"`
-}
-
-// MatterServerCluster represents a matter server cluster
-type MatterServerCluster struct {
-	Attributes []string `json:"a,omitempty"`
-	Events     []string `json:"e,omitempty"`
-	Commands   []string `json:"c,omitempty"` // accepted commands
-	Indexed    []string `json:"i,omitempty"`
-	TimeSeries []string `json:"ts,omitempty"`
-	// ConfigOnly holds config-only attribute values, keyed by attribute ID.
-	// These appear in node config but never in shadow params/state updates.
-	ConfigOnly map[string]interface{} `json:"v,omitempty"`
-}
-
-// MatterClientCluster represents a matter client cluster
-type MatterClientCluster struct {
-	Commands []string `json:"c,omitempty"` // generated commands
 }
 
 // ToNodeCfg converts a map or any compatible type to a NodeCfg struct. The error is returned
@@ -233,8 +205,6 @@ func (nc NodeCfg) GetTimeSeriesParams() []timeseries_db.ParamKey {
 			}
 		}
 	}
-
-	// Matter endpoints not supported as we don't allow sending
 
 	return params
 }

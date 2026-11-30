@@ -154,18 +154,6 @@ var _ = Describe("NodeCfg.ValidateParams", func() {
 				map[string]interface{}{"Anything": map[string]interface{}{"At": "all"}})).To(BeEmpty())
 		})
 
-		// Matter nodes are hex endpoints and clusters with no device names or types, so a
-		// name lookup would reject every legitimate write instead of catching a bad one.
-		It("skips matter nodes entirely", func() {
-			matter := config.NodeCfg{
-				DataModel: "matter",
-				Endpoints: map[string]config.MatterEndpoint{"0x1": {DeviceType: "0x0100"}},
-			}
-			Expect(matter.SkipValidation()).To(BeTrue())
-			Expect(matter.ValidateParams(
-				map[string]interface{}{"0x1": map[string]interface{}{"0x6": 1}})).To(BeEmpty())
-		})
-
 		It("checks the device name but not the parameters when a device declares none", func() {
 			cfg := config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Light"}}}
 			Expect(cfg.ValidateParams(

@@ -77,8 +77,7 @@ The stored shape is:
 ```json
 {
   "triggers": [
-    { "id": "t1", "path": "Light.Power", "operator": "eq", "value": true },
-    { "id": "t2", "path": "0x1.c.s.0x6.a.0x0", "operator": "eq", "value": true }
+    { "id": "t1", "path": "Light.Power", "operator": "eq", "value": true }
   ]
 }
 ```
@@ -332,33 +331,14 @@ the rest of the batch.
 
 ### 3.5 The action path model
 
-Action target `path` follows the same two data-model conventions used across
-RainMaker:
+Action target `path` follows the data-model convention used across RainMaker:
+`<deviceId>.<paramId>`, e.g. `Light.Power`. Matter nodes use the same
+convention — pure Matter and Matter + RainMaker nodes alike report a
+`data_model: "default"` config of devices and params.
 
-- **Default data model:** `<deviceId>.<paramId>`, e.g. `Light.Power`.
-- **Matter data model:** the full dotted key chain into the desired shadow,
-  e.g. `0x1.c.s.0x6.a.0x0` (attribute write) or `0x1.c.s.0x6.c.0x1` (command
-  invoke). Each `.`-separated segment is one nesting key: endpoint → `c`
-  (clusters) → `s` (server clusters) → cluster → `a` (attribute) / `c` (command)
-  → attribute/command ID. The path is self-describing — the `a`/`c` segment
-  distinguishes an attribute write from a command invoke, so no separate marker
-  is needed.
-
-The executor dispatches on the path: a Matter path (any path beginning `0x`) is
-expanded segment-by-segment into the device's nested desired-shadow payload
-
-```text
-{"0x<endpoint>":{"c":{"s":{"0x<cluster>":{"<a|c>":{"0x<attribute|command>":<value>}}}}}}
-```
-
-placing `value` at the leaf. The `value` is passed through with the same JSON
-type it was stored with (bool, number, string, list, object, or nil), matching
-standard automations; a TLV command value is carried — and emitted — as a
-string. Both models write through the same `PublishToDeviceDesired` sink.
-
-A path that does not begin with `0x` is treated as a default `<deviceId>.<paramId>`
-write. Automations can both *watch* Matter triggers (the composite trigger ID is
-model-agnostic) and *drive* Matter attributes and commands as actions.
+The `value` is passed through with the same JSON type it was stored with (bool,
+number, string, list, object, or nil) and written through the
+`PublishToDeviceDesired` sink.
 
 ### 3.6 Cleanup when a node leaves a group
 

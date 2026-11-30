@@ -32,10 +32,7 @@ func NewActionExecutor() ActionExecutor {
 }
 
 // ActionTarget represents a single action target.
-// Path is the within-node data point path:
-//   - Default data model: "<deviceId>.<paramId>", e.g. "Light.Power"
-//   - Matter data model:  the full dotted key chain into the desired shadow, e.g.
-//     "0x1.c.s.0x6.a.0x0" (attribute write) or "0x1.c.s.0x6.c.0x1" (command invoke)
+// Path is the within-node data point path: "<deviceId>.<paramId>", e.g. "Light.Power".
 type ActionTarget struct {
 	Node  string      `json:"node"`
 	Path  string      `json:"path"`

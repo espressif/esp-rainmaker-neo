@@ -609,34 +609,32 @@ def test_matter_dev_assoc_pure_matter_node_thing_name_not_found(matter_group, un
 
 
 def _sample_matter_config():
-    """A well-formed pure-Matter NodeConfig an app would PUT."""
+    """A well-formed pure-Matter NodeConfig an app would PUT: the default data model,
+    with devices and params derived from the node's Matter endpoints."""
     return {
-        "data_model": "matter",
+        "data_model": "default",
         "info": {
             "name": "Living Room Light",
-            "type": "matter",
+            "type": "pure_matter",
             "fw_version": "1.0",
-            "model": "0x010D",
+            "model": "Matter",
         },
-        "endpoints": {
-            "0x0": {
-                "dt": "0x0016",
-                "c": {"s": {"0x1d": {}, "0x28": {}, "0x1f": {}, "0x3e": {}}},
+        "devices": [
+            {
+                "id": "Light-EP1",
+                "type": "esp.device.lightbulb",
+                "primary": "Power",
+                "params": [
+                    {
+                        "id": "Power",
+                        "type": "esp.param.power",
+                        "data_type": "bool",
+                        "properties": ["read", "write"],
+                        "ui_type": "esp.ui.toggle",
+                    },
+                ],
             },
-            "0x1": {
-                "dt": "0x010D",
-                "c": {
-                    "s": {
-                        "0x3": {},
-                        "0x4": {},
-                        "0x6": {"a": ["0x0"]},
-                        "0x8": {"a": ["0x0"]},
-                        "0x300": {"a": ["0x7", "0x8", "0x0f"]},
-                        "0x1d": {},
-                    }
-                },
-            },
-        },
+        ],
     }
 
 
@@ -666,8 +664,8 @@ def test_matter_config_write_and_read_pure_matter_node(matter_group, unregistere
 
     stored = user.get_node_config(group_id, None, matter_node_id)
     assert stored is not None, "Config should be readable after write"
-    assert stored.get("data_model") == "matter"
-    assert stored.get("endpoints") == config["endpoints"]
+    assert stored.get("data_model") == "default"
+    assert stored.get("devices") == config["devices"]
     assert stored.get("info") == config["info"]
 
 
