@@ -1733,8 +1733,8 @@ paths:
       description: |
         Writes the configuration for a pure Matter node. Pure Matter nodes have no
         RainMaker firmware to publish their own config, so the app is the only source
-        of it and supplies a complete Matter `NodeConfig` (`data_model: "matter"` with
-        `endpoints`), which is stored verbatim.
+        of it and supplies a complete `NodeConfig` (`data_model: "default"` with
+        `devices` derived from the node's Matter endpoints), which is stored verbatim.
 
         This is permitted only for pure Matter nodes - those tagged with the `matter`
         capability and not the `rmng` capability. It is rejected for RainMaker devices
@@ -1754,34 +1754,32 @@ paths:
             schema:
               $ref: "#/components/schemas/NodeConfig"
             example:
-              data_model: "matter"
+              data_model: "default"
               info:
                 name: "Living Room Light"
-                type: "matter"
+                type: "pure_matter"
                 fw_version: "1.0"
-                model: "0x010D"
-              endpoints:
-                "0x0":
-                  dt: "0x0016"
-                  c:
-                    s:
-                      "0x1d": {}
-                      "0x28": {}
-                      "0x1f": {}
-                      "0x3e": {}
-                "0x1":
-                  dt: "0x010D"
-                  c:
-                    s:
-                      "0x3": {}
-                      "0x4": {}
-                      "0x6":
-                        a: ["0x0"]
-                      "0x8":
-                        a: ["0x0"]
-                      "0x300":
-                        a: ["0x7", "0x8", "0x0f"]
-                      "0x1d": {}
+                model: "Matter"
+              devices:
+                - id: "Light-EP1"
+                  type: "esp.device.lightbulb"
+                  primary: "Power"
+                  params:
+                    - id: "Power"
+                      type: "esp.param.power"
+                      data_type: "bool"
+                      properties: ["read", "write"]
+                      ui_type: "esp.ui.toggle"
+                    - id: "Brightness"
+                      type: "esp.param.brightness"
+                      data_type: "int"
+                      properties: ["read", "write"]
+                      ui_type: "esp.ui.slider"
+                      bounds:
+                        min: 0
+                        max: 100
+                        step: 1
+              services: []
       responses:
         "200":
           description: Config stored successfully
@@ -2292,9 +2290,6 @@ paths:
           description: |
             Data point key — within-node identifier. Default data model:
             `<device id>.<param id>` (e.g., `Sensor.Temperature`).
-            Matter data model: the full dotted key chain
-            `0x<endpoint>.c.s.0x<cluster>.a.0x<attribute>`
-            (e.g., `0x1.c.s.0x402.a.0x0`).
         - in: query
           name: data_type
           required: true
@@ -6131,8 +6126,7 @@ components:
         service: "timeseries"
         parameters:
           key:
-            "Data point key (required) — e.g. `Sensor.Temperature` or
-            `0x1.c.s.0x402.a.0x0`"
+            "Data point key (required) — e.g. `Sensor.Temperature`"
           data_type: "Data type (required)"
           type: "Data type: raw (default), latest, aggregates"
 
@@ -6800,23 +6794,18 @@ components:
       type: object
       description: |
         Full node configuration as reported by the device firmware. Mirrors
-        the `NodeCfg` struct defined in the backend (data model, devices,
-        services, and Matter endpoints).
+        the `NodeCfg` struct defined in the backend (data model, devices, and
+        services).
       properties:
         data_model:
           type: string
           description: |
-            "default" for RainMaker-native nodes, "matter" for Matter nodes.
+            Always "default", including for Matter nodes.
           example: "default"
         devices:
           type: array
           items:
             $ref: "#/components/schemas/NodeConfigDevice"
-        endpoints:
-          type: object
-          description: Matter endpoints, keyed by endpoint ID.
-          additionalProperties:
-            $ref: "#/components/schemas/MatterEndpoint"
         services:
           type: array
           items:
@@ -6940,93 +6929,6 @@ components:
         message:
           type: string
 
-    MatterEndpoint:
-      type: object
-      required: [c]
-      properties:
-        dt:
-          type: string
-          description: Matter device type.
-        c:
-          $ref: "#/components/schemas/MatterEndpointClusters"
-        message:
-          type: string
-
-    MatterEndpointClusters:
-      type: object
-      properties:
-        s:
-          type: object
-          description: Server clusters, keyed by cluster ID.
-          additionalProperties:
-            $ref: "#/components/schemas/MatterServerCluster"
-        c:
-          type: object
-          description: Client clusters, keyed by cluster ID.
-          additionalProperties:
-            $ref: "#/components/schemas/MatterClientCluster"
-        message:
-          type: string
-
-    MatterServerCluster:
-      type: object
-      description: >-
-        Matter server cluster. `i` (indexed) and `ts` (timeseries) are
-        independent property sets and may overlap — an attribute that is both
-        indexed and timeseries appears in both arrays. `v` holds config-only
-        attribute values (reported in node config only, never in state). `a`
-        lists the remaining plain attribute IDs and is omitted when empty.
-      properties:
-        a:
-          type: array
-          items:
-            type: string
-          description:
-            Plain attribute IDs — not indexed, timeseries, or config-only.
-            Omitted when empty.
-        e:
-          type: array
-          items:
-            type: string
-          description: Event IDs.
-        c:
-          type: array
-          items:
-            type: string
-          description: Accepted command IDs.
-        i:
-          type: array
-          items:
-            type: string
-          description: Indexed attribute IDs.
-        ts:
-          type: array
-          items:
-            type: string
-          description: Time-series attribute IDs.
-        v:
-          type: object
-          additionalProperties: true
-          description: >-
-            Config-only attribute values, keyed by attribute ID. These
-            attributes appear in node config only and are never reported in
-            shadow params/state.
-          example:
-            "0x10": 42
-        message:
-          type: string
-
-    MatterClientCluster:
-      type: object
-      properties:
-        c:
-          type: array
-          items:
-            type: string
-          description: Generated command IDs.
-        message:
-          type: string
-
     NodeSchedulesPayload:
       type: object
       description: |
@@ -7055,23 +6957,6 @@ components:
             validity:
               start: 1704067200
               end: 1735689600
-          # Matter node: action mirrors the parameter-control payload —
-          # endpoint -> c -> s -> cluster -> c -> { command hex: TLV hex }.
-          # Here Endpoint 0x1, OnOff cluster 0x6, On command 0x1. A command
-          # with no fields is the empty TLV struct, encoded as "0x1518".
-          - id: "s2"
-            name: "MatterMorning"
-            enabled: true
-            triggers:
-              - m: 420
-                d: 62
-            action:
-              "0x1":
-                c:
-                  s:
-                    "0x6":
-                      c:
-                        "0x1": "0x1518"
 
     Schedule:
       type: object
@@ -7114,8 +6999,6 @@ components:
           description: |
             Node parameter-update payload applied when the schedule fires.
             Default data model: `{ <DeviceId>: { <ParamId>: <value>, ... }, ... }`.
-            Matter data model: parameter-control payload
-            `{ "0x<endpoint>": { "c": { "s": { "0x<cluster>": { "c": { "0x<command>": "<TLV hex>" } } } } } }`.
           example:
             Light:
               Power: true
@@ -7215,11 +7098,6 @@ components:
             path: "Light.Power"
             operator: "=="
             value: true
-          - id: "t2"
-            type: "param"
-            path: "0x1.c.s.0x6.a.0x0"
-            operator: "=="
-            value: true
 
     NodeTrigger:
       type: object
@@ -7272,12 +7150,6 @@ components:
             - node: "nodeB"
               path: "Light.Power"
               value: true
-            - node: "nodeC"
-              path: "0x1.c.s.0x6.a.0x0"
-              value: true
-            - node: "nodeC"
-              path: "0x1.c.s.0x6.c.0x1"
-              value: "150c000000"
 
     ListAutomationsResponse:
       type: object
@@ -7325,12 +7197,6 @@ components:
             - node: "nodeB"
               path: "Light.Power"
               value: true
-            - node: "nodeC"
-              path: "0x1.c.s.0x6.a.0x0"
-              value: true
-            - node: "nodeC"
-              path: "0x1.c.s.0x8.c.0x4"
-              value: "042bff"
 
     AutomationConditions:
       type: object
@@ -7381,10 +7247,6 @@ components:
           description: |
             Within-node data point path.
             Default data model: `<device id>.<param id>` (e.g. `Light.Power`).
-            Matter data model: the full dotted key chain into the desired shadow
-            `0x<endpoint>.c.s.0x<cluster>.<a|c>.0x<attribute|command>`, where the
-            `a`/`c` segment selects an attribute write or a command invoke
-            (e.g. `0x1.c.s.0x6.a.0x0`, `0x1.c.s.0x6.c.0x1`).
         value:
           description: |
             Value to set for the parameter. Type depends on the parameter

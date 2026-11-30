@@ -261,7 +261,7 @@ var _ = Describe("params.Repair", func() {
 				map[string]interface{}{"Light": map[string]interface{}{"Power": "true"}}),
 			Entry("a payload that is not the device -> param -> value shape", richLight(),
 				map[string]interface{}{"Colour Light": true}),
-			Entry("a config too sparse to judge", config.NodeCfg{DataModel: "matter"},
+			Entry("a config too sparse to judge", config.NodeCfg{},
 				map[string]interface{}{"Colour Light": map[string]interface{}{"Power": "true"}}),
 		)
 

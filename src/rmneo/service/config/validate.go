@@ -79,14 +79,7 @@ const (
 )
 
 // SkipValidation reports whether this config carries too little to judge any write at all.
-//
-// Matter nodes are the important case: they describe themselves as Endpoints of hex cluster and
-// attribute ids, with no per-attribute type metadata and no device names, so a device-name lookup
-// would reject every legitimate write rather than catching a bad one.
 func (nc NodeCfg) SkipValidation() bool {
-	if strings.EqualFold(nc.DataModel, "matter") {
-		return true
-	}
 	return len(nc.Devices) == 0 && len(nc.Services) == 0
 }
 

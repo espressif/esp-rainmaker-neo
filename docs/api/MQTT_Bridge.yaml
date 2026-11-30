@@ -544,8 +544,7 @@ components:
       summary: A node→cloud event, published by the bridge for itself or a child
       description: |
         Identical to the core `toCloudMessage` (`MQTT_Node.yaml`) — refer to it
-        for the `setNodeConfig` payload and its examples, for both the default
-        and the Matter data models. A child's config is byte-for-byte a direct
+        for the `setNodeConfig` payload and its examples. A child's config is byte-for-byte a direct
         device's: the parent link is recorded in the child's Thing attributes,
         never in the config payload.
       payload:
@@ -556,8 +555,8 @@ components:
       summary: A named shadow update, published by the bridge for itself or a child
       description: |
         Identical to the core `namedShadowUpdateMessage` (`MQTT_Node.yaml`) —
-        refer to it for the `state.reported.params` payload and its examples,
-        for both the default and the Matter data models. For a child, the bridge
+        refer to it for the `state.reported.params` payload and its examples.
+        For a child, the bridge
         sets `online` from protocol-side reachability, and reports the child's
         own `ncfg_ver` (the SHA-256 of that child's config, emitted once the
         cloud acknowledges its `setNodeConfig`), never the bridge's.

@@ -286,35 +286,25 @@ var _ = Describe("NodeService", func() {
 
 		validMatterConfigJSON := func() string {
 			body, err := json.Marshal(map[string]interface{}{
-				"data_model": "matter",
+				"data_model": "default",
 				"info": map[string]interface{}{
 					"name":       "Living Room Light",
-					"type":       "matter",
+					"type":       "pure_matter",
 					"fw_version": "1.0",
-					"model":      "0x010D",
+					"model":      "Matter",
 				},
-				"endpoints": map[string]interface{}{
-					"0x0": map[string]interface{}{
-						"dt": "0x0016",
-						"c": map[string]interface{}{
-							"s": map[string]interface{}{
-								"0x1d": map[string]interface{}{},
-								"0x28": map[string]interface{}{},
-								"0x1f": map[string]interface{}{},
-								"0x3e": map[string]interface{}{},
-							},
-						},
-					},
-					"0x1": map[string]interface{}{
-						"dt": "0x010D",
-						"c": map[string]interface{}{
-							"s": map[string]interface{}{
-								"0x3":   map[string]interface{}{},
-								"0x4":   map[string]interface{}{},
-								"0x6":   map[string]interface{}{"a": []interface{}{"0x0"}},
-								"0x8":   map[string]interface{}{"a": []interface{}{"0x0"}},
-								"0x300": map[string]interface{}{"a": []interface{}{"0x7", "0x8", "0x0f"}},
-								"0x1d":  map[string]interface{}{},
+				"devices": []interface{}{
+					map[string]interface{}{
+						"id":      "Light-EP1",
+						"type":    "esp.device.lightbulb",
+						"primary": "Power",
+						"params": []interface{}{
+							map[string]interface{}{
+								"id":         "Power",
+								"type":       "esp.param.power",
+								"data_type":  "bool",
+								"properties": []interface{}{"read", "write"},
+								"ui_type":    "esp.ui.toggle",
 							},
 						},
 					},

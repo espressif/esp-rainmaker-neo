@@ -129,166 +129,6 @@ var _ = Describe("ConfigService", func() {
 			Expect(nodeCfg.ToMap()).To(Equal(testConfig))
 		})
 
-		It("should handle Matter data model config with nested endpoints, clusters, and attributes", func() {
-			matterConfig := map[string]interface{}{
-				"data_model": "matter",
-				"endpoints": map[string]interface{}{
-					"0x1": map[string]interface{}{
-						"c": map[string]interface{}{
-							// Buckets reflect the corrected data model: "a" lists only plain
-							// attributes (not indexed/timeseries/config-only); "i" and "ts"
-							// are independent and may overlap; "v" holds config-only values.
-							"s": map[string]interface{}{
-								"0x3": map[string]interface{}{
-									"a":  []interface{}{"0xfffc", "0xfffd"},
-									"i":  []interface{}{"0x0"},
-									"ts": []interface{}{"0x0"},
-								},
-								"0x4": map[string]interface{}{
-									"a":  []interface{}{"0xfffc", "0xfffd"},
-									"i":  []interface{}{"0x0"},
-									"ts": []interface{}{"0x0"},
-								},
-								"0x6": map[string]interface{}{
-									"a":  []interface{}{"0x4001", "0x4002", "0x4003", "0xfffc", "0xfffd"},
-									"i":  []interface{}{"0x0", "0x4000"},
-									"ts": []interface{}{"0x0"},
-								},
-								"0x8": map[string]interface{}{
-									"a":  []interface{}{"0x1", "0x2", "0x3", "0xf", "0x11", "0x12", "0x13", "0x14", "0x4000", "0xfffc", "0xfffd"},
-									"i":  []interface{}{"0x0", "0x10"},
-									"ts": []interface{}{"0x0", "0x10"},
-								},
-								"0x300": map[string]interface{}{
-									// plain attributes only
-									"a": []interface{}{"0x2", "0x3", "0x4", "0xf", "0x15", "0x16", "0x17", "0x19", "0x1a", "0x1b", "0x20", "0x21", "0x22", "0x24", "0x25", "0x26", "0xfffc", "0xfffd"},
-									// indexed and timeseries overlap on 0x0, 0x1, 0x7
-									"i":  []interface{}{"0x0", "0x1", "0x7", "0x8", "0x11", "0x12", "0x13"},
-									"ts": []interface{}{"0x0", "0x1", "0x7"},
-									// config-only attribute values (id -> value), sibling to a/i/ts
-									"v": map[string]interface{}{"0x10": float64(42)},
-								},
-								// cluster with only config-only attrs: no "a" array is emitted
-								"0x1d": map[string]interface{}{
-									"v": map[string]interface{}{"0x0": float64(7)},
-								},
-							},
-						},
-					},
-				},
-				"info": map[string]interface{}{
-					"fw_version": "36b47e808-dirty",
-					"type":       "smartlight-mtr-app",
-				},
-			}
-
-			nodeCtx := rmngctx.NewRmngContext(node.NewNode(testNodeID))
-			nodeDetailsDB := node_details_db.NewNodeDetailsDB(nodeCtx)
-			err := nodeDetailsDB.UpdateServiceData("config", matterConfig)
-			Expect(err).To(BeNil())
-
-			data, err := configService.Get(rmngCtx, testNodeID)
-			Expect(err).To(BeNil())
-
-			retrievedMap, ok := data.(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(retrievedMap).To(HaveKey("data_model"))
-			Expect(retrievedMap["data_model"]).To(Equal("matter"))
-			Expect(retrievedMap).To(HaveKey("endpoints"))
-			Expect(retrievedMap).To(HaveKey("info"))
-
-			endpoints, ok := retrievedMap["endpoints"].(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(endpoints).To(HaveKey("0x1"))
-
-			endpoint1, ok := endpoints["0x1"].(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(endpoint1).To(HaveKey("c"))
-
-			clusters, ok := endpoint1["c"].(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(clusters).To(HaveKey("s"))
-
-			serverClusters, ok := clusters["s"].(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(serverClusters).To(HaveKey("0x3"))
-			Expect(serverClusters).To(HaveKey("0x300"))
-			Expect(serverClusters).To(HaveKey("0x4"))
-			Expect(serverClusters).To(HaveKey("0x6"))
-			Expect(serverClusters).To(HaveKey("0x8"))
-
-			cluster300, ok := serverClusters["0x300"].(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(cluster300).To(HaveKey("a"))
-
-			attributes, ok := cluster300["a"].([]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(attributes).To(HaveLen(18))
-			// plain "a" excludes indexed/timeseries/config-only IDs
-			Expect(attributes).To(ContainElement("0x2"))
-			Expect(attributes).ToNot(ContainElement("0x0"))
-			Expect(attributes).ToNot(ContainElement("0x10"))
-
-			cluster6, ok := serverClusters["0x6"].(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			cluster6Attrs, ok := cluster6["a"].([]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(cluster6Attrs).To(HaveLen(5))
-			Expect(cluster6Attrs).To(ContainElement("0x4001"))
-			Expect(cluster6Attrs).ToNot(ContainElement("0x0"))
-
-			info, ok := retrievedMap["info"].(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(info["fw_version"]).To(Equal("36b47e808-dirty"))
-			Expect(info["type"]).To(Equal("smartlight-mtr-app"))
-
-			// Verify ToNodeCfg conversion
-			nodeCfg, convErr := config.ToNodeCfg(data)
-			Expect(convErr).To(BeNil())
-			Expect(nodeCfg.DataModel).To(Equal("matter"))
-			Expect(nodeCfg.Endpoints).To(HaveKey("0x1"))
-			Expect(nodeCfg.Info.FWVersion).To(Equal("36b47e808-dirty"))
-			Expect(nodeCfg.Info.Type).To(Equal("smartlight-mtr-app"))
-
-			endpoint1Val := nodeCfg.Endpoints["0x1"]
-			Expect(endpoint1Val.Clusters.Servers).To(HaveKey("0x3"))
-			Expect(endpoint1Val.Clusters.Servers).To(HaveKey("0x4"))
-			Expect(endpoint1Val.Clusters.Servers).To(HaveKey("0x6"))
-			Expect(endpoint1Val.Clusters.Servers).To(HaveKey("0x8"))
-			Expect(endpoint1Val.Clusters.Servers).To(HaveKey("0x300"))
-
-			cluster300Val := endpoint1Val.Clusters.Servers["0x300"]
-			Expect(cluster300Val.Attributes).To(HaveLen(18))
-			Expect(cluster300Val.Attributes).To(ContainElement("0x2"))
-			Expect(cluster300Val.Indexed).To(HaveLen(7))
-			Expect(cluster300Val.TimeSeries).To(HaveLen(3))
-			// "i" and "ts" are independent and may overlap on the same attribute ID
-			Expect(cluster300Val.Indexed).To(ContainElement("0x0"))
-			Expect(cluster300Val.TimeSeries).To(ContainElement("0x0"))
-
-			cluster6Val := endpoint1Val.Clusters.Servers["0x6"]
-			Expect(cluster6Val.Attributes).To(HaveLen(5))
-			Expect(cluster6Val.Attributes).To(ContainElement("0x4001"))
-			Expect(cluster6Val.Indexed).To(ContainElement("0x4000"))
-
-			// Config-only attributes surface under "v" (object), not "a"
-			Expect(cluster300).To(HaveKey("v"))
-			Expect(cluster300Val.ConfigOnly).To(HaveKeyWithValue("0x10", float64(42)))
-
-			// Cluster with only config-only attrs omits the "a" array entirely
-			Expect(serverClusters).To(HaveKey("0x1d"))
-			cluster1d, ok := serverClusters["0x1d"].(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			Expect(cluster1d).ToNot(HaveKey("a"))
-			Expect(cluster1d).To(HaveKey("v"))
-			cluster1dVal := endpoint1Val.Clusters.Servers["0x1d"]
-			Expect(cluster1dVal.Attributes).To(BeEmpty())
-			Expect(cluster1dVal.ConfigOnly).To(HaveKeyWithValue("0x0", float64(7)))
-
-			// Verify ToMap conversion
-			Expect(nodeCfg.ToMap()).To(Equal(matterConfig))
-		})
-
 		It("should return error when user is not authorized", func() {
 			// Create user without permissions
 			unauthorizedUser := user.NewUser("unauthorized-user")
@@ -563,43 +403,29 @@ var _ = Describe("ConfigService", func() {
 	Describe("Put", func() {
 		const testGroupID = "test-group-id"
 
+		// The derived config an app writes for a pure Matter node: the default data model,
+		// with devices and params mapped from the node's Matter endpoints.
 		validMatterConfig := func() map[string]interface{} {
 			return map[string]interface{}{
-				"data_model": "matter",
+				"data_model": "default",
 				"info": map[string]interface{}{
 					"name":       "Living Room Light",
-					"type":       "matter",
+					"type":       "pure_matter",
 					"fw_version": "1.0",
-					"model":      "0x010D",
+					"model":      "Matter",
 				},
-				"endpoints": map[string]interface{}{
-					"0x0": map[string]interface{}{
-						"dt": "0x0016",
-						"c": map[string]interface{}{
-							"s": map[string]interface{}{
-								"0x1d": map[string]interface{}{},
-								"0x28": map[string]interface{}{},
-								"0x1f": map[string]interface{}{},
-								"0x3e": map[string]interface{}{},
-							},
-						},
-					},
-					"0x1": map[string]interface{}{
-						"dt": "0x010D",
-						"c": map[string]interface{}{
-							"s": map[string]interface{}{
-								"0x3": map[string]interface{}{},
-								"0x4": map[string]interface{}{},
-								"0x6": map[string]interface{}{
-									"a": []interface{}{"0x0"},
-								},
-								"0x8": map[string]interface{}{
-									"a": []interface{}{"0x0"},
-								},
-								"0x300": map[string]interface{}{
-									"a": []interface{}{"0x7", "0x8", "0x0f"},
-								},
-								"0x1d": map[string]interface{}{},
+				"devices": []interface{}{
+					map[string]interface{}{
+						"id":      "Light-EP1",
+						"type":    "esp.device.lightbulb",
+						"primary": "Power",
+						"params": []interface{}{
+							map[string]interface{}{
+								"id":         "Power",
+								"type":       "esp.param.power",
+								"data_type":  "bool",
+								"properties": []interface{}{"read", "write"},
+								"ui_type":    "esp.ui.toggle",
 							},
 						},
 					},

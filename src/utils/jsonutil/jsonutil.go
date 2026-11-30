@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Package jsonutils converts between a dotted key path ("0x1.c.s.0x6.a.0x0")
-// and its nested map form ({"0x1":{"c":{"s":{"0x6":{"a":{"0x0":<value>}}}}}}).
+// Package jsonutils converts between a dotted key path ("Light.Power")
+// and its nested map form ({"Light":{"Power":<value>}}).
 // Maps are built directly, not via JSON text, so values keep their exact Go type.
 package jsonutil
 

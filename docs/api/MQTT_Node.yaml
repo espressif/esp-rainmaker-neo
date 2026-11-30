@@ -705,35 +705,6 @@ components:
                   type: "esp.node.light"
                   fw_version: "2.1.0"
                   model: "LED_Smart_v2"
-        - name: Matter config update
-          summary: |
-            Node reports a Matter node config. `i` (indexed) and `ts`
-            (timeseries) may overlap — attr `0x0` below is both. `v` holds
-            config-only values; `a` lists remaining plain attributes and is
-            omitted for clusters exposing only config-only attrs (cluster `0x1d`).
-          payload:
-            event:
-              - setNodeConfig
-            setNodeConfig:
-              node_id: "62356B4758474E74"
-              config:
-                data_model: "matter"
-                endpoints:
-                  "0x1":
-                    c:
-                      s:
-                        "0x6":
-                          a: ["0xfffc", "0xfffd"]
-                          i: ["0x0", "0x4000"]
-                          ts: ["0x0"]
-                          v:
-                            "0x10": 42
-                        "0x1d":
-                          v:
-                            "0x0": 7
-                info:
-                  type: "smartlight-mtr-app"
-                  fw_version: "1.0.0"
         - name: Hello with schedule version check
           summary: Hello handshake combined with schedule check
           payload:
@@ -933,23 +904,6 @@ components:
                   validity:
                     start: 1704067200
                     end: 1735689600
-                # Matter schedule: action is a parameter-control payload, same
-                # shape as the unicast ParamControl message — endpoint → c → s →
-                # cluster → c → { command hex → TLV hex }. Here: Endpoint 0x1,
-                # OnOff server cluster 0x6, On command 0x1. A command with no
-                # fields is the empty TLV struct, encoded as "0x1518".
-                - name: "MatterMorning"
-                  enabled: true
-                  triggers:
-                    - m: 420
-                      d: 31
-                  action:
-                    "0x1":
-                      c:
-                        s:
-                          "0x6":
-                            c:
-                              "0x1": "0x1518"
         - name: Trigger details push
           summary: Cloud pushes automation triggers
           payload:
@@ -965,10 +919,6 @@ components:
                   value: 30
                 - id: "node~light-on"
                   path: "Light.Power"
-                  operator: "eq"
-                  value: true
-                - id: "node~matter-light-on"
-                  path: "0x1.c.s.0x6.a.0x0"
                   operator: "eq"
                   value: true
         - name: Server config response
@@ -991,8 +941,6 @@ components:
         User/app-initiated parameter changes delivered to a single node.
 
         **Default data model**: device name → { param name → value }.
-
-        **Matter data model**: endpoint hex → { c → { s|c → { cluster hex → { c → { command hex → TLV hex } } } } }.
       payload:
         type: object
         additionalProperties: true
@@ -1002,16 +950,6 @@ components:
             Light:
               Power: true
               Brightness: 75
-        - name:
-            Matter data model — command invocation (Endpoint 0x1, OnOff server
-            cluster 0x6, toggle command 0x2)
-          payload:
-            "0x1":
-              c:
-                s:
-                  "0x6":
-                    c:
-                      "0x2": "0x1518"
 
     # ── Group / subgroup control ─────────────────────────────────────────────
     groupControlBroadcastMessage:
@@ -1027,18 +965,10 @@ components:
         with room for additional sub-keys (e.g. `cmd`, `meta`) in future without
         another topic rename. Nodes apply the payload only to their own devices
         that match the listed device types; other devices are ignored.
-
-        **Matter data model**: command invocations only. Same nested structure as
-        the unicast ParamControl message, except the top-level endpoint key is the
-        wildcard endpoint `"0xffff"` (not a specific endpoint): `0xffff` → c →
-        s|c → cluster → c → { command hex → TLV hex }. Each node invokes the
-        command on every endpoint that supports the addressed cluster + command,
-        resolved from its own support list.
       payload:
         type: object
         description: |
           Default: map of device type → control envelope.
-          Matter: the unicast ParamControl command structure.
         additionalProperties: true
       examples:
         - name: Turn on all lights in the group
@@ -1060,16 +990,6 @@ components:
             "*":
               params:
                 esp.param.power: false
-        - name:
-            Matter command — toggle OnOff on all applicable endpoints (wildcard
-            endpoint 0xffff, cluster 0x6, command 0x2)
-          payload:
-            "0xffff":
-              c:
-                s:
-                  "0x6":
-                    c:
-                      "0x2": "0x1518"
 
     # ── Named shadow ─────────────────────────────────────────────────────────
     namedShadowUpdateMessage:
@@ -1096,8 +1016,6 @@ components:
                     type: object
                     description: |
                       Default: `{ "<device_name>": { "<param>": <value> } }`.
-
-                      Matter: `{ "<endpoint_hex>": { "c": { "s": { "<cluster_hex>": { "a": { "<attr_hex>": <value> } } } } } }`.
                     additionalProperties: true
                     properties:
                       notify:
@@ -1171,30 +1089,6 @@ components:
                 params:
                   Light:
                     Brightness: 80
-        - name: Matter data model — reported attribute values
-          summary: |
-            Matter node reports attribute values nested as
-            `<endpoint>.c.s.<cluster>.a.<attribute>`. Config-only attributes
-            (declared under a cluster's `v` in node config) are never reported
-            here.
-          payload:
-            state:
-              reported:
-                params:
-                  "0x1":
-                    c:
-                      s:
-                        "0x6":
-                          a:
-                            "0x0": true
-                        "0x300":
-                          a:
-                            "0x0": 130
-                            "0x1": 128
-                  notify:
-                    version: 17436565838
-                online: true
-                ncfg_ver: "9f2c6e1a4b7d3f08c5e2a91b6d4f7c3e0a8b5d2f1e6c9a7b4d3e0f8a2c5b1d6e"
 
     # ── Indexed shadow ───────────────────────────────────────────────────────
     indexedShadowUpdateMessage:
@@ -1204,8 +1098,6 @@ components:
         Shadow name: `iparams` (static, not group-scoped). Same `state.reported` wrapper as the named shadow: optional `data` (tags), `params` (only parameters with the `indexed` config property), `online`, `ncfg_ver`. The indexed shadow never carries `notify`.
 
         **Tags:** `state.reported.data.<who>.t` with `<who>` ∈ `admin` | `device` | `user`. Firmware should update **`device`** tags only.
-
-        **Matter:** Same nested reporting shape as the named shadow for `params`, filtered to indexed attributes.
       payload:
         type: object
         required:
@@ -1296,13 +1188,6 @@ components:
             t: 1743656583
             v: 1523.7
             cumulative: true
-            tz: "UTC"
-        - name: Matter attribute timeseries (endpoint/cluster/attribute)
-          payload:
-            k: "0x1.c.s.0x402.a.0x0"
-            dt: "int"
-            t: 1743656583
-            v: 2500
             tz: "UTC"
 
     timeseriesBatchMessage:
@@ -1652,8 +1537,6 @@ components:
 
             Default data model: `<device id>.<param id>`, e.g. `"Light.Brightness"`. A bare
             `<param id>` is also accepted when the node has a single device.
-
-            Matter data model: the full dotted key chain `"0x<endpoint>.c.s.0x<cluster>.a.0x<attribute>"`, e.g. `"0x1.c.s.0x402.a.0x0"`.
           example: "Light.Brightness"
         dt:
           type: string
@@ -1692,7 +1575,7 @@ components:
             data_model:
               type: string
               description: Data model type
-              enum: ["default", "matter"]
+              enum: ["default"]
               example: "default"
             devices:
               type: array
@@ -1725,20 +1608,6 @@ components:
                         value:
                           type: string
                           example: "AA:BB:CC:DD:EE:FF"
-            endpoints:
-              type: object
-              description:
-                Matter endpoints (matter data model only); keys are endpoint IDs
-                in hex
-              additionalProperties:
-                type: object
-                properties:
-                  dt:
-                    type: string
-                    description: Device type ID (hex)
-                    example: "0100"
-                  c:
-                    $ref: "#/components/schemas/matterEndpointClusters"
             services:
               type: array
               description: List of services (same format as devices)
@@ -1769,82 +1638,6 @@ components:
                     docs/en/specs/alexa.md), so one firmware image can ship under several
                     brands. Report it only if the OEM deliberately enables doing so.
                   example: "Espressif"
-
-    matterEndpointClusters:
-      type: object
-      description: |
-        Clusters on this endpoint. `s` = server-side clusters; inner `c` = client-side clusters.
-        Cluster map keys are cluster IDs in lowercase hex (e.g., `0x3d`).
-      properties:
-        s:
-          type: object
-          description: Server clusters for this endpoint (if any)
-          additionalProperties:
-            $ref: "#/components/schemas/matterServerCluster"
-        c:
-          type: object
-          description: Client clusters for this endpoint (if any)
-          additionalProperties:
-            $ref: "#/components/schemas/matterClientCluster"
-
-    matterServerCluster:
-      type: object
-      description: >-
-        Server cluster — exposed attributes, events, accepted commands, indexed,
-        timeseries and config-only attributes.
-
-        `i` (indexed) and `ts` (timeseries) are independent property sets and
-        may overlap — an attribute that is both indexed and timeseries appears
-        in both arrays. `v` holds config-only attribute values (reported in node
-        config only, never in state). `a` lists the remaining plain attribute
-        IDs and is omitted when empty.
-      properties:
-        a:
-          type: array
-          description:
-            Plain attribute IDs (hex) — not indexed, timeseries, or config-only.
-            Omitted when empty.
-          items:
-            type: string
-        e:
-          type: array
-          description: Available event IDs (hex)
-          items:
-            type: string
-        c:
-          type: array
-          description: Available accepted command IDs (hex)
-          items:
-            type: string
-        i:
-          type: array
-          description: Indexed attribute IDs (hex)
-          items:
-            type: string
-        ts:
-          type: array
-          description: Timeseries attribute IDs (hex)
-          items:
-            type: string
-        v:
-          type: object
-          additionalProperties: true
-          description: >-
-            Config-only attribute values, keyed by attribute ID (hex). These
-            attributes are reported in node config only and are excluded from
-            shadow params/state updates.
-          example:
-            "0x10": 42
-
-    matterClientCluster:
-      type: object
-      description: Client cluster — available generated commands
-      properties:
-        c:
-          type: array
-          description: Available generated command IDs (hex)
-          items:
-            type: string
 
     paramDefinition:
       type: object
@@ -2026,8 +1819,6 @@ components:
             Within-node identifier of the parameter/attribute the trigger watches.
 
             Default data model: `<device id>.<param id>` (e.g. `"Sensor.Temperature"`).
-
-            Matter data model: the full dotted key chain `"0x<endpoint>.c.s.0x<cluster>.a.0x<attribute>"` (e.g. `"0x1.c.s.0x402.a.0x0"`).
           example: "Sensor.Temperature"
         operator:
           type: string

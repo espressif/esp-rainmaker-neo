@@ -276,7 +276,6 @@ components:
         Same format for unicast and group params broadcast.
 
         **Default data model**: `{ "<device_name>": { "<param>": <value> } }`.
-        **Matter data model**: `{ "<endpoint_hex>": { "c": { "s|c": { "<cluster_hex>": { "c": { "<cmd_hex>": "0x<TLV>" } } } } } }`.
       payload:
         type: object
         additionalProperties: true
@@ -299,16 +298,6 @@ components:
             Thermostat:
               Temperature: 22.5
               Mode: "cool"
-        - name:
-            Matter command — toggle on/off (Endpoint 0x1, OnOff server cluster
-            0x6, toggle command 0x2)
-          payload:
-            "0x1":
-              c:
-                s:
-                  "0x6":
-                    c:
-                      "0x2": "0x1518"
 
     # ── Group / subgroup control (device-type addressed) ────────────────────
     groupControlMessage:
@@ -324,18 +313,10 @@ components:
         with room for additional sub-keys (e.g. `cmd`, `meta`) in future without
         another topic rename. Receiving nodes apply the payload only to their own
         devices that match the listed device types; other devices are ignored.
-
-        **Matter data model**: command invocations only. Same nested structure as
-        the unicast ParamControl message, except the top-level endpoint key is the
-        wildcard endpoint `"0xffff"` (not a specific endpoint): `0xffff` → c →
-        s|c → cluster → c → { command hex → TLV hex }. Each node invokes the
-        command on every endpoint that supports the addressed cluster + command,
-        resolved from its own support list.
       payload:
         type: object
         description: |
           Default: map of device type → control envelope.
-          Matter: the unicast ParamControl command structure.
         additionalProperties: true
       examples:
         - name: Turn on all lights in the group
@@ -357,16 +338,6 @@ components:
             "*":
               params:
                 esp.param.power: false
-        - name:
-            Matter command — toggle OnOff on all applicable endpoints (wildcard
-            endpoint 0xffff, cluster 0x6, command 0x2)
-          payload:
-            "0xffff":
-              c:
-                s:
-                  "0x6":
-                    c:
-                      "0x2": "0x1518"
 
     # ── Shadow update documents ──────────────────────────────────────────────
     shadowUpdateDocumentsMessage:
