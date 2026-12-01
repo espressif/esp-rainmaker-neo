@@ -46,13 +46,13 @@ export default function ChangePasswordSuccess({
   // `mode` changing at all would already be unusual mid-lifecycle.
   const signInPath = signInPathFor(mode);
 
-  const signOutNow = useCallback(() => logout(signInPath), [signInPath]);
+  const signOutNow = useCallback(() => void logout(signInPath), [signInPath]);
 
   // Re-armed on every tick, and cleared on unmount so leaving the tab before the
   // countdown ends cancels the redirect instead of firing it from another page.
   useEffect(() => {
     if (secondsLeft <= 0) {
-      logout(signInPath);
+      void logout(signInPath);
       return;
     }
 

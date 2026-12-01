@@ -6,17 +6,12 @@
 
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { clearAuthTokens } from '@/lib/auth'
+import { logout } from '@/lib/auth'
 
 export default function Logout() {
   const { t } = useTranslation("common")
   useEffect(() => {
-    clearAuthTokens()
-
-    // Brief delay so the user sees the loading state
-    setTimeout(() => {
-      window.location.href = '/login'
-    }, 500)
+    void logout()
   }, [])
 
   return (

@@ -118,7 +118,7 @@ export default function Home() {
   if (credsQuery.error) {
     return (
       <ExpiredCredentialsError
-        onBackToLogin={() => logout(loginHrefWithRedirect(location.href))}
+        onBackToLogin={() => void logout(loginHrefWithRedirect(location.href))}
       />
     );
   }

@@ -122,14 +122,14 @@ function createHttpClient(): AxiosInstance {
             processQueue(error)
             isRefreshing = false
             isLoggingOut = true
-            logout()
+            void logout()
             return Promise.reject(ApiError.fromAxiosError(error))
           }
         } catch (refreshError) {
           processQueue(refreshError)
           isRefreshing = false
           isLoggingOut = true
-          logout()
+          void logout()
           return Promise.reject(ApiError.fromAxiosError(refreshError))
         }
       }
