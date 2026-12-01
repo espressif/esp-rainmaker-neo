@@ -42,7 +42,7 @@ export default function ErrorPage() {
           <Button
             variant="outline"
             endIcon={<MoveRight className="w-4 h-4" />}
-            onClick={() => logout()}
+            onClick={() => void logout()}
           >
             {t("logout", "Logout")}
           </Button>

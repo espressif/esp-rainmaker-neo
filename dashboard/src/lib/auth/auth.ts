@@ -16,9 +16,9 @@ import {
   storeAuthTokens,
   clearAuthTokens,
 } from './auth.storage'
-import { InitiateAuthCommand } from '@aws-sdk/client-cognito-identity-provider'
-import { getCognitoClient } from './cognito-client'
-import { SESSION_REFRESH } from './auth.constants'
+import { InitiateAuthCommand, RevokeTokenCommand } from '@aws-sdk/client-cognito-identity-provider'
+import { getCognitoClient, getCognitoKeepAliveClient } from './cognito-client'
+import { LOGOUT_REVOKE_TIMEOUT_MS, SESSION_REFRESH } from './auth.constants'
 import { getCognitoClientId } from '../config'
 import { useAuthStore } from '@/stores/auth.store'
 import { useUserStore } from '@/stores/user.store'
@@ -157,6 +157,12 @@ export async function refreshTokens(): Promise<RefreshResult> {
       return { ok: false, terminal: false }
     }
 
+    // A logout, or a sign-in from another tab, replaced the session while Cognito was answering; storing this response would resurrect the old one.
+    const currentRefreshToken = getRefreshToken()
+    if (currentRefreshToken !== refreshToken) {
+      return currentRefreshToken ? { ok: true } : { ok: false, terminal: true }
+    }
+
     // REFRESH_TOKEN_AUTH does not return a new refresh token — preserve the
     // existing one and only update the access + id tokens.
     storeAuthTokens({
@@ -192,15 +198,58 @@ function clearSession(): void {
 }
 
 /**
- * Logout the current user: clears tokens and hard-navigates away.
+ * Invalidate a refresh token at Cognito, so a copy that outlives this browser's storage cannot mint new tokens. Best-effort: resolves on failure or timeout so logout is never blocked.
+ */
+async function revokeRefreshToken(refreshToken: string): Promise<void> {
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), LOGOUT_REVOKE_TIMEOUT_MS)
+  try {
+    // Keepalive, so a tab closed mid-logout does not cancel the revocation.
+    await getCognitoKeepAliveClient().send(
+      new RevokeTokenCommand({ Token: refreshToken, ClientId: getCognitoClientId() }),
+      { abortSignal: abort.signal },
+    )
+  } catch (error) {
+    const name = (error as { name?: string })?.name
+    console.warn('[Auth] Refresh token revocation failed:', name)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function performLogout(): Promise<void> {
+  useAuthStore.getState().setSigningOut(true)
+  const refreshToken = getRefreshToken()
+  // Tokens leave storage before the network call so a closed tab cannot strand them; the reactive stores wait, or the signed-in page would re-render without a session.
+  clearAuthTokens()
+  if (refreshToken) {
+    await revokeRefreshToken(refreshToken)
+  }
+  clearSession()
+  window.location.href = logoutRedirect
+}
+
+let pendingLogout: Promise<void> | null = null
+let logoutRedirect = DEFAULT_LOGOUT_REDIRECT
+
+/**
+ * Logout the current user: revokes the refresh token at Cognito, clears the session and hard-navigates away.
  *
  * A full page load (rather than a router navigation) is deliberate — it discards the
  * query cache and every store the signed-in session populated. `redirectTo` lets a
  * caller land on `/login` with a banner param, e.g. after a self-service password change.
+ *
+ * Single-flight: a second call while one is in progress joins it, since navigating early would abort the revocation request. The most recent explicit `redirectTo` wins.
  */
-export function logout(redirectTo: string = DEFAULT_LOGOUT_REDIRECT): void {
-  clearSession()
-  window.location.href = redirectTo
+export function logout(redirectTo: string = DEFAULT_LOGOUT_REDIRECT): Promise<void> {
+  if (redirectTo !== DEFAULT_LOGOUT_REDIRECT) {
+    logoutRedirect = redirectTo
+  }
+  pendingLogout ??= performLogout().finally(() => {
+    pendingLogout = null
+    logoutRedirect = DEFAULT_LOGOUT_REDIRECT
+  })
+  return pendingLogout
 }
 
 /**
@@ -212,7 +261,7 @@ export function handleAuthError(error: unknown): never {
 
   if (status === 401 || status === 403) {
     console.warn('[Auth] Authentication expired. Logging out.')
-    logout()
+    void logout()
   }
 
   throw error

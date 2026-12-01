@@ -75,3 +75,6 @@ export const SESSION_REFRESH = {
   CLOCK_SKEW_MS: 30 * 1000,
 } as const
 
+/** How long logout waits for Cognito to revoke the refresh token before signing out locally anyway. */
+export const LOGOUT_REVOKE_TIMEOUT_MS = 5 * 1000
+

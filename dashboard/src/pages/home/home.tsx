@@ -49,10 +49,10 @@ export default function Home() {
     setLanguage,
   } = useAppStore();
   const loggedInUserName = useUserStore((s) => s.loggedInUserName);
-  const { credentials, setCredentials, isCredentialsValid } = useAuthStore();
+  const { credentials, setCredentials, isCredentialsValid, signingOut } = useAuthStore();
 
   const needsCreds = !credentials || !isCredentialsValid();
-  const credsQuery = useGetUserCreds({ enabled: needsCreds });
+  const credsQuery = useGetUserCreds({ enabled: needsCreds && !signingOut });
 
   useEffect(() => {
     if (credsQuery.data) {
@@ -107,6 +107,15 @@ export default function Home() {
     );
   }
 
+  // Logout waits on Cognito, and the tokens are already gone: block the workspace so nothing navigates or refetches meanwhile.
+  if (signingOut) {
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center">
+        <VerificationInProgress title={t("signingOut", "Signing out...")} />
+      </div>
+    );
+  }
+
   if (needsCreds && credsQuery.isLoading) {
     return (
       <div className="flex min-h-screen w-full items-center justify-center">
@@ -118,7 +127,7 @@ export default function Home() {
   if (credsQuery.error) {
     return (
       <ExpiredCredentialsError
-        onBackToLogin={() => logout(loginHrefWithRedirect(location.href))}
+        onBackToLogin={() => void logout(loginHrefWithRedirect(location.href))}
       />
     );
   }
