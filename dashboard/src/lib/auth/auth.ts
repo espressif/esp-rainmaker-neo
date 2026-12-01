@@ -17,7 +17,7 @@ import {
   clearAuthTokens,
 } from './auth.storage'
 import { InitiateAuthCommand, RevokeTokenCommand } from '@aws-sdk/client-cognito-identity-provider'
-import { getCognitoClient } from './cognito-client'
+import { getCognitoClient, getCognitoKeepAliveClient } from './cognito-client'
 import { LOGOUT_REVOKE_TIMEOUT_MS, SESSION_REFRESH } from './auth.constants'
 import { getCognitoClientId } from '../config'
 import { useAuthStore } from '@/stores/auth.store'
@@ -157,6 +157,12 @@ export async function refreshTokens(): Promise<RefreshResult> {
       return { ok: false, terminal: false }
     }
 
+    // A logout, or a sign-in from another tab, replaced the session while Cognito was answering; storing this response would resurrect the old one.
+    const currentRefreshToken = getRefreshToken()
+    if (currentRefreshToken !== refreshToken) {
+      return currentRefreshToken ? { ok: true } : { ok: false, terminal: true }
+    }
+
     // REFRESH_TOKEN_AUTH does not return a new refresh token — preserve the
     // existing one and only update the access + id tokens.
     storeAuthTokens({
@@ -198,7 +204,8 @@ async function revokeRefreshToken(refreshToken: string): Promise<void> {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), LOGOUT_REVOKE_TIMEOUT_MS)
   try {
-    await getCognitoClient().send(
+    // Keepalive, so a tab closed mid-logout does not cancel the revocation.
+    await getCognitoKeepAliveClient().send(
       new RevokeTokenCommand({ Token: refreshToken, ClientId: getCognitoClientId() }),
       { abortSignal: abort.signal },
     )
@@ -210,7 +217,8 @@ async function revokeRefreshToken(refreshToken: string): Promise<void> {
   }
 }
 
-async function performLogout(redirectTo: string): Promise<void> {
+async function performLogout(): Promise<void> {
+  useAuthStore.getState().setSigningOut(true)
   const refreshToken = getRefreshToken()
   // Tokens leave storage before the network call so a closed tab cannot strand them; the reactive stores wait, or the signed-in page would re-render without a session.
   clearAuthTokens()
@@ -218,10 +226,11 @@ async function performLogout(redirectTo: string): Promise<void> {
     await revokeRefreshToken(refreshToken)
   }
   clearSession()
-  window.location.href = redirectTo
+  window.location.href = logoutRedirect
 }
 
 let pendingLogout: Promise<void> | null = null
+let logoutRedirect = DEFAULT_LOGOUT_REDIRECT
 
 /**
  * Logout the current user: revokes the refresh token at Cognito, clears the session and hard-navigates away.
@@ -230,11 +239,15 @@ let pendingLogout: Promise<void> | null = null
  * query cache and every store the signed-in session populated. `redirectTo` lets a
  * caller land on `/login` with a banner param, e.g. after a self-service password change.
  *
- * Single-flight: a second call while one is in progress joins it, since navigating early would abort the revocation request.
+ * Single-flight: a second call while one is in progress joins it, since navigating early would abort the revocation request. The most recent explicit `redirectTo` wins.
  */
 export function logout(redirectTo: string = DEFAULT_LOGOUT_REDIRECT): Promise<void> {
-  pendingLogout ??= performLogout(redirectTo).finally(() => {
+  if (redirectTo !== DEFAULT_LOGOUT_REDIRECT) {
+    logoutRedirect = redirectTo
+  }
+  pendingLogout ??= performLogout().finally(() => {
     pendingLogout = null
+    logoutRedirect = DEFAULT_LOGOUT_REDIRECT
   })
   return pendingLogout
 }
