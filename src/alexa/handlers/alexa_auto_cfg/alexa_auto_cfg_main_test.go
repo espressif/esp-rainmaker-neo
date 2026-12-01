@@ -72,7 +72,7 @@ func seedVAClient(ctx context.Context) {
 		ClientName: "Voice Assistant",
 		ClientType: "confidential",
 		GrantTypes: []string{"authorization_code", "refresh_token"},
-		Scopes:     []string{"openid", "email", "phone", "profile", "offline_access"},
+		Scopes:     []string{"openid", "email", "phone", "profile", "offline_access", "smarthome"},
 	})
 	Expect(err).To(BeNil())
 }

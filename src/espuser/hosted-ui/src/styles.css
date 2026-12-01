@@ -16,8 +16,6 @@
   --border:        #2A2A2E;
   /* A filled panel inside the card, such as the consent screen's list. */
   --tonal:         #1C1C1F;
-  /* The brand share in the tint of the consent list's stay-connected row; dark needs more to show. */
-  --stay-connected-tint:  11%;
   --method-selected-bg:     #232327;
   --method-selected-border: #82828C;
   /* Input edges need 3:1 against the card (WCAG 1.4.11); --border is decorative. */
@@ -44,6 +42,8 @@
   --focus:         #6E8BFF;
   --error:         #FF5C5C;
   --warning:       #F2B53C;
+  /* A met password check: green, which the page uses nowhere else, so it reads as done rather than as the brand. */
+  --ok:            #4ADE80;
   /* Google's own dark-theme button colours. */
   --google-bg:     #131314;
   --google-border: #8E918F;
@@ -79,7 +79,6 @@
     --method-hover:           #F1F5F9;
     --border:        #E2E8F0;
     --tonal:         #F8FAFC;
-    --stay-connected-tint:  6%;
     --method-selected-bg:     #FFFFFF;
     --method-selected-border: #0F172A;
     --field-border:  #8792A2;
@@ -98,17 +97,19 @@
     --focus:         #0F172A;
     --error:         #C62828;
     --warning:       #9A5B00;
+    --ok:            #1E8E3E;
+    /* Google's own light-theme button colours. */
     --google-bg:     #FFFFFF;
-    --google-border: #E2E8F0;
-    --google-text:   #0F172A;
+    --google-border: #747775;
+    --google-text:   #1F1F1F;
     --google-hover:  #F8FAFC;
-    /* Apple and GitHub drop their solid fills here and match Google's neutral pill. */
+    /* Apple's white outlined style; GitHub drops its solid fill and keeps its mark black. */
     --apple-bg:      #FFFFFF;
-    --apple-text:    #0F172A;
-    --apple-border:  #E2E8F0;
+    --apple-text:    #000000;
+    --apple-border:  #000000;
     --github-bg:     #FFFFFF;
-    --github-text:   #0F172A;
-    --github-border: #E2E8F0;
+    --github-text:   #000000;
+    --github-border: #747775;
     --focus-ring:    0 0 0 3px rgb(15 23 42 / 10%);
     --code-bg:          #F8FAFC;
     --code-icon-bg:     #FFFFFF;
@@ -120,6 +121,12 @@
 }
 
 * { box-sizing: border-box; }
+
+/* Google's button font, a basic-Latin subset of Google Sans Medium (OFL, see fonts/LICENSE), inlined by the build since the CSP admits no remote font. */
+@font-face {
+  font-family: "Google Sans"; font-weight: 500; font-style: normal; font-display: swap;
+  src: url("./fonts/google-sans-medium-latin.woff2") format("woff2");
+}
 
 /* Fieldsets are only a disable switch; min-width: 0 lets one shrink inside a grid column. */
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
@@ -212,7 +219,7 @@ body {
   font-size: 13px; font-weight: 550; color: var(--text-2);
 }
 .client-tile {
-  flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center;
+  flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; overflow: hidden;
   background: var(--tonal); color: var(--text-3);
 }
 .client-tile svg { width: 14px; height: 14px; }
@@ -255,15 +262,19 @@ a.method { text-decoration: none; }
 .social {
   display: flex; align-items: center; justify-content: center; gap: 10px;
   height: 40px; padding: 0 12px; border-radius: 9999px; border: 1px solid transparent;
-  font-family: "Roboto", system-ui, sans-serif; font-weight: 500; font-size: 14px; letter-spacing: 0.25px;
+  font-weight: 500; font-size: 14px;
   text-decoration: none; transition: filter 140ms var(--ease);
 }
 .social:hover { filter: brightness(0.96); }
 .social:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.social--google { background: var(--google-bg); border-color: var(--google-border); color: var(--google-text); }
+.social--google {
+  background: var(--google-bg); border-color: var(--google-border); color: var(--google-text);
+  font-family: "Google Sans", system-ui, sans-serif; line-height: 20px; letter-spacing: 0.25px;
+}
 .social--google:hover { filter: none; background: var(--google-hover); }
-/* Apple asks for black on light and white on dark. */
-.social--apple { background: var(--apple-bg); border-color: var(--apple-border); color: var(--apple-text); }
+/* Apple's logo file carries its own margins and fills the button's height; Apple sets the title at 43% of that height. */
+.social--apple { background: var(--apple-bg); border-color: var(--apple-border); color: var(--apple-text); gap: 0; font-size: 17px; }
+.social--apple .apple-logo { flex: none; height: 100%; width: auto; aspect-ratio: 31 / 44; }
 .social--github { background: var(--github-bg); border-color: var(--github-border); color: var(--github-text); }
 
 /* Ours, not a brand's: an icon, what happens, and a chevron, so it reads as a step rather than another pill. */
@@ -282,7 +293,6 @@ a.method { text-decoration: none; }
 }
 .code-option-text { flex: 1; display: grid; gap: 2px; min-width: 0; }
 .code-option-title { font-size: 14.5px; font-weight: 600; }
-.code-option-hint { font-size: 12.5px; color: var(--text-3); }
 .code-option .chevron { flex: none; color: var(--text-3); transition: transform 140ms var(--ease); }
 .code-option:hover .chevron { transform: translateX(2px); color: var(--text-2); }
 
@@ -370,7 +380,7 @@ input:-webkit-autofill:focus {
   display: grid; place-items: center; overflow: hidden;
   background: var(--tonal); color: var(--text-2); border: 1px solid var(--border);
 }
-.consent-tile img { width: 100%; height: 100%; object-fit: cover; }
+.app-logo { width: 100%; height: 100%; object-fit: contain; background: #FFFFFF; }
 .consent-link { color: var(--text-3); }
 .consent-title { font-size: 20px; font-weight: 600; margin: 0 0 8px; letter-spacing: -0.01em; }
 .consent-lede { margin: 0 0 14px; font-size: 15px; color: var(--text-2); }
@@ -385,26 +395,20 @@ input:-webkit-autofill:focus {
   background: var(--brand); color: var(--on-brand); font-size: 12px; font-weight: 600;
 }
 .grants {
-  list-style: none; margin: 0 0 20px; padding: 4px 16px; text-align: left;
+  list-style: none; margin: 0 0 20px; padding: 4px 0; text-align: left;
   background: var(--tonal); border-radius: var(--radius);
 }
-.grants li { padding: 10px 0; font-size: 14px; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.grants li { display: flex; align-items: center; gap: 12px; padding: 10px 14px; overflow-wrap: anywhere; }
 .grants li + li { border-top: 1px solid var(--border); }
-.grant-label { font-weight: 600; color: var(--text); }
-.grant-detail { color: var(--text-2); }
-/* offline_access closes the list as a tinted row, because it is how long access lasts rather than more data the app reads. */
-.grants li.grant-stay-connected {
-  flex-direction: row; align-items: center; gap: 16px;
-  margin: 4px -16px -4px; padding: 13px 16px 14px;
-  border-top: 1px solid color-mix(in srgb, var(--brand) 26%, var(--border));
-  border-radius: 0 0 var(--radius) var(--radius);
-  background: color-mix(in srgb, var(--brand) var(--stay-connected-tint), var(--tonal));
+.grant-icon {
+  width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center;
+  color: var(--text-2); background: var(--card);
 }
-.grant-stay-connected-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.grant-stay-connected-icon {
-  width: 36px; height: 36px; flex: none; border-radius: 50%; display: grid; place-items: center;
-  color: var(--brand); background: var(--card); border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--border));
-}
+.grant-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.grant-label { font-size: 14px; font-weight: 600; color: var(--text); }
+.grant-detail { font-size: 13px; color: var(--text-2); }
+/* offline_access is how long access lasts, not more data the app reads, so it is one quiet line under the list. */
+.grant-stay { margin: -8px 0 20px; font-size: 13px; font-weight: 500; color: var(--text-2); }
 /* Cancel first and Allow last, so the button that grants access sits where a reader finishes. */
 .consent-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
@@ -481,7 +485,12 @@ input:-webkit-autofill:focus {
 /* An address takes its own line, so it never splits at a hyphen, and breaks mid-word only when it is wider than the line. */
 .address { display: block; word-break: break-all; }
 
-.password-rules { margin: 8px 0 0; font-size: 12.5px; color: var(--text-3); line-height: 1.5; }
+/* Under the repeat, so it reads as the summary of both fields; a soft panel keeps it apart from the inputs. */
+.password-checks { list-style: none; display: grid; gap: 7px; margin: -6px 0 20px; padding: 12px 14px; border-radius: var(--radius); background: var(--tonal); }
+.password-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.password-check svg { flex: none; color: var(--text-3); }
+.password-check--met, .password-check--met svg { color: var(--ok); }
+.password-check--failed, .password-check--failed svg { color: var(--error); }
 
 .agreement { margin: 16px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--text-3); text-align: center; }
 .agreement a { color: var(--text-2); text-underline-offset: 2px; }

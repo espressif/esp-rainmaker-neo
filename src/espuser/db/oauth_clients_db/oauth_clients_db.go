@@ -82,6 +82,8 @@ type OAuthClientEntry struct {
 
 	// LogoURI is an inline data: image shown on the consent screen; inline because the page's CSP admits no remote image origin.
 	LogoURI string `dynamodbav:"logo_uri,omitempty"`
+	// AllowSignUp false hides account creation on this client's sign-in page; absent reads as allowed, so a client made before this field keeps its sign-up.
+	AllowSignUp *bool `dynamodbav:"allow_sign_up,omitempty"`
 
 	// TokenEndpointAuthMethod overrides the value otherwise derived from client_type: none
 	// for public, client_secret_basic for confidential.

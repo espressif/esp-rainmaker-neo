@@ -476,6 +476,9 @@ def test_each_assistant_stack_creates_its_own_client_on_neo(admin_user, stack, d
     assert client, f"{client_id} is not seeded"
     assert client["client_type"] == declared["client_type"] and client["client_secret"]
     assert NEO_RESOURCE in client["allowed_resources"] and client["default_resource"] == NEO_RESOURCE
+    assert set(declared["scopes"]) <= set(client["scopes"]), "the seed re-adds every declared scope, smarthome included"
+    assert client.get("logo_uri", "").startswith("data:image/")
+    assert client["allow_sign_up"] is False, "a person links an assistant to an account they already have"
     handed_over = boto3.client("ssm", region_name=REGION).get_parameter(
         Name=VOICE_ASSISTANT_CLIENT_SECRET_PARAMS[client_id], WithDecryption=True)["Parameter"]
     assert handed_over["Type"] == "SecureString" and handed_over["Value"] == client["client_secret"]
@@ -509,6 +512,7 @@ def test_admin_client_crud_lifecycle(admin_user):
         "grant_types": ["authorization_code", "refresh_token"],
         "scopes": ["openid", "email"],
         "require_pkce": True,
+        "allow_sign_up": False,
     })
     assert create.status_code == 201, create.text
     body = create.json()
@@ -534,6 +538,7 @@ def test_admin_client_crud_lifecycle(admin_user):
         })
         assert updated.status_code == 200, updated.text
         assert updated.json()["client_name"] == "renamed"
+        assert updated.json()["allow_sign_up"] is False, "an update that omits allow_sign_up keeps a closed sign-up"
     finally:
         deleted = admin_user.delete_oauth_client(client_id)
         assert deleted.status_code == 200, deleted.text

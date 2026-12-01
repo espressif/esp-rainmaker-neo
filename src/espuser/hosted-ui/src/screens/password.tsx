@@ -17,7 +17,8 @@ export function PasswordScreen({ providerName, flowID, username, onUsernameChang
   onUsernameChange: (value: string) => void
   onEnded: (error: ShownError) => void
   onForgot: () => void
-  onSignUp: () => void
+  /** Absent when the client closed account creation, so the form offers no way to it. */
+  onSignUp?: () => void
   /** The account exists but is unverified and its code was just resent; the password goes along for the next resend. */
   onUnconfirmed: (password: string) => void
 }) {
@@ -46,9 +47,9 @@ export function PasswordScreen({ providerName, flowID, username, onUsernameChang
         <button type="submit" class="primary" disabled={busy || !username.trim() || !password}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
-        <div class="form-links">
+        <div class={onSignUp ? 'form-links' : 'form-links form-links--single'}>
           <button type="button" class="link" onClick={onForgot}>Forgot password?</button>
-          <button type="button" class="link" onClick={onSignUp}>Create an account</button>
+          {onSignUp ? <button type="button" class="link" onClick={onSignUp}>Create an account</button> : null}
         </div>
       </fieldset>
     </form>

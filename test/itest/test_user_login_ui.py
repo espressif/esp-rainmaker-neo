@@ -646,7 +646,7 @@ SECOND_POOL_REDIRECT = "https://example.com/itest-login-journeys/second-pool/cal
 CODE_WAIT = {"max_retries": 6, "retry_delay": 3.0, "timeout": 45.0}
 
 # The page's copy for invalid_credentials (hosted-ui/src/api/errors.ts).
-WRONG_PASSWORD_COPY = "That email or phone number and password don’t match. Try again, or reset your password."
+WRONG_PASSWORD_COPY = "That email and password don’t match. Try again, or reset your password."
 
 POOL_LABEL = "itest second pool"
 HOSTED_LABEL = "itest second pool hosted page"
@@ -722,6 +722,7 @@ def test_an_account_made_on_our_page_signs_in_and_resets_its_password(
         page.get_by_role("button", name="Create an account", exact=True).click()
         page.fill("#acct-username", email)
         page.fill("#acct-password", password)
+        page.fill("#acct-confirm", password)
         mailed_after = time.time()
         page.get_by_role("button", name="Create account", exact=True).click()
         page.wait_for_selector("#acct-code", timeout=15000)
@@ -746,6 +747,7 @@ def test_an_account_made_on_our_page_signs_in_and_resets_its_password(
         page.wait_for_selector("#acct-code", timeout=15000)
         page.fill("#acct-code", _mailed_code(email, mailed_after))
         page.fill("#acct-password", new_password)
+        page.fill("#acct-confirm", new_password)
         page.get_by_role("button", name="Update password", exact=True).click()
         page.get_by_text("Your password is set").wait_for(timeout=15000)
         page.get_by_role("button", name="Sign in", exact=True).click()
@@ -917,3 +919,34 @@ def test_a_client_that_does_not_allow_the_second_pool_is_refused_before_its_pass
     }, allow_redirects=False, timeout=30)
     assert refused.status_code == 403, refused.text
     assert refused.json().get("error") == "provider_not_allowed", refused.text
+
+
+SIGN_UP_REDIRECT = "https://example.com/itest-login-ui/sign-up/callback"
+
+
+def _open_sign_in(context, client_id, **hints):
+    """A fresh sign-in page for client_id, drawn and ready, with the description it was served."""
+    page = context.new_page()
+    _, challenge = pkce_pair()
+    page.goto(_authorize_url(client_id, SIGN_UP_REDIRECT, challenge, "state-sign-up", **hints), wait_until="load")
+    page.wait_for_selector("#username", timeout=10000)
+    return page, json.loads(page.locator("#esp-page-data").text_content())
+
+
+def test_a_client_that_closes_sign_up_offers_no_way_to_create_an_account(register_espuser_client, chromium_browser):
+    """allow_sign_up false hides account creation on that client's page only; another client's page keeps it, and recovery stays everywhere."""
+    opened = register_espuser_client(client_name="itest sign-up open", redirect_uris=[SIGN_UP_REDIRECT])
+    closed = register_espuser_client(client_name="itest sign-up closed", redirect_uris=[SIGN_UP_REDIRECT], allow_sign_up=False)
+    context = chromium_browser.new_context()
+    try:
+        page, data = _open_sign_in(context, opened.client_id, idp=INBUILT_PROVIDER)
+        assert "allow_sign_up" not in data["client"], data["client"]
+        assert page.get_by_role("button", name="Create an account", exact=True).count() == 1
+
+        page, data = _open_sign_in(context, closed.client_id, idp=INBUILT_PROVIDER)
+        assert data["client"].get("allow_sign_up") is False, data["client"]
+        assert page.get_by_role("button", name="Create an account", exact=True).count() == 0, "a closed sign-up must offer no way to it"
+        assert page.get_by_role("button", name="Forgot password?", exact=True).count() == 1, "closing sign-up must not take recovery with it"
+    finally:
+        context.close()
+

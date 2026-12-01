@@ -20,6 +20,8 @@ const (
 	Sessions = "account:sessions"
 	// OfflineAccess asks for a refresh token that outlives every sign-out (OIDC Core 1.0 s11).
 	OfflineAccess = "offline_access"
+	// SmartHome is what a smart home assistant asks for to view and control the person's devices, so the consent screen can say so.
+	SmartHome = "smarthome"
 )
 
 // Has reports whether any of want is present in the space-delimited scope string.

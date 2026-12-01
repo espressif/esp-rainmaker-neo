@@ -7,7 +7,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import type { PageData, Provider } from '../page-data.ts'
-import { signInOptions, initialPool, screenFor, clientLabel, destinationName } from './select-screen.ts'
+import { signInOptions, initialPool, screenFor, clientLabel, destinationName, inlineLogo } from './select-screen.ts'
 
 const pool = (over: Partial<Provider> = {}): Provider => ({ name: 'cognito', display_name: 'RainMaker', method: 'password', ...over })
 const google = (over: Partial<Provider> = {}): Provider => ({ name: 'google', display_name: 'Google', brand: 'google', method: 'redirect', ...over })
@@ -81,6 +81,19 @@ describe('clientLabel', () => {
     assert.equal(clientLabel(' ESP RainMaker '), 'ESP RainMaker')
     assert.equal(clientLabel(undefined), null)
     assert.equal(clientLabel('  '), null)
+  })
+})
+
+describe('inlineLogo', () => {
+  it('passes an inline image through, so the client pill and consent tile show the app its own logo', () => {
+    const logo = 'data:image/png;base64,iVBORw0KGgo='
+    assert.equal(inlineLogo(logo), logo)
+  })
+
+  it('drops anything but an inline image, so the page falls back to the generic app icon (negative)', () => {
+    for (const uri of [undefined, '', 'https://example.com/logo.png', 'data:text/html;base64,PHA+', 'javascript:alert(1)']) {
+      assert.equal(inlineLogo(uri), undefined, String(uri))
+    }
   })
 })
 

@@ -278,7 +278,8 @@ paths:
             Optional (RFC 6749 §4.1.1), space-delimited; include `openid` for an
             id_token. A scope outside the client's allowed scopes returns
             `error=invalid_scope`. `offline_access` asks for a refresh token no sign-out
-            ends and always shows the consent screen (OIDC Core 1.0 §11).
+            ends and always shows the consent screen (OIDC Core 1.0 §11). `smarthome` is a
+            voice assistant's access to view and control the person's devices.
           schema:
             type: string
             example: "openid email"
@@ -2847,7 +2848,7 @@ components:
           type: array
           items:
             type: string
-            enum: ["openid", "email", "profile", "phone", "account:sessions", "offline_access"]
+            enum: ["openid", "email", "profile", "phone", "account:sessions", "offline_access", "smarthome"]
           example: ["openid", "profile", "email", "phone"]
         require_pkce:
           type: boolean
@@ -2861,6 +2862,9 @@ components:
           description: Whether this client is one the account ships itself. A first-party client signs in with no consent screen and may manage a user's own sessions.
         logo_uri:
           $ref: "#/components/schemas/LogoURI"
+        allow_sign_up:
+          type: boolean
+          description: Whether this client's sign-in page offers account creation. A page setting only; it does not restrict the sign-up endpoint.
         allowed_resources:
           type: array
           description:
@@ -2961,7 +2965,7 @@ components:
             effect today.
           items:
             type: string
-            enum: ["openid", "email", "profile", "phone", "account:sessions", "offline_access"]
+            enum: ["openid", "email", "profile", "phone", "account:sessions", "offline_access", "smarthome"]
           default: []
         require_pkce:
           type: boolean
@@ -2983,6 +2987,10 @@ components:
           default: false
         logo_uri:
           $ref: "#/components/schemas/LogoURI"
+        allow_sign_up:
+          type: boolean
+          default: true
+          description: false hides account creation on this client's sign-in page, for a client whose people already have an account, such as a voice assistant link.
         allowed_resources:
           type: array
           description:
@@ -3054,7 +3062,7 @@ components:
           type: array
           items:
             type: string
-            enum: ["openid", "email", "profile", "phone", "account:sessions", "offline_access"]
+            enum: ["openid", "email", "profile", "phone", "account:sessions", "offline_access", "smarthome"]
         require_pkce:
           type: boolean
         application_type:
@@ -3068,6 +3076,9 @@ components:
             it resets to false.
         logo_uri:
           $ref: "#/components/schemas/LogoURI"
+        allow_sign_up:
+          type: boolean
+          description: Replaces the stored choice when sent; omitting it keeps the stored one, so an ordinary edit never reopens a closed sign-up.
         allowed_resources:
           type: array
           description:

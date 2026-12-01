@@ -11,7 +11,7 @@ import { signInOptions, initialPool, screenFor, clientLabel } from './lib/select
 import type { ShownError } from './api/errors.ts'
 import { CodeButton, PoolButton, RedirectButton } from './components/sign-in-choices.tsx'
 import { Assist } from './components/inputs.tsx'
-import { AppMark, Wordmark } from './components/marks.tsx'
+import { AppLogo, Wordmark } from './components/marks.tsx'
 import { PasswordScreen } from './screens/password.tsx'
 import { OTPScreen } from './screens/otp.tsx'
 import { TerminalScreen } from './screens/terminal.tsx'
@@ -95,11 +95,11 @@ export function App() {
     <PasswordScreen
       key={pool} providerName={pool} username={username} onUsernameChange={setUsername}
       flowID={page.flow_id} onEnded={setEnded} onForgot={() => setAccount('forgot')}
-      onSignUp={() => setAccount('sign-up')} onUnconfirmed={proven => { setProvenPassword(proven); setAccount('verify') }}
+      onSignUp={page.client.allow_sign_up === false ? undefined : () => setAccount('sign-up')} onUnconfirmed={proven => { setProvenPassword(proven); setAccount('verify') }}
     />
   ) : null
 
-  const shell = { narrow: !(choices && form), client: clientLabel(page.client.name), title: null }
+  const shell = { narrow: !(choices && form), client: clientLabel(page.client.name), logoURI: page.client.logo_uri, title: null }
   // The choices are gone while a redirect is under way, so nothing on the page can start a second sign-in.
   if (leaving.option) {
     return <Shell {...shell}><LeavingScreen option={leaving.option} height={leaving.height} /></Shell>
@@ -127,15 +127,15 @@ export function App() {
 }
 
 /** The card; `narrow` for a single column, which looks abandoned at full width; a null title leaves the heading to the screen; `client` names the app being signed in to. */
-function Shell({ children, title = 'Sign in', client = null, narrow = false }: {
-  children: ComponentChildren; title?: string | null; client?: string | null; narrow?: boolean
+function Shell({ children, title = 'Sign in', client = null, logoURI, narrow = false }: {
+  children: ComponentChildren; title?: string | null; client?: string | null; logoURI?: string; narrow?: boolean
 }) {
   return (
     <div class={narrow ? 'frame frame--narrow' : 'frame'}>
       <main class="card">
         <header class="topbar">
           <div class="wordmark"><Wordmark /></div>
-          {client ? <ClientPill name={client} /> : null}
+          {client ? <ClientPill name={client} logoURI={logoURI} /> : null}
         </header>
         {title === null ? null : <h1>{title}</h1>}
         {children}
@@ -146,10 +146,10 @@ function Shell({ children, title = 'Sign in', client = null, narrow = false }: {
 }
 
 /** The app being signed in to, kept small beside the wordmark so a long name or a bare client id never outweighs the page; a cut name stays whole for a tooltip and a screen reader. */
-function ClientPill({ name }: { name: string }) {
+function ClientPill({ name, logoURI }: { name: string; logoURI?: string }) {
   return (
     <p class="client" title={name}>
-      <span class="client-tile" aria-hidden="true"><AppMark /></span>
+      <span class="client-tile" aria-hidden="true"><AppLogo logoURI={logoURI} /></span>
       <span class="visually-hidden">Signing in to </span>
       <span class="client-name">{name}</span>
     </p>

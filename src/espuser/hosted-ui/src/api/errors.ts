@@ -29,7 +29,7 @@ export interface ShownError {
 // Codes are the contract and the words are ours: error_description is for operators and is never shown.
 const ERROR_COPY: Record<string, ShownError> = {
   // The server gives a wrong password and an unknown account this one code, so the form cannot test whether an address is registered.
-  invalid_credentials: { message: 'That email or phone number and password don’t match. Try again, or reset your password.', action: 'retry', severity: 'error' },
+  invalid_credentials: { message: 'That email and password don’t match. Try again, or reset your password.', action: 'retry', severity: 'error' },
   unconfirmed_account: { message: 'Verify your account to finish setting it up.', action: 'send-code', severity: 'warning' },
   // No endpoint answers Cognito's new-password challenge, so no screen here can set it.
   new_password_required: {

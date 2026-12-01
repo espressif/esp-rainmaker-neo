@@ -34,7 +34,7 @@ export function UsernameField({ id, value, onInput, invalid, describedBy }: {
 }) {
   return (
     <div class="field">
-      <label for={id}>Email or phone number</label>
+      <label for={id}>Email</label>
       <input
         id={id} type="text" value={value} autoComplete="username" inputMode="email" placeholder="name@example.com"
         aria-invalid={invalid ? 'true' : undefined} aria-describedby={describedBy}
@@ -44,13 +44,12 @@ export function UsernameField({ id, value, onInput, invalid, describedBy }: {
   )
 }
 
-/** Password field with a reveal toggle and a Caps Lock warning; `choosing` asks for a new password, so managers offer to generate one and the pool's rules show. */
-export function PasswordField({ id, value, onInput, invalid, label = 'Password', choosing = false, describedBy }: {
-  id: string; value: string; onInput: (v: string) => void; invalid?: boolean; label?: string; choosing?: boolean; describedBy?: string
+/** Password field with a reveal toggle and a Caps Lock warning; `choosing` asks for a new password, so managers offer to generate one. */
+export function PasswordField({ id, value, onInput, onBlur, invalid, label = 'Password', choosing = false, describedBy }: {
+  id: string; value: string; onInput: (v: string) => void; onBlur?: () => void; invalid?: boolean; label?: string; choosing?: boolean; describedBy?: string
 }) {
   const [shown, setShown] = useState(false)
   const [caps, setCaps] = useState(false)
-  const described = [choosing ? `${id}-hint` : '', describedBy ?? ''].filter(Boolean).join(' ')
 
   return (
     <div class="field">
@@ -58,8 +57,8 @@ export function PasswordField({ id, value, onInput, invalid, label = 'Password',
       <div class="control">
         <input
           id={id} type={shown ? 'text' : 'password'} value={value} autoComplete={choosing ? 'new-password' : 'current-password'}
-          aria-invalid={invalid ? 'true' : undefined} aria-describedby={described || undefined}
-          onInput={e => onInput(e.currentTarget.value)}
+          aria-invalid={invalid ? 'true' : undefined} aria-describedby={describedBy}
+          onInput={e => onInput(e.currentTarget.value)} onBlur={onBlur}
           // Optional: Chrome's autofill fires a keyup that is not a KeyboardEvent.
           onKeyUp={e => setCaps(e.getModifierState?.('CapsLock') ?? false)}
         />
@@ -75,8 +74,6 @@ export function PasswordField({ id, value, onInput, invalid, label = 'Password',
           <EyeMark off={shown} />
         </button>
       </div>
-      {/* rmng's own pool rules (cdk/utils/app_common.py), also Cognito's defaults; only the pool accepts or refuses, so nothing here rates a password. */}
-      {choosing ? <p id={`${id}-hint`} class="password-rules">At least 8 characters, with upper and lower case letters, a number and a symbol.</p> : null}
     </div>
   )
 }

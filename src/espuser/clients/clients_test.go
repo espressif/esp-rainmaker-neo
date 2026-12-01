@@ -348,6 +348,42 @@ var _ = Describe("clients.Service", func() {
 		})
 	})
 
+	Describe("allow_sign_up", func() {
+		get := func(id string) *clients.ClientResponse {
+			c, err := svc.Get(id)
+			Expect(err).NotTo(HaveOccurred())
+			return c
+		}
+
+		It("allows sign-up unless the client turns it off", func() {
+			_, err := svc.Create(publicClient("rm_open"))
+			Expect(err).NotTo(HaveOccurred())
+			closed := publicClient("rm_closed")
+			closed.AllowSignUp = utils.Ptr(false)
+			_, err = svc.Create(closed)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect([]bool{get("rm_open").AllowSignUp, get("rm_closed").AllowSignUp}).To(Equal([]bool{true, false}))
+		})
+
+		It("keeps a closed sign-up on an update that omits the field, and reopens it only when told (negative)", func() {
+			closed := publicClient("rm_closed")
+			closed.AllowSignUp = utils.Ptr(false)
+			_, err := svc.Create(closed)
+			Expect(err).NotTo(HaveOccurred())
+			edit := clients.UpdateInput{ClientName: "Renamed", RedirectURIs: []string{"com.example://cb"}, GrantTypes: []string{"authorization_code"}}
+
+			_, err = svc.Update("rm_closed", edit)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(get("rm_closed").AllowSignUp).To(BeFalse(), "an ordinary edit must not reopen sign-up")
+
+			edit.AllowSignUp = utils.Ptr(true)
+			_, err = svc.Update("rm_closed", edit)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(get("rm_closed").AllowSignUp).To(BeTrue())
+		})
+	})
+
 	Describe("List", func() {
 		It("lists all created clients", func() {
 			_, _ = svc.Create(publicClient("rm_a"))

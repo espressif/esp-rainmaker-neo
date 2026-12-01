@@ -71,8 +71,16 @@ USER_SSM_PARAMETERS = {
 HOME_APP_CLIENT_ID = 'rainmaker-neo-home-app-client'
 # The app returns here from both sign-in and sign-out.
 HOME_APP_REDIRECT_URI = 'rainmaker://com.espressif.novahome/success'
-# Shown beside the app's name on the consent screen and in a person's session lists; a 112px PNG because the seed hands its Lambda every client in one environment variable, which Lambda caps at 4 KB.
-HOME_APP_LOGO_URI = 'data:image/png;base64,' + base64.b64encode((Path(__file__).resolve().parents[3] / 'assets' / 'rainmaker_home_logo.png').read_bytes()).decode()
+
+
+def asset_data_uri(relative_path: str) -> str:
+    """An image under assets/ as the data: URI a client's logo_uri holds: 'rainmaker_home_logo.png' -> 'data:image/png;base64,...'."""
+    path = Path(__file__).resolve().parents[3] / 'assets' / relative_path
+    return f'data:image/{path.suffix.lstrip(".")};base64,' + base64.b64encode(path.read_bytes()).decode()
+
+
+# Shown beside the app's name on the consent screen and in a person's session lists; a logo stays near 2 KB because the seed hands its Lambda every client in one environment variable, which Lambda caps at 4 KB.
+HOME_APP_LOGO_URI = asset_data_uri('rainmaker_home_logo.png')
 
 
 def first_party_client_ids(home_app_client_id: str) -> list:

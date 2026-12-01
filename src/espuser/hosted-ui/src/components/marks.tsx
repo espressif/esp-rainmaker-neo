@@ -4,21 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { JSX } from 'preact'
+import type { GrantIcon } from '../lib/scopes.ts'
+import { inlineLogo } from '../lib/select-screen.ts'
+
 // Brand marks ship with the app, never from the operator-written registry.
 
-/** Google's four-colour G, never recoloured: their guidelines forbid it. */
+/** Google's G, its paths copied unchanged from the sample button in Google's sign-in branding guidelines, which forbid redrawing or recolouring it. */
 export const GoogleMark = () => (
-  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-    <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.9z"/>
-    <path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.9-3a7.2 7.2 0 0 1-10.7-3.8h-4v3.1A12 12 0 0 0 12 24z"/>
-    <path fill="#FBBC05" d="M5.3 14.3a7.1 7.1 0 0 1 0-4.6V6.6h-4a12 12 0 0 0 0 10.8l4-3.1z"/>
-    <path fill="#EA4335" d="M12 4.8c1.8 0 3.4.6 4.6 1.8l3.5-3.5A12 12 0 0 0 1.3 6.6l4 3.1A7.2 7.2 0 0 1 12 4.8z"/>
+  <svg viewBox="10 10 20 20" width="20" height="20" aria-hidden="true">
+    <path d="M29.6 20.2273C29.6 19.5182 29.5364 18.8364 29.4182 18.1818H20V22.05H25.3818C25.15 23.3 24.4455 24.3591 23.3864 25.0682V27.5773H26.6182C28.5091 25.8364 29.6 23.2727 29.6 20.2273Z" fill="#4285F4"/>
+    <path d="M20 30C22.7 30 24.9636 29.1045 26.6181 27.5773L23.3863 25.0682C22.4909 25.6682 21.3454 26.0227 20 26.0227C17.3954 26.0227 15.1909 24.2636 14.4045 21.9H11.0636V24.4909C12.7091 27.7591 16.0909 30 20 30Z" fill="#34A853"/>
+    <path d="M14.4045 21.9C14.2045 21.3 14.0909 20.6591 14.0909 20C14.0909 19.3409 14.2045 18.7 14.4045 18.1V15.5091H11.0636C10.3864 16.8591 10 18.3864 10 20C10 21.6136 10.3864 23.1409 11.0636 24.4909L14.4045 21.9Z" fill="#FBBC04"/>
+    <path d="M20 13.9773C21.4681 13.9773 22.7863 14.4818 23.8227 15.4727L26.6909 12.6045C24.9591 10.9909 22.6954 10 20 10C16.0909 10 12.7091 12.2409 11.0636 15.5091L14.4045 18.1C15.1909 15.7364 17.3954 13.9773 20 13.9773Z" fill="#E94235"/>
   </svg>
 )
 
+/** GitHub's Invertocat from GitHub's logo download, unmodified; currentColor keeps it the black or white GitHub allows. */
 export const GitHubMark = () => (
-  <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true">
-    <path d="M8 0a8 8 0 0 0-2.5 15.6c.4.1.5-.2.5-.4v-1.4C3.8 14.2 3.3 13 3.3 13c-.4-1-.9-1.2-.9-1.2-.8-.5 0-.5 0-.5.8.1 1.3.9 1.3.9.7 1.3 1.9.9 2.4.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1 0-.2-.3-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.1 1.9.1 2.1.5.5.8 1.2.8 2.1 0 3.1-1.8 3.8-3.6 4 .3.3.5.8.5 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 0z"/>
+  <svg viewBox="0 0 98 96" width="20" height="20" fill="currentColor" aria-hidden="true">
+    <path d="M41.4395 69.3848C28.8066 67.8535 19.9062 58.7617 19.9062 46.9902C19.9062 42.2051 21.6289 37.0371 24.5 33.5918C23.2559 30.4336 23.4473 23.7344 24.8828 20.959C28.7109 20.4805 33.8789 22.4902 36.9414 25.2656C40.5781 24.1172 44.4062 23.543 49.0957 23.543C53.7852 23.543 57.6133 24.1172 61.0586 25.1699C64.0254 22.4902 69.2891 20.4805 73.1172 20.959C74.457 23.543 74.6484 30.2422 73.4043 33.4961C76.4668 37.1328 78.0937 42.0137 78.0937 46.9902C78.0937 58.7617 69.1934 67.6621 56.3691 69.2891C59.623 71.3945 61.8242 75.9883 61.8242 81.252L61.8242 91.2051C61.8242 94.0762 64.2168 95.7031 67.0879 94.5547C84.4102 87.9512 98 70.6289 98 49.1914C98 22.1074 75.9883 6.69539e-07 48.9043 4.309e-07C21.8203 1.92261e-07 -1.9479e-07 22.1074 -4.3343e-07 49.1914C-6.20631e-07 70.4375 13.4941 88.0469 31.6777 94.6504C34.2617 95.6074 36.75 93.8848 36.75 91.3008L36.75 83.6445C35.4102 84.2188 33.6875 84.6016 32.1562 84.6016C25.8398 84.6016 22.1074 81.1563 19.4277 74.7441C18.375 72.1602 17.2266 70.6289 15.0254 70.3418C13.877 70.2461 13.4941 69.7676 13.4941 69.1934C13.4941 68.0449 15.4082 67.1836 17.3223 67.1836C20.0977 67.1836 22.4902 68.9063 24.9785 72.4473C26.8926 75.2227 28.9023 76.4668 31.2949 76.4668C33.6875 76.4668 35.2187 75.6055 37.4199 73.4043C39.0469 71.7773 40.291 70.3418 41.4395 69.3848Z"/>
   </svg>
 )
 
@@ -44,10 +49,11 @@ export const MailMark = () => (
   </svg>
 )
 
-/** Apple's mark; it follows the button's text colour, which flips with the theme as Apple's guidelines ask. */
+/** Apple's "Left-aligned - Black - Medium" logo file, unmodified: Apple allows only its own artwork, at the button's full height with its built-in padding. */
 export const AppleMark = () => (
-  <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
-    <path d="M16.37 1.43c0 1.14-.42 2.2-1.25 3.04-.9.92-1.98 1.45-3.16 1.36-.15-1.1.43-2.27 1.2-3.06.86-.88 2.3-1.53 3.21-1.34zM20.5 17.2c-.55 1.27-.81 1.84-1.52 2.96-.99 1.57-2.38 3.52-4.1 3.53-1.53.02-1.93-1-4-.99-2.08.01-2.51 1.01-4.04.99-1.73-.02-3.04-1.78-4.03-3.35C.04 16.06-.25 10.93 1.52 8.21 2.78 6.28 4.77 5.15 6.64 5.15c1.9 0 3.1 1.04 4.67 1.04 1.53 0 2.46-1.04 4.66-1.04 1.66 0 3.43.91 4.69 2.48-4.12 2.26-3.45 8.14.84 9.57z"/>
+  <svg class="apple-logo" viewBox="0 0 31 44" aria-hidden="true">
+    <rect fill="#FFFFFF" x="0" y="0" width="31" height="44"/>
+    <path d="M15.7099491,14.8846154 C16.5675461,14.8846154 17.642562,14.3048315 18.28274,13.5317864 C18.8625238,12.8312142 19.2852829,11.852829 19.2852829,10.8744437 C19.2852829,10.7415766 19.2732041,10.6087095 19.2490464,10.5 C18.2948188,10.5362365 17.1473299,11.140178 16.4588366,11.9494596 C15.9152893,12.56548 15.4200572,13.5317864 15.4200572,14.5222505 C15.4200572,14.6671964 15.4442149,14.8121424 15.4562937,14.8604577 C15.5166879,14.8725366 15.6133185,14.8846154 15.7099491,14.8846154 Z M12.6902416,29.5 C13.8618881,29.5 14.3812778,28.714876 15.8428163,28.714876 C17.3285124,28.714876 17.6546408,29.4758423 18.9591545,29.4758423 C20.2395105,29.4758423 21.0971074,28.292117 21.9063891,27.1325493 C22.8123013,25.8038779 23.1867451,24.4993643 23.2109027,24.4389701 C23.1263509,24.4148125 20.6743484,23.4122695 20.6743484,20.5979021 C20.6743484,18.1579784 22.6069612,17.0588048 22.7156707,16.974253 C21.4353147,15.1382708 19.490623,15.0899555 18.9591545,15.0899555 C17.5217737,15.0899555 16.3501271,15.9596313 15.6133185,15.9596313 C14.8161157,15.9596313 13.7652575,15.1382708 12.521138,15.1382708 C10.1536872,15.1382708 7.75,17.0950413 7.75,20.7911634 C7.75,23.0861411 8.64383344,25.513986 9.74300699,27.0842339 C10.6851558,28.4129053 11.5065162,29.5 12.6902416,29.5 Z" fill="#000000" fillRule="nonzero"/>
   </svg>
 )
 
@@ -64,6 +70,17 @@ export const WarnMark = () => (
        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/>
   </svg>
+)
+
+/** A password check's state: met, not yet met, and the one way the match can fail. */
+export const TickMark = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+)
+export const RingMark = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>
+)
+export const CrossMark = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
 )
 
 /** Show/hide password, drawn rather than an emoji so it renders the same everywhere. */
@@ -91,6 +108,21 @@ export const EspressifMark = () => (
   <svg viewBox="0 0 21.04 21.04" width="28" height="28" role="img" aria-label="Espressif">{SYMBOL}</svg>
 )
 
+const GRANT_PATHS: Record<GrantIcon, JSX.Element> = {
+  identity: <><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="11" r="2.2"/><path d="M5.8 16.2c.6-1.5 1.8-2.3 3.2-2.3s2.6.8 3.2 2.3M14.5 10h4M14.5 13.5h3"/></>,
+  profile: <><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.9-3.6 3.7-5.5 7-5.5s6.1 1.9 7 5.5"/></>,
+  email: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></>,
+  phone: <path d="M6.5 3.5h3l1.5 4-2 1.5a11 11 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2 2A16 16 0 0 1 4.5 5.5a2 2 0 0 1 2-2z"/>,
+  sessions: <><rect x="3" y="4.5" width="13" height="9.5" rx="1.5"/><path d="M6.5 18h6"/><rect x="17" y="8.5" width="4.5" height="10" rx="1.2"/></>,
+  other: <><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 15.5v.01"/></>,
+}
+
+/** A consent grant's icon, drawn so every row reads the same on every platform. */
+export const GrantMark = ({ icon }: { icon: GrantIcon }) => (
+  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7"
+       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{GRANT_PATHS[icon]}</svg>
+)
+
 /** Stands in for an app that registered no logo, so the screen never shows a blank tile. */
 export const AppMark = () => (
   <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.6"
@@ -99,6 +131,12 @@ export const AppMark = () => (
     <rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="3.5"/>
   </svg>
 )
+
+/** An app's registered logo, fitted whole inside its tile on a white ground so a dark logo stays visible in dark mode; the generic icon when it has none. */
+export const AppLogo = ({ logoURI }: { logoURI?: string }) => {
+  const src = inlineLogo(logoURI)
+  return src ? <img class="app-logo" src={src} alt="" /> : <AppMark />
+}
 
 /** The Espressif wordmark, inline so it needs no request and its lettering follows currentColor. */
 export const Wordmark = () => (

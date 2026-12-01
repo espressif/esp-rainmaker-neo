@@ -70,6 +70,17 @@ Protocol Buffers generated code
     https://github.com/protocolbuffers/protobuf
 
 
+Google Sans font (basic-Latin subset of Google Sans Medium)
+    Path:      src/espuser/hosted-ui/src/fonts/google-sans-medium-latin.woff2
+
+    Copyright: Copyright 2025 The Google Sans Project Authors
+    License:   SIL Open Font License 1.1 (src/espuser/hosted-ui/src/fonts/LICENSE)
+    Source:    https://github.com/google/fonts/tree/main/ofl/googlesans
+
+    Used only for the label of the hosted sign-in page's "Sign in with
+    Google" button, as Google's sign-in branding guidelines ask.
+
+
 --------------------------------------------------------------------------------
 TRADEMARKS
 --------------------------------------------------------------------------------
@@ -93,3 +104,16 @@ Logo assets under assets/ are reproduced solely to identify those
 integrations. They remain the property of their respective owners, and
 their use is governed by the applicable trademark and brand guidelines,
 not by this project's Apache-2.0 license.
+
+The images under assets/oauth_client_logos/ are the official Amazon Alexa
+logo, Google "G" and SmartThings app icon, scaled for the sign-in page's
+consent screen and otherwise unmodified. They identify those assistants
+when a person links their account, and remain trademarks of Amazon.com,
+Inc., Google LLC and Samsung Electronics Co., Ltd. respectively.
+
+The hosted sign-in page (src/espuser/hosted-ui/) shows the Google "G",
+the Apple logo and the GitHub Invertocat on their "Sign in with" buttons.
+"Google", "Apple" and "GitHub" and these logos are trademarks of Google
+LLC, Apple Inc. and GitHub, Inc. respectively. The artwork is reproduced
+unmodified from each owner's published sign-in or logo resources, solely
+to identify those sign-in options, under each owner's guidelines.

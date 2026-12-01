@@ -56,6 +56,8 @@ type ClientWriteRequest struct {
 	ApplicationType string `json:"application_type,omitempty"`
 	// LogoURI is shown on the consent screen: a data:image/png, jpeg or webp URI of at most 4 KiB.
 	LogoURI string `json:"logo_uri,omitempty"`
+	// AllowSignUp false hides account creation on this client's sign-in page; absent on create allows it, and absent on update keeps the stored choice.
+	AllowSignUp *bool `json:"allow_sign_up,omitempty"`
 }
 
 // requireAdmin gates on the token verifying against the admin user pool via auth.RequireAdmin, mapping its errors to status codes.
@@ -96,6 +98,7 @@ func handleCreate(ctx context.Context, request events.APIGatewayProxyRequest) (e
 		RequirePKCE:            req.RequirePKCE,
 		FirstParty:             req.FirstParty,
 		LogoURI:                req.LogoURI,
+		AllowSignUp:            req.AllowSignUp,
 	})
 	if err != nil {
 		// A validation failure or a duplicate client_id is a 400 (client's fault).
@@ -141,6 +144,7 @@ func handlePut(ctx context.Context, request events.APIGatewayProxyRequest) (even
 		RequirePKCE:            req.RequirePKCE,
 		FirstParty:             req.FirstParty,
 		LogoURI:                req.LogoURI,
+		AllowSignUp:            req.AllowSignUp,
 	})
 	if err != nil {
 		if errors.Is(err, oauth_clients_db.ErrOAuthClientNotFound) {

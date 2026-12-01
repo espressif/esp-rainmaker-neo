@@ -215,7 +215,7 @@ func handleLogin(ctx context.Context, request events.APIGatewayProxyRequest) eve
 		return errorPage(request, http.StatusInternalServerError, oidc.OAuthErrServerError, "Internal server error.", restartURL)
 	}
 	// One registry scan describes the whole login; the app renders from that description.
-	data := buildPageData(enabledProviders(ctx), client.AllowsProvider, client.ClientName, request.QueryStringParameters, restartURL, flowID)
+	data := buildPageData(enabledProviders(ctx), client, request.QueryStringParameters, restartURL, flowID)
 	// A page with no way in would be an empty card, so the person is told instead.
 	if len(data.Providers) == 0 && !data.OTPEnabled {
 		rlog.Warn(ctx).Str("client_id", client.ClientID).Msg("login page: no sign-in method for this client")

@@ -6,7 +6,7 @@
 
 import type { JSX } from 'preact'
 import type { Brand } from '../page-data.ts'
-import { BRAND_NAMES, type Option } from '../lib/select-screen.ts'
+import { BRAND_NAMES, inlineLogo, type Option } from '../lib/select-screen.ts'
 import { opensHere } from '../lib/navigation.ts'
 import { AppleMark, ChevronMark, GenericMark, GitHubMark, GoogleMark, MailMark } from './marks.tsx'
 
@@ -18,8 +18,8 @@ export function ProviderMark({ option }: { option: Option }) {
     const Mark = BRAND_MARKS[option.brand]
     return <Mark />
   }
-  // Only an inline image: the server admits nothing else, and the page's CSP would block anything remote.
-  if (option.logo?.startsWith('data:image/')) return <img class="provider-logo" src={option.logo} alt="" />
+  const logo = inlineLogo(option.logo)
+  if (logo) return <img class="provider-logo" src={logo} alt="" />
   return <GenericMark />
 }
 
@@ -40,14 +40,13 @@ export function RedirectButton({ option, onLeave }: { option: Option; onLeave: (
   )
 }
 
-/** The one-time code, set apart from the brand pills: it is ours, so it says what will happen before the person commits. */
+/** The one-time code, set apart from the brand pills as ours, with an icon and a chevron so it reads as a step. */
 export function CodeButton({ onClick }: { onClick: () => void }) {
   return (
     <button type="button" class="code-option" onClick={onClick}>
       <span class="code-option-icon"><MailMark /></span>
       <span class="code-option-text">
         <span class="code-option-title">Sign in with a code</span>
-        <span class="code-option-hint">We’ll email or text you a one-time code</span>
       </span>
       <ChevronMark />
     </button>
