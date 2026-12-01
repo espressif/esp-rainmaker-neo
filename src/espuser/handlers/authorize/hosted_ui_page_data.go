@@ -14,6 +14,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/clients"
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/db/identity_providers_db"
+	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 )
 
@@ -138,6 +139,8 @@ type clientData struct {
 	Name string `json:"name,omitempty"`
 	// LogoURI is only ever an inline image the registry validated, so the page can show it under img-src 'self' data:.
 	LogoURI string `json:"logo_uri,omitempty"`
+	// AllowSignUp is sent only as false, when the client closed account creation; absent leaves the page's sign-up link.
+	AllowSignUp *bool `json:"allow_sign_up,omitempty"`
 }
 
 // providerData carries a logo only as a data:image, never markup: an operator-written SVG on a sign-in page could run script.
@@ -159,17 +162,26 @@ func methodFor(p identity_providers_db.ProviderEntry) string {
 	return methodRedirect
 }
 
-// buildPageData describes the page from the registry, which lists providers by name, the client's name and allow-list, and the request's hints.
-func buildPageData(entries []identity_providers_db.ProviderEntry, allows func(string) bool, clientName string, query map[string]string, restartURL, flowID string) pageData {
+// newClientData is what the page shows about a registered client, built in one place so the sign-in and consent pages cannot drift apart.
+func newClientData(client *clients.ClientResponse) clientData {
+	data := clientData{Name: client.ClientName, LogoURI: client.LogoURI}
+	if !client.AllowSignUp {
+		data.AllowSignUp = utils.Ptr(false)
+	}
+	return data
+}
+
+// buildPageData describes the page from the registry, which lists providers by name, the client, which names itself and the providers it allows, and the request's hints.
+func buildPageData(entries []identity_providers_db.ProviderEntry, client *clients.ClientResponse, query map[string]string, restartURL, flowID string) pageData {
 	data := pageData{
-		Client:     clientData{Name: clientName},
+		Client:     newClientData(client),
 		FlowID:     flowID,
 		LoginHint:  query["login_hint"],
 		IDP:        query["idp"],
 		RestartURL: restartURL,
 	}
 	for _, p := range entries {
-		if !allows(p.ProviderName) {
+		if !client.AllowsProvider(p.ProviderName) {
 			continue
 		}
 		// An otp row is a way to sign in on this page, not a provider to be sent to.

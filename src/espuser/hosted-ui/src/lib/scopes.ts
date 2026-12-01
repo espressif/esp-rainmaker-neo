@@ -4,31 +4,41 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type GrantIcon = 'identity' | 'profile' | 'email' | 'phone' | 'sessions' | 'other'
+
 export interface Grant {
   label: string
   detail?: string
+  icon: GrantIcon
 }
 
-const IDENTITY: Grant = { label: 'Identity', detail: 'Your Espressif account ID' }
+const SMART_HOME = 'smarthome'
+const IDENTITY: Grant = { label: 'Identity', detail: 'Your Espressif User ID', icon: 'identity' }
 
 const GRANTS: Record<string, Grant> = {
   openid: IDENTITY,
-  email: { label: 'Email', detail: 'Your email address' },
-  phone: { label: 'Phone', detail: 'Your phone number' },
-  profile: { label: 'Profile', detail: 'Your name, language and profile picture' },
-  'account:sessions': { label: 'Devices', detail: 'See and sign out the devices you are signed in on' },
+  email: { label: 'Email', detail: 'Your email address', icon: 'email' },
+  phone: { label: 'Phone', detail: 'Your phone number', icon: 'phone' },
+  profile: { label: 'Profile', detail: 'Name, language and photo', icon: 'profile' },
+  'account:sessions': { label: 'Devices', detail: 'See and sign out the devices you are signed in on', icon: 'sessions' },
 }
 
 /** The scope that asks for a grant no sign-out ends (OIDC Core 1.0 §11). */
-export const OFFLINE_ACCESS = 'offline_access'
+const OFFLINE_ACCESS = 'offline_access'
 
-/** What offline_access grants, closing the list on its own because it is how long access lasts, not what the app reads: 'Alexa' -> Stay connected, Alexa keeps working while you're signed out. */
-export function stayConnected(appName: string): Grant {
-  return { label: 'Stay connected', detail: `${appName} keeps working while you're signed out. Disconnect anytime.` }
+/** Whether the app asks to control the person's devices, which the screen then says outright, as an assistant link must: ['openid', 'smarthome'] -> true. */
+export function controlsDevices(scopes: string[]): boolean {
+  return scopes.includes(SMART_HOME)
 }
 
-/** One line per grant on the consent screen: ['openid', 'email'] -> Identity, Email; an unknown scope is listed by its own name. */
+/** Whether the screen adds its stay-signed-in line: offline access is how long access lasts, not more data, so it is said apart from the list. */
+export function staysSignedIn(scopes: string[]): boolean {
+  return scopes.includes(OFFLINE_ACCESS)
+}
+
+/** One line per grant on the consent screen; smart home control is said in the heading line instead, so it is not listed: ['openid', 'smarthome', 'email'] -> Identity, Email; an unknown scope is listed by its own name. */
 export function describeScopes(scopes: string[]): Grant[] {
-  const grants = [IDENTITY, ...scopes.filter(scope => scope !== OFFLINE_ACCESS).map(scope => GRANTS[scope] ?? { label: scope })]
+  const rest = scopes.filter(scope => scope !== OFFLINE_ACCESS && scope !== SMART_HOME).map(scope => GRANTS[scope] ?? { label: scope, icon: 'other' as const })
+  const grants = [IDENTITY, ...rest]
   return grants.filter((grant, i) => grants.findIndex(g => g.label === grant.label) === i)
 }

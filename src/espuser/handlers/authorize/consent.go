@@ -56,7 +56,7 @@ func handleConsentPage(ctx context.Context, request events.APIGatewayProxyReques
 	data := pageData{
 		FlowID:     flowID,
 		RestartURL: routeLocation(request, pathRestart),
-		// A client with no name is shown by its id, so the person never approves a blank.
+		// A client with no name, or one that cannot be read, is shown by its id, so the person never approves a blank.
 		Client:  clientData{Name: flow.ClientID},
 		Consent: &consentData{Username: accountLabel(ctx, svc, flow.Subject), Scopes: flow.GrantedScope},
 	}
@@ -65,10 +65,10 @@ func handleConsentPage(ctx context.Context, request events.APIGatewayProxyReques
 		rlog.Warn(ctx).Err(err).Msg("consent page: client unreadable; naming it by its id")
 		return renderPage(request, data)
 	}
-	if client.ClientName != "" {
-		data.Client.Name = client.ClientName
+	data.Client = newClientData(client)
+	if data.Client.Name == "" {
+		data.Client.Name = flow.ClientID
 	}
-	data.Client.LogoURI = client.LogoURI
 	return renderPage(request, data)
 }
 

@@ -8,19 +8,21 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { account } from '../api/client.ts'
 import type { ShownError } from '../api/errors.ts'
 import { Assist, BackLine, CODE_LENGTH, CodeField, PasswordField, UsernameField } from '../components/inputs.tsx'
+import { CrossMark, RingMark, TickMark } from '../components/marks.tsx'
 import { ResendLink } from '../components/resend.tsx'
+import { allMet, BASIC_PASSWORD_RULES, passwordChecks, type PasswordCheck } from '../lib/password-checks.ts'
 import type { PageData } from '../page-data.ts'
 import { useRequest } from './use-request.ts'
 
 export type AccountStep = 'sign-up' | 'verify' | 'forgot' | 'reset'
 
-/** Each step's heading, button, way back and fields; `password` is the password field's label. */
-export const ACCOUNT_STEPS: Record<AccountStep, { title: string; submit: string; back: string; username?: true; code?: true; password?: string }> = {
-  'sign-up': { title: 'Create an account', submit: 'Create account', back: 'Already have an account?', username: true, password: 'Password' },
+/** Each step's heading, button, way back and fields; `password` is the password field's label and `confirm` the label of the field that repeats it. */
+export const ACCOUNT_STEPS: Record<AccountStep, { title: string; submit: string; back: string; username?: true; code?: true; password?: string; confirm?: string }> = {
+  'sign-up': { title: 'Create an account', submit: 'Create account', back: 'Already have an account?', username: true, password: 'Password', confirm: 'Confirm password' },
   // Sign-up answers an existing account with a mistyped password exactly as a new one, so this is that person's way back too.
   verify: { title: 'Verify your account', submit: 'Continue', back: 'Already have an account?', code: true },
   forgot: { title: 'Reset your password', submit: 'Continue', back: 'Remembered your password?', username: true },
-  reset: { title: 'Choose a new password', submit: 'Update password', back: 'Remembered your password?', code: true, password: 'New password' },
+  reset: { title: 'Choose a new password', submit: 'Update password', back: 'Remembered your password?', code: true, password: 'New password', confirm: 'Confirm new password' },
 }
 
 /** What creating an account agrees to, naming only the pages the deployment links. */
@@ -50,6 +52,9 @@ export function AccountScreen({ step, providerName, username, onUsernameChange, 
   onEnded: (error: ShownError) => void
 }) {
   const [password, setPassword] = useState(initialPassword)
+  // Prefilled with the password that proved an unverified account, so resending its code needs no retyping.
+  const [confirm, setConfirm] = useState(initialPassword)
+  const [confirmLeft, setConfirmLeft] = useState(false)
   const [code, setCode] = useState('')
   const [done, setDone] = useState<string | null>(null)
   const { busy, error, run } = useRequest(onEnded)
@@ -84,10 +89,12 @@ export function AccountScreen({ step, providerName, username, onUsernameChange, 
     return sent
   }
 
+  const checks = spec.confirm ? passwordChecks(BASIC_PASSWORD_RULES, password, confirm, confirmLeft) : []
   const ready =
     (!spec.username || username.trim() !== '') &&
     (!spec.code || code.length === CODE_LENGTH) &&
-    (!spec.password || password !== '')
+    (!spec.password || password !== '') &&
+    allMet(checks)
 
   if (done) {
     return (
@@ -113,7 +120,15 @@ export function AccountScreen({ step, providerName, username, onUsernameChange, 
         ) : null}
 
         {spec.password ? (
-          <PasswordField id="acct-password" label={spec.password} value={password} onInput={setPassword} invalid={!!error} describedBy="account-error" choosing />
+          <PasswordField id="acct-password" label={spec.password} value={password} onInput={setPassword} invalid={!!error} describedBy="account-error password-checks" choosing />
+        ) : null}
+
+        {spec.confirm ? (
+          <>
+            <PasswordField id="acct-confirm" label={spec.confirm} value={confirm} onInput={setConfirm} onBlur={() => setConfirmLeft(true)}
+                           invalid={checks.at(-1)?.state === 'failed'} describedBy="password-checks" choosing />
+            <PasswordChecks checks={checks} />
+          </>
         ) : null}
 
         <Assist id="account-error" error={error} />
@@ -127,5 +142,19 @@ export function AccountScreen({ step, providerName, username, onUsernameChange, 
         <BackLine prompt={spec.back} onBack={onBack} />
       </fieldset>
     </form>
+  )
+}
+
+/** The new password's checklist, read as it changes: each rule ticks green when met, and the last line says whether the two fields match. */
+function PasswordChecks({ checks }: { checks: PasswordCheck[] }) {
+  return (
+    <ul id="password-checks" class="password-checks" aria-live="polite">
+      {checks.map(c => (
+        <li key={c.key} class={`password-check password-check--${c.state}`}>
+          {c.state === 'met' ? <TickMark /> : c.state === 'failed' ? <CrossMark /> : <RingMark />}
+          <span>{c.text}</span>
+        </li>
+      ))}
+    </ul>
   )
 }

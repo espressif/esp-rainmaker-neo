@@ -49,6 +49,12 @@ var _ = Describe("the page", func() {
 		Expect(CSP()).To(HavePrefix("default-src 'none'; script-src " + sourceHash("console.log('{{not a template}}')") + "; style-src " + sourceHash("a{color:red}") + ";"))
 	})
 
+	It("admits a font only as an inline data: URL, never from a remote host (negative)", func() {
+		use(bundleWith("x", "a{}"))
+		Expect(CSP()).To(ContainSubstring("; font-src data:;"))
+		Expect(CSP()).NotTo(MatchRegexp(`font-src[^;]*(https?:|\*|'self')`))
+	})
+
 	DescribeTable("refuses a bundle it cannot inline faithfully, instead of serving a page that breaks (negative)",
 		func(fsys fstest.MapFS, why string) {
 			_, err := loadPage(fsys)

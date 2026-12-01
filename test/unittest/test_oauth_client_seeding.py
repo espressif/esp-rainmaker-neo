@@ -266,8 +266,10 @@ def test_a_logo_an_operator_set_on_the_home_app_is_kept(seed):
 def test_every_seeded_logo_is_one_the_registry_accepts():
     """clients.ValidateLogoURI: a base64 PNG, JPEG or WebP data: URI of at most 4 KiB decoded."""
     from src.espuser.stacks.base_res_constants import SEEDED_OAUTH_CLIENTS
-    logos = [c["logo_uri"] for c in SEEDED_OAUTH_CLIENTS if "logo_uri" in c]
-    assert logos
+    from src.rmneo.stacks import base_res_constants as rmng
+    clients = SEEDED_OAUTH_CLIENTS + [rmng.ALEXA_OAUTH_CLIENT, rmng.GVA_OAUTH_CLIENT, rmng.SMART_THINGS_OAUTH_CLIENT]
+    logos = [c["logo_uri"] for c in clients if "logo_uri" in c]
+    assert len(logos) == 4, "the Home app and each assistant carry a logo"
     for uri in logos:
         match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})", uri)
         assert match and len(base64.b64decode(match.group(2))) <= 4 * 1024
@@ -286,6 +288,24 @@ def test_the_seed_lambda_environment_stays_under_lambdas_4_kb_limit():
     stack = Stack(App(), "Seed", env=Environment(account="123456789012", region="us-east-1"))
     seed_oauth_clients(stack, "SeedOAuthClients", name="espuser-oauth-clients-seed", table_name="espuser-oauth-clients",
                        clients=SEEDED_OAUTH_CLIENTS, secret_attributes=SEEDED_CLIENT_SECRET_ATTRIBUTES)
+    (function,) = Template.from_stack(stack).find_resources("AWS::Lambda::Function").values()
+    variables = function["Properties"]["Environment"]["Variables"]
+    assert sum(len(k) + len(v) for k, v in variables.items()) <= 4 * 1024
+
+
+@pytest.mark.parametrize("client_name", ["ALEXA_OAUTH_CLIENT", "GVA_OAUTH_CLIENT", "SMART_THINGS_OAUTH_CLIENT"])
+def test_an_assistant_seed_lambda_environment_stays_under_lambdas_4_kb_limit(client_name):
+    """Each assistant stack seeds its one client, logo included, through the same environment variable, so a larger logo would fail that stack's deploy."""
+    from aws_cdk import App, Environment, Stack
+    from aws_cdk.assertions import Template
+
+    from app_common import seed_oauth_clients
+    from src.rmneo.stacks import base_res_constants as rmng
+    client = getattr(rmng, client_name)
+    stack = Stack(App(), "Seed", env=Environment(account="123456789012", region="us-east-1"))
+    # create_oauth_client seeds through exactly this call, adding only the API grant after it.
+    seed_oauth_clients(stack, "Client", name="assistant-oauth-client", table_name="espuser-oauth-clients", clients=[client],
+                       secret_params={client["client_id"]: rmng.VOICE_ASSISTANT_CLIENT_SECRET_PARAMS[client["client_id"]]})
     (function,) = Template.from_stack(stack).find_resources("AWS::Lambda::Function").values()
     variables = function["Properties"]["Environment"]["Variables"]
     assert sum(len(k) + len(v) for k, v in variables.items()) <= 4 * 1024
@@ -364,6 +384,34 @@ def test_scopes_changed_while_the_seed_runs_fail_the_deploy_rather_than_dropping
     table = FakeClientsTable({"client_id": "mcp-oauth-client", "secret": "s2", "scopes": ["openid"], "updated_at": 1}, before_update=edit)
     assert seed(table) == "FAILED"
     assert table.rows["mcp-oauth-client"]["scopes"] == ["openid", "account:sessions"]
+
+
+def test_only_the_assistants_close_sign_up_and_a_closed_sign_up_reaches_an_existing_row(seed):
+    """Negative: the Home app and MCP declare nothing, so their sign-in pages keep account creation; an assistant row made before the field gains false, and an admin's own choice is kept."""
+    from src.espuser.stacks.base_res_constants import SEEDED_OAUTH_CLIENTS
+    from src.rmneo.stacks import base_res_constants as rmng
+    assistants = [rmng.ALEXA_OAUTH_CLIENT, rmng.GVA_OAUTH_CLIENT, rmng.SMART_THINGS_OAUTH_CLIENT]
+    assert {c["client_id"] for c in SEEDED_OAUTH_CLIENTS + assistants if "allow_sign_up" in c} == {c["client_id"] for c in assistants}
+    assert {c["allow_sign_up"] for c in assistants} == {False}
+
+    alexa = rmng.ALEXA_OAUTH_CLIENT
+    param = rmng.VOICE_ASSISTANT_CLIENT_SECRET_PARAMS[alexa["client_id"]]
+    for stored, expected in ((None, False), (True, True)):
+        row = {"client_id": alexa["client_id"], "client_type": "confidential", "secret": "s"}
+        if stored is not None:
+            row["allow_sign_up"] = stored
+        table = FakeClientsTable(row)
+        assert seed(table, FakeSSM(), clients=[alexa], secret_params={alexa["client_id"]: param}, secret_attributes={}) == "SUCCESS"
+        assert table.rows[alexa["client_id"]]["allow_sign_up"] is expected
+
+
+def test_only_the_smart_home_assistants_are_declared_with_smarthome():
+    """Negative: the Home app and the MCP connector control no devices through an assistant link, so neither asks for smarthome."""
+    from src.espuser.stacks.base_res_constants import SEEDED_OAUTH_CLIENTS
+    from src.rmneo.stacks import base_res_constants as rmng
+    assistants = [rmng.ALEXA_OAUTH_CLIENT, rmng.GVA_OAUTH_CLIENT, rmng.SMART_THINGS_OAUTH_CLIENT]
+    declared = {c["client_id"]: c.get("scopes", []) for c in SEEDED_OAUTH_CLIENTS + assistants}
+    assert {cid for cid, scopes in declared.items() if "smarthome" in scopes} == {c["client_id"] for c in assistants}
 
 
 def test_only_the_assistants_and_mcp_are_declared_with_offline_access():

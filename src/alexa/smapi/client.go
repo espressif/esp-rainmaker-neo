@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/espressif/esp-rainmaker-neo/src/espuser/scope"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/notification/testmock"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/httpclient"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
@@ -436,11 +437,11 @@ func AccountLinkingRedirectURLs(vendorID string) []string {
 }
 
 // AccountLinkingScopes are the scopes Alexa requests when linking; offline_access keeps the link alive after the person signs out of the browser they linked in. They must all be in the
-// Alexa client's allowed set (OFFLINE_CLIENT_SCOPES in src/espuser/stacks/base_res_constants.py): espuser's authorize endpoint rejects the whole request with
+// Alexa client's allowed set (VOICE_ASSISTANT_SCOPES in src/rmneo/stacks/base_res_constants.py): espuser's authorize endpoint rejects the whole request with
 // invalid_scope if any one of them is not (see clients.AllowsScopes), which surfaces in the
 // Alexa app as "Unable to link the skill at this time". This is the same set the manual
 // setup instructions and the SmartThings/GVA connectors use.
-var AccountLinkingScopes = []string{"openid", "email", "phone", "profile", "offline_access"}
+var AccountLinkingScopes = []string{scope.OpenID, scope.Email, scope.Phone, scope.Profile, scope.OfflineAccess, scope.SmartHome}
 
 // AccountLinkingPayload builds the accountLinkingRequest body pointing Alexa at the ESP User
 // OIDC provider's Alexa client (authURL/tokenURL come from its discovery document).

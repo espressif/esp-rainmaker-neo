@@ -238,7 +238,7 @@ func upstreamCancel(ctx context.Context, request events.APIGatewayProxyRequest, 
 		rlog.Warn(ctx).Err(err).Msg("federation cancel: client unreadable")
 		return signInPage
 	}
-	if buildPageData(enabled, client.AllowsProvider, "", nil, "", "").offersAnotherWay() {
+	if buildPageData(enabled, client, nil, "", "").offersAnotherWay() {
 		return signInPage
 	}
 	svc, err := auth.NewOAuthUserAuthService(ctx)

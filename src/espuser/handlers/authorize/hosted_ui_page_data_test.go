@@ -5,6 +5,7 @@
 package main
 
 import (
+	"github.com/espressif/esp-rainmaker-neo/src/espuser/clients"
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/db/identity_providers_db"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -13,14 +14,12 @@ import (
 
 // The page describes the login instead of rendering it, so what a person is offered is one testable value rather than markup.
 var _ = Describe("page data", func() {
-	admitAll := func(string) bool { return true }
-
 	It("describes each provider the client may use, the otp row as a flag, and the request's hints", func() {
 		data := buildPageData([]identity_providers_db.ProviderEntry{
 			{ProviderName: "cognito", DisplayName: "Espressif", Type: identity_providers_db.TypeOIDC, PasswordVerifier: identity_providers_db.PasswordVerifierCognito, ClientID: "pool-app-client"},
 			{ProviderName: "google", DisplayName: "Google", Type: identity_providers_db.TypeOIDC},
 			{ProviderName: "otp", DisplayName: "Code", Type: identity_providers_db.TypeOTP},
-		}, admitAll, "SecVuln", map[string]string{"login_hint": "person@example.com", "idp": "google"}, "/prod/user/login/restart", "fl_1")
+		}, &clients.ClientResponse{ClientName: "SecVuln", AllowSignUp: true}, map[string]string{"login_hint": "person@example.com", "idp": "google"}, "/prod/user/login/restart", "fl_1")
 
 		Expect(data).To(Equal(pageData{
 			Client: clientData{Name: "SecVuln"},
@@ -42,7 +41,7 @@ var _ = Describe("page data", func() {
 			{ProviderName: "apple", Type: identity_providers_db.TypeOIDC},
 			{ProviderName: "corp-sso", Type: identity_providers_db.TypeOIDC},
 			{ProviderName: "facebook", Type: identity_providers_db.TypeOIDC},
-		}, admitAll, "", nil, "", "")
+		}, &clients.ClientResponse{}, nil, "", "")
 
 		var brands []string
 		for _, p := range data.Providers {
@@ -59,7 +58,7 @@ var _ = Describe("page data", func() {
 			{ProviderName: "google", Type: identity_providers_db.TypeOIDC, Logo: png},
 			{ProviderName: "corp", Type: identity_providers_db.TypeOIDC, Logo: `<svg onload="alert(1)"></svg>`},
 			{ProviderName: "remote", Type: identity_providers_db.TypeOIDC, Logo: "https://cdn.example.com/logo.png"},
-		}, admitAll, "", nil, "", "")
+		}, &clients.ClientResponse{}, nil, "", "")
 
 		logos := map[string]string{}
 		for _, p := range data.Providers {
@@ -72,7 +71,7 @@ var _ = Describe("page data", func() {
 		data := buildPageData([]identity_providers_db.ProviderEntry{
 			{ProviderName: "cognito", Type: identity_providers_db.TypeOIDC, PasswordVerifier: identity_providers_db.PasswordVerifierCognito},
 			{ProviderName: "acme", Type: identity_providers_db.TypeOIDC},
-		}, admitAll, "", nil, "", "")
+		}, &clients.ClientResponse{}, nil, "", "")
 
 		Expect(data.Providers).To(Equal([]providerData{{Name: "acme", Method: "redirect"}}))
 	})
@@ -81,7 +80,7 @@ var _ = Describe("page data", func() {
 		data := buildPageData([]identity_providers_db.ProviderEntry{
 			{ProviderName: "corp-ldap", Type: identity_providers_db.TypeOIDC, PasswordVerifier: "ldap", ClientID: "app"},
 			{ProviderName: "acme", Type: identity_providers_db.TypeOIDC},
-		}, admitAll, "", nil, "", "")
+		}, &clients.ClientResponse{}, nil, "", "")
 
 		Expect(data.Providers).To(Equal([]providerData{{Name: "acme", Method: "redirect"}}))
 	})
@@ -90,7 +89,7 @@ var _ = Describe("page data", func() {
 		data := buildPageData([]identity_providers_db.ProviderEntry{
 			{ProviderName: "old-pool", Type: "cognito", ClientID: "app"},
 			{ProviderName: "acme", Type: identity_providers_db.TypeOIDC},
-		}, admitAll, "", nil, "", "")
+		}, &clients.ClientResponse{}, nil, "", "")
 
 		Expect(data.Providers).To(Equal([]providerData{{Name: "acme", Method: "redirect"}}))
 	})
@@ -98,7 +97,7 @@ var _ = Describe("page data", func() {
 	It("keeps an otp row an otp sign-in even when it names a password_verifier, which only an oidc row may (negative)", func() {
 		data := buildPageData([]identity_providers_db.ProviderEntry{
 			{ProviderName: "otp", Type: identity_providers_db.TypeOTP, PasswordVerifier: identity_providers_db.PasswordVerifierCognito, ClientID: "app"},
-		}, admitAll, "", nil, "", "")
+		}, &clients.ClientResponse{}, nil, "", "")
 
 		Expect(data.OTPEnabled).To(BeTrue())
 		Expect(data.Providers).To(BeEmpty())

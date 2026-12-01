@@ -348,6 +348,24 @@ var _ = Describe("GET /user/login", func() {
 		Expect(data.Client.Name).To(Equal("Restricted App"))
 	})
 
+	It("carries the client's registered logo and a closed sign-up, and neither for a client without them", func() {
+		const logo = "data:image/png;base64,iVBORw0KGgo="
+		Expect(oauth_clients_db.NewOAuthClientsDB(rmngctx.NewRmngContextWithCtx(context.Background(), nil)).CreateClient(&oauth_clients_db.OAuthClientEntry{
+			ClientID: "logo-client", ClientName: "Logo App", ClientType: oauth_clients_db.ClientTypePublic, FirstParty: true,
+			RedirectURIs: []string{redirectURI}, Scopes: []string{"openid", "email"}, RequirePKCE: utils.Ptr(true),
+			AllowedResources: []string{testResource, testAccountResource}, DefaultResource: testResource, LogoURI: logo, AllowSignUp: utils.Ptr(false),
+		})).To(Succeed())
+		enable(identity_providers_db.ProviderEntry{ProviderName: "acme", Type: identity_providers_db.TypeOIDC})
+
+		resp, err := handleAuthorizeRequest(context.Background(), loginRequest(startFlow("logo-client"), nil))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pageDataFrom(resp.Body).Client).To(Equal(clientData{Name: "Logo App", LogoURI: logo, AllowSignUp: utils.Ptr(false)}))
+
+		resp, err = handleAuthorizeRequest(context.Background(), loginRequest(startFlow(testClientID), nil))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pageDataFrom(resp.Body).Client).To(Equal(clientData{Name: "Acme App"}), "no logo, and sign-up left open")
+	})
+
 	It("describes every enabled provider for a client that restricts none, by name, with its display name", func() {
 		enable(identity_providers_db.ProviderEntry{ProviderName: "cognito", DisplayName: "Espressif Account", Type: identity_providers_db.TypeOIDC, PasswordVerifier: identity_providers_db.PasswordVerifierCognito, ClientID: "app"})
 		enable(identity_providers_db.ProviderEntry{ProviderName: "acme", DisplayName: "Acme SSO", Type: identity_providers_db.TypeOIDC})

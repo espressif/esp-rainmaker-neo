@@ -53,13 +53,13 @@ block needs no CSP nonce.
 
 | Field | What the page does with it |
 | --- | --- |
-| `client.name`, `client.logo_uri` | Name the relying party, and on the consent screen show its logo |
+| `client.name`, `client.logo_uri`, `client.allow_sign_up` | Name the relying party, and show its logo in the header pill and on the consent screen, fitted whole on a white tile; `allow_sign_up` is sent only as `false`, which hides "Create an account" |
 | `providers[]` | One entry per provider this client may use, in `provider_name` order: `name`, `display_name`, `method` (`password` for our form, `redirect` for the provider's own page, never the row's `type`) and, for a brand's own button (a row named `google`, `apple` or `github`), `brand`, else a checked `logo` |
 | `otp_enabled` | Whether to offer code sign-in at all |
 | `flow_id` | The sign-in the page was drawn for, sent back with every answer so one a newer sign-in replaced is refused (`flow_replaced`) |
 | `login_hint`, `idp` | Prefill the username, preselect a provider. Suggestions from the relying party, never decisions — nothing is authorized on them |
 | `restart_url` | Where "start again" points; present only when there is a flow to restart |
-| `consent` | `username` and the requested `scopes`, for the consent screen |
+| `consent` | `username` and the requested `scopes`, for the consent screen: one row per scope, `openid` (Identity) always, and `offline_access` as one line under them, "Stays signed in until you disconnect"; `smarthome` is no row: the line under the heading says "By signing in, you are authorizing ‹client› to control your devices", as an assistant link must |
 | `logout` | `username` and the `csrf_token` the sign-out answer must carry |
 | `signed_out` | Draw the signed-out page |
 | `error` | `code` and `message` of the terminal error; never a client name or a redirect URI |
@@ -79,12 +79,17 @@ gets that brand's own "Sign in with" button; any other draws a plain "Continue w
 with its `display_name`, showing the row's `logo` when it is a valid inline image (drawn as `<img>`,
 which runs no script) and a shield otherwise.
 
+Each brand button uses the owner's published artwork unmodified and follows its guidelines: Google's
+G and light and dark colours, with its Google Sans Medium label; Apple's left-aligned logo file at
+the button's full height, black or white only, with its title at 43% of that height; GitHub's
+Invertocat in black or white.
+
 ## Security
 
 Every page response carries:
 
 ```
-Content-Security-Policy: default-src 'none'; script-src 'sha256-<script>'; style-src 'sha256-<stylesheet>'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'
+Content-Security-Policy: default-src 'none'; script-src 'sha256-<script>'; style-src 'sha256-<stylesheet>'; img-src 'self' data:; font-src data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'
 X-Frame-Options: DENY
 Referrer-Policy: no-referrer
 X-Content-Type-Options: nosniff
@@ -94,7 +99,8 @@ Cache-Control: no-store
 - The page carries its script and stylesheet inline, and the policy admits exactly those bytes by
   their SHA-256 hashes, so a page is one response and no other script can run.
 - No CDN, no analytics, no remote fonts. A client or provider logo is an inline `data:` image,
-  which is why `img-src` admits `data:` ([admin-clients.md](admin-clients.md)).
+  which is why `img-src` admits `data:` ([admin-clients.md](admin-clients.md)); the Google
+  button's font is built into the stylesheet as a `data:` URL, which is why `font-src` admits it.
 - The page never mints a token, never sees signing keys, and never puts claims in a URL.
 - The flow and session cookies are `__Host-` prefixed, `HttpOnly`, `Secure` and `SameSite=Lax`, so
   the page's script cannot read them and another site cannot post an answer with them.

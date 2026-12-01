@@ -10,7 +10,7 @@ This file contains constants for resources defined in the base stack
 that need to be referenced in the core stack.
 """
 
-from src.espuser.stacks.base_res_constants import OFFLINE_CLIENT_SCOPES
+from src.espuser.stacks.base_res_constants import OFFLINE_CLIENT_SCOPES, asset_data_uri
 
 # DynamoDB Table Names
 TABLE_NAMES = {
@@ -163,11 +163,19 @@ FUNCTION_NAMES = {
 ALEXA_CLIENT_ID = 'rainmaker-neo-alexa-client'
 GVA_CLIENT_ID = 'rainmaker-neo-gva-client'
 SMART_THINGS_CLIENT_ID = 'rainmaker-neo-smartthings-client'
+# An assistant views and controls the person's devices, so it asks for smarthome on top of an offline client's scopes; the consent screen shows it as Smart Home.
+SMART_HOME_SCOPE = 'smarthome'
+VOICE_ASSISTANT_SCOPES = OFFLINE_CLIENT_SCOPES + [SMART_HOME_SCOPE]
+# A person links an assistant to the account they already use in the Home app, so an assistant's sign-in page offers no account creation.
 _VOICE_ASSISTANT_CLIENT = {'client_type': 'confidential', 'application_type': 'web', 'grant_types': ['authorization_code', 'refresh_token'],
-                           'scopes': OFFLINE_CLIENT_SCOPES}
-ALEXA_OAUTH_CLIENT = {'client_id': ALEXA_CLIENT_ID, 'client_name': 'Amazon Alexa', **_VOICE_ASSISTANT_CLIENT}
-GVA_OAUTH_CLIENT = {'client_id': GVA_CLIENT_ID, 'client_name': 'Google Home', **_VOICE_ASSISTANT_CLIENT}
-SMART_THINGS_OAUTH_CLIENT = {'client_id': SMART_THINGS_CLIENT_ID, 'client_name': 'Samsung SmartThings', **_VOICE_ASSISTANT_CLIENT}
+                           'scopes': VOICE_ASSISTANT_SCOPES, 'allow_sign_up': False}
+# Names and logos follow each owner's brand rules: Google's account-linking page must name Google, not Google Home, and SmartThings is never "Samsung SmartThings"; see NOTICE.
+ALEXA_OAUTH_CLIENT = {'client_id': ALEXA_CLIENT_ID, 'client_name': 'Amazon Alexa',
+                      'logo_uri': asset_data_uri('oauth_client_logos/amazon_alexa.webp'), **_VOICE_ASSISTANT_CLIENT}
+GVA_OAUTH_CLIENT = {'client_id': GVA_CLIENT_ID, 'client_name': 'Google',
+                    'logo_uri': asset_data_uri('oauth_client_logos/google.webp'), **_VOICE_ASSISTANT_CLIENT}
+SMART_THINGS_OAUTH_CLIENT = {'client_id': SMART_THINGS_CLIENT_ID, 'client_name': 'SmartThings',
+                             'logo_uri': asset_data_uri('oauth_client_logos/smartthings.webp'), **_VOICE_ASSISTANT_CLIENT}
 VOICE_ASSISTANT_CLIENT_SECRET_PARAMS = {
     ALEXA_CLIENT_ID: '/rmng/alexa/esp-user-client-secret',
     GVA_CLIENT_ID: '/rmng/gva/esp-user-client-secret',

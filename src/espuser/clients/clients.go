@@ -73,7 +73,9 @@ type ClientResponse struct {
 	// FirstParty marks a client we ship ourselves; only a first-party client may manage a user's own sessions.
 	FirstParty bool `json:"first_party"`
 	// LogoURI is the RFC 7591 s2 logo, held as a data: URI so the consent page can show it under img-src 'self' data:.
-	LogoURI      string `json:"logo_uri,omitempty"`
+	LogoURI string `json:"logo_uri,omitempty"`
+	// AllowSignUp is whether this client's sign-in page offers account creation; a page-only choice, since sign-up itself names no client.
+	AllowSignUp  bool   `json:"allow_sign_up"`
 	ClientSecret string `json:"client_secret,omitempty"`
 	CreatedAt    int64  `json:"created_at,omitempty"`
 	UpdatedAt    int64  `json:"updated_at,omitempty"`
@@ -153,6 +155,8 @@ type CreateInput struct {
 	RequirePKCE            *bool
 	FirstParty             bool
 	LogoURI                string
+	// AllowSignUp nil leaves sign-up allowed.
+	AllowSignUp *bool
 }
 
 // UpdateInput is the full desired state of a client's mutable fields (PUT semantics): the
@@ -171,6 +175,8 @@ type UpdateInput struct {
 	RequirePKCE            *bool
 	FirstParty             bool
 	LogoURI                string
+	// AllowSignUp replaces the stored choice when set; nil keeps it, so an update that omits it cannot reopen sign-up on a client that closed it.
+	AllowSignUp *bool
 }
 
 // Create validates and persists a new client, generating a secret for confidential clients.
@@ -329,6 +335,9 @@ func (s *Service) Update(clientID string, in UpdateInput) (*ClientResponse, erro
 	entry.AllowedProviders = in.AllowedProviders
 	entry.FirstParty = in.FirstParty
 	entry.LogoURI = in.LogoURI
+	if in.AllowSignUp != nil {
+		entry.AllowSignUp = in.AllowSignUp
+	}
 	// Public clients are forced to require PKCE; otherwise take what was sent (nil ⇒ false).
 	if entry.ClientType == oauth_clients_db.ClientTypePublic {
 		entry.RequirePKCE = utils.Ptr(true)
@@ -393,6 +402,7 @@ func buildEntry(in CreateInput) (*oauth_clients_db.OAuthClientEntry, error) {
 		RequirePKCE:            in.RequirePKCE,
 		FirstParty:             in.FirstParty,
 		LogoURI:                in.LogoURI,
+		AllowSignUp:            in.AllowSignUp,
 	}
 	// Public clients must require PKCE — force it regardless of what was sent.
 	if entry.ClientType == oauth_clients_db.ClientTypePublic {
@@ -618,6 +628,7 @@ func toClient(e *oauth_clients_db.OAuthClientEntry, getSecret bool) ClientRespon
 		RequirePKCE:             derefBool(e.RequirePKCE),
 		FirstParty:              e.FirstParty,
 		LogoURI:                 e.LogoURI,
+		AllowSignUp:             e.AllowSignUp == nil || *e.AllowSignUp,
 		CreatedAt:               e.CreatedAt,
 		UpdatedAt:               e.UpdatedAt,
 	}

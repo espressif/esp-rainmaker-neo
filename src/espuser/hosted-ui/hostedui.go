@@ -78,7 +78,7 @@ func loadPage(fsys fs.FS) (*page, error) {
 		return nil, rmerror.NewRMError(err, "hosted-ui index.html is not a valid template")
 	}
 	p.csp = "default-src 'none'; script-src " + sourceHash(p.script) + "; style-src " + sourceHash(p.style) +
-		"; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+		"; img-src 'self' data:; font-src data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 	return p, nil
 }
 

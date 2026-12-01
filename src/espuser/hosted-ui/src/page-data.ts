@@ -21,7 +21,7 @@ export interface Provider {
 /** Mirrors Go's pageData. */
 export interface PageData {
   /** logo_uri is an inline image the registry validated; absent draws a generic app icon. */
-  client: { name?: string; logo_uri?: string }
+  client: { name?: string; logo_uri?: string; allow_sign_up?: boolean }
   providers: Provider[]
   otp_enabled: boolean
   /** Sent back by every call that finishes the sign-in; its cookie is HttpOnly, so the server injects it here. */

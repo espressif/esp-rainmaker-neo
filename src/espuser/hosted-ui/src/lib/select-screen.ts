@@ -77,3 +77,8 @@ export function initialPool(pools: Option[], hint?: string): string | null {
 export function clientLabel(clientName?: string): string | null {
   return clientName?.trim() || null
 }
+
+/** inlineLogo is a registry logo the page may show, else undefined: 'data:image/png;base64,…' -> itself, 'https://…' -> undefined, since the page's CSP blocks anything remote. */
+export function inlineLogo(uri?: string): string | undefined {
+  return uri?.startsWith('data:image/') ? uri : undefined
+}
