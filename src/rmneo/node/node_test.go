@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/iotutil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
@@ -29,6 +31,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/iot"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -266,7 +269,7 @@ var _ = Describe("NodeDetailsDB", func() {
 			nonNodeContext := rmngctx.NewRmngContext(user.NewUser("user-id"))
 			service := config.NewConfigService()
 
-			err := service.SetNodeConfig(nonNodeContext, map[string]interface{}{"key": "value"})
+			_, err := service.SetNodeConfig(nonNodeContext, map[string]interface{}{"key": "value"})
 			Expect(err).To(HaveOccurred())
 			Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("only nodes can set their own config"))
 		})
@@ -1455,5 +1458,135 @@ var _ = Describe("Node Policy tests", func() {
 
 		Expect(size).To(BeNumerically("<=", iotPolicyDocumentSizeLimit),
 			"node_policy.json exceeds AWS IoT %d-byte limit", iotPolicyDocumentSizeLimit)
+	})
+})
+
+func configChangeInvokes(fnName string) []map[string]interface{} {
+	lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+	var events []map[string]interface{}
+	for _, call := range lambdaMock.InvokeCalls {
+		if call.FunctionName == nil || *call.FunctionName != fnName {
+			continue
+		}
+		var payload map[string]interface{}
+		if err := json.Unmarshal(call.Payload, &payload); err != nil {
+			continue
+		}
+		if payload["notification_type"] == "config_change" {
+			events = append(events, payload)
+		}
+	}
+	return events
+}
+
+func deviceConfig(ids ...string) map[string]interface{} {
+	devices := make([]interface{}, 0, len(ids))
+	for _, id := range ids {
+		devices = append(devices, map[string]interface{}{
+			"id": id, "type": "esp.device.lightbulb",
+			"params": []interface{}{
+				map[string]interface{}{"id": "Power", "type": "esp.param.power", "data_type": "bool"},
+			},
+		})
+	}
+	return map[string]interface{}{
+		"devices": devices,
+		"info":    map[string]interface{}{"fw_version": "1.0.0", "name": "Light"},
+	}
+}
+
+var _ = Describe("Config change percolation", func() {
+	const notificationsFn = "test-notifications"
+	var (
+		ctx    *rmngctx.RmngContext
+		nodeID string
+		n      *node.Node
+	)
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		os.Setenv("NOTIFICATIONS_FUNCTION_NAME", notificationsFn)
+
+		// Fresh ids every spec so a leaked mock row cannot bleed across Its.
+		nodeID = fmt.Sprintf("config-change-node-%s", uuid.NewString()[:8])
+		test_utils.RegisterIoTThing(nodeID)
+		n = node.NewNode(nodeID)
+		ctx = rmngctx.NewRmngContext(user.NewUser("config-change-user-" + uuid.NewString()[:8]))
+		ctx.SetAllow(utils.NodeAll, nodeID)
+
+		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+		lambdaMock.InvokeCalls = nil
+	})
+
+	AfterEach(func() {
+		os.Unsetenv("NOTIFICATIONS_FUNCTION_NAME")
+	})
+
+	It("emits config_change with every device as added on the first setNodeConfig", func() {
+		grp, err := group.CreateGroupForUser(ctx, "config-change-group")
+		Expect(err).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nil)).To(BeNil())
+
+		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+		lambdaMock.InvokeCalls = nil
+
+		nodeCtx := rmngctx.NewRmngContext(n)
+		resp := &node.DataToDevice{Data: map[string]interface{}{}}
+		Expect(n.HandleSetNodeConfig(nodeCtx.Context, deviceConfig("A", "B"), resp)).To(BeNil())
+
+		events := configChangeInvokes(notificationsFn)
+		Expect(events).To(HaveLen(1))
+		Expect(events[0]["added"]).To(ConsistOf("A", "B"))
+		Expect(events[0]["removed"]).To(BeNil())
+	})
+
+	It("emits config_change with added and removed device ids when setNodeConfig changes the list", func() {
+		grp, err := group.CreateGroupForUser(ctx, "config-change-group")
+		Expect(err).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nil)).To(BeNil())
+
+		nodeCtx := rmngctx.NewRmngContext(n)
+		resp := &node.DataToDevice{Data: map[string]interface{}{}}
+		Expect(n.HandleSetNodeConfig(nodeCtx.Context, deviceConfig("A", "B"), resp)).To(BeNil())
+
+		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+		lambdaMock.InvokeCalls = nil
+
+		Expect(n.HandleSetNodeConfig(nodeCtx.Context, deviceConfig("B", "C"), resp)).To(BeNil())
+
+		events := configChangeInvokes(notificationsFn)
+		Expect(events).To(HaveLen(1))
+		Expect(events[0]["node_id"]).To(Equal(nodeID))
+		Expect(events[0]["group_id"]).To(Equal(grp.GroupID))
+		Expect(events[0]["added"]).To(ConsistOf("C"))
+		Expect(events[0]["removed"]).To(ConsistOf("A"))
+		Expect(events[0]["config"]).To(HaveKeyWithValue("devices", ConsistOf(HaveKeyWithValue("id", "C"))))
+		Expect(events[0]["notify"]).To(HaveKey("alexa"))
+		Expect(events[0]["notify"]).To(HaveKey("gva"))
+		Expect(events[0]["notify"]).To(HaveKey("smartthings"))
+	})
+
+	It("does not emit when the device list is unchanged", func() {
+		grp, err := group.CreateGroupForUser(ctx, "config-change-group")
+		Expect(err).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nil)).To(BeNil())
+
+		nodeCtx := rmngctx.NewRmngContext(n)
+		resp := &node.DataToDevice{Data: map[string]interface{}{}}
+		cfg := deviceConfig("A")
+		Expect(n.HandleSetNodeConfig(nodeCtx.Context, cfg, resp)).To(BeNil())
+
+		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+		lambdaMock.InvokeCalls = nil
+
+		Expect(n.HandleSetNodeConfig(nodeCtx.Context, cfg, resp)).To(BeNil())
+		Expect(configChangeInvokes(notificationsFn)).To(BeEmpty())
+	})
+
+	It("does not emit when the node has no group", func() {
+		nodeCtx := rmngctx.NewRmngContext(n)
+		resp := &node.DataToDevice{Data: map[string]interface{}{}}
+		Expect(n.HandleSetNodeConfig(nodeCtx.Context, deviceConfig("A"), resp)).To(BeNil())
+		Expect(configChangeInvokes(notificationsFn)).To(BeEmpty())
 	})
 })

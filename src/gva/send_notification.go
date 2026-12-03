@@ -150,6 +150,11 @@ func splitLinkedUsers(userIDs []string) (homeGraph, itest []string) {
 	return homeGraph, itest
 }
 
+// requestSync is a single Request SYNC. Async lets Google queue it instead of answering 429 while another sync for the same user is in flight (a config change racing a group change), at the cost of Google reporting no errors back: https://developers.home.google.com/reference/home-graph/rest/v1/devices/requestSync
+func requestSync() []GVARequestSyncRequest {
+	return []GVARequestSyncRequest{{Async: true}}
+}
+
 func (g *GVANotification) SendTo(ctx context.Context, notif interface{}, userIDs []string) error {
 	var reports []GVAReportStateRequest
 	var syncs []GVARequestSyncRequest
@@ -157,7 +162,7 @@ func (g *GVANotification) SendTo(ctx context.Context, notif interface{}, userIDs
 	case GVANotificationBatch:
 		reports = data.Reports
 		if data.RequestSync {
-			syncs = []GVARequestSyncRequest{{Async: false}}
+			syncs = requestSync()
 		}
 	case []GVARequestSyncRequest:
 		syncs = data
@@ -261,7 +266,14 @@ func (g *GVANotification) Marshal(notif *notification.Notification) (interface{}
 		if notif.GroupMembershipData == nil {
 			return nil, rmerror.NewRMError(nil, "Group membership data is nil")
 		}
-		return []GVARequestSyncRequest{{Async: false}}, nil
+		return requestSync(), nil
+	}
+	// Device-list changes also need a fresh SYNC; Google has no per-device add/delete.
+	if notif.NotificationType == notification.NotificationTypeConfigChange {
+		if notif.ConfigChangeData == nil {
+			return nil, rmerror.NewRMError(nil, "Config change data is nil")
+		}
+		return requestSync(), nil
 	}
 
 	if notif.NotificationType != "shadow_update" {

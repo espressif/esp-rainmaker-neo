@@ -9,7 +9,14 @@ import boto3
 import pytest
 
 from test.infra.stacks.test_constants import ITEST_LWA_CLIENT_ID
-from test.itest.conftest import ALEXA_REGION_ARNS, REGION, mark_itest_endpoints
+from test.itest.conftest import (
+    ALEXA_REGION_ARNS,
+    DEVICE1_BASE_CONFIG,
+    DEVICE1_WITH_LIGHT3_CONFIG,
+    REGION,
+    mark_itest_endpoints,
+    set_node_config_checked,
+)
 
 AUTO_CONFIGURATION_PATH = '/v1/admin/integrations/alexa/auto-configuration'
 # Well-formed but made up: real LWA refuses them, and the webhook mock accepts anything.
@@ -480,3 +487,110 @@ def test_alexa_auto_configuration_end_to_end(admin_user, webhook_mock):
         _restore_alexa_config(admin_user, snapshot)
         _restore_lwa_connection(lwa_snapshot)
         _remove_mock_redirect_uris(admin_user)
+
+
+# ---------------------------------------------------------------------------
+# Config change (issue #258). setNodeConfig that adds or removes a device must
+# percolate to Alexa as AddOrUpdateReport / DeleteReport.
+# ---------------------------------------------------------------------------
+def _mint_alexa_mock_access_token(base_url, api_key):
+    """POST /v1/alexa/token for a JWT the mock's VerifyToken will accept.
+
+    A placeholder access_token is rejected (401) and never stored, so capture
+    stays empty (410 on validate). Mint here so SendTo does not need an
+    in-Lambda refresh (that path also needs Alexa SSM client id/secret).
+    """
+    import requests
+
+    response = requests.post(
+        f"{base_url}/v1/alexa/token",
+        data="grant_type=refresh_token&refresh_token=test_refresh_token",
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "x-api-key": api_key,
+        },
+        timeout=30,
+    )
+    assert response.status_code == 200, \
+        f"Failed to mint Alexa mock token: {response.status_code} {response.text}"
+    token = response.json().get("access_token")
+    assert token, f"Alexa mock token response missing access_token: {response.text}"
+    return token
+
+
+def _link_alexa_for_webhook(test_user, base_url, api_key):
+    """Register mock Alexa OAuth with a live mock JWT. Returns endpoint_id."""
+    import json
+    import time
+
+    access_token = _mint_alexa_mock_access_token(base_url, api_key)
+    creds = {
+        "refresh_token": "test_refresh_token",
+        "access_token": access_token,
+        "expires_at": int(time.time()) + 3600,
+    }
+    endpoint_id = test_user.register_client("alexa", json.dumps(creds))
+    assert endpoint_id, "register_client(alexa) did not return an endpoint_id"
+    mark_itest_endpoints(test_user, "alexa")
+    return endpoint_id
+
+
+def _wait_for_alexa_report(base_url, api_key, user_sub, check, what):
+    import time
+
+    import requests
+
+    last_error = None
+    for _ in range(4):
+        try:
+            response = requests.get(
+                f"{base_url}/v1/alexa/validate",
+                params={"uuid": user_sub},
+                headers={"x-api-key": api_key})
+            assert response.status_code == 200, f"Failed to read Alexa notification: {response.text}"
+            payload = response.json()
+            assert payload is not None, "No Alexa notification captured"
+            check(payload)
+            return
+        except AssertionError as e:
+            last_error = e
+            print(f"waiting for {what}: {e}")
+            time.sleep(5)
+    raise last_error
+
+
+def test_alexa_config_add_and_remove_emit_reports(user_with_1_dev_each_in_2_groups, webhook_mock):
+    """Adding a device to node config pushes AddOrUpdateReport for it, and removing it again pushes DeleteReport."""
+    webhook_mock_base_url, webhook_mock_api_key = webhook_mock
+    device1, _device2, _group1_id, _group2_id, test_user1 = user_with_1_dev_each_in_2_groups
+
+    test_user1.get_aws_credentials()
+    assert device1.connect(), "Failed to connect to MQTT"
+    alexa_endpoint_id = _link_alexa_for_webhook(
+        test_user1, webhook_mock_base_url, webhook_mock_api_key)
+    endpoint_id = device1.node_thing_name + "#Light3"
+
+    def report_ok(name):
+        def check(payload):
+            header = payload.get("event", {}).get("header", {})
+            assert header.get("name") == name, f"Expected {name}, got {header.get('name')}"
+            endpoints = payload["event"]["payload"].get("endpoints") or []
+            ids = [e.get("endpointId") for e in endpoints]
+            assert endpoint_id in ids, f"{endpoint_id} not in {name}: {ids}"
+        return check
+
+    try:
+        # The mock keeps only the last POST, so each report is read before the next config change.
+        set_node_config_checked(device1, DEVICE1_WITH_LIGHT3_CONFIG)
+        _wait_for_alexa_report(webhook_mock_base_url, webhook_mock_api_key,
+                               test_user1.sub, report_ok("AddOrUpdateReport"), "AddOrUpdateReport")
+
+        set_node_config_checked(device1, DEVICE1_BASE_CONFIG)
+        _wait_for_alexa_report(webhook_mock_base_url, webhook_mock_api_key,
+                               test_user1.sub, report_ok("DeleteReport"), "DeleteReport")
+    finally:
+        try:
+            test_user1.unregister_client("alexa", alexa_endpoint_id)
+        except Exception as e:
+            print(f"warning: unregister alexa endpoint failed: {e}")
+        device1.disconnect()

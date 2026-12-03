@@ -1428,6 +1428,44 @@ def device_with_2_subgroups(associated_device):
     return DeviceWith2SubgroupsFlow()
 
 
+# Device 1's config in user_with_1_dev_each_in_2_groups, which config-change tests edit and set back.
+DEVICE1_BASE_CONFIG = {
+    "devices": [{
+        "id": "Light1",
+        "type": "esp.device.lightbulb",
+        "params": [
+            {"id": "Power", "type": "esp.param.power"},
+            {"id": "Brightness", "type": "esp.param.brightness"},
+            {"id": "Name", "type": "esp.param.name", "data_type": "string"},
+        ],
+    }, {
+        "id": "Light2",
+        "type": "esp.device.lightbulb",
+        "params": [
+            {"id": "Power", "type": "esp.param.power"},
+            {"id": "Name", "type": "esp.param.name", "data_type": "string"},
+        ],
+    }],
+}
+
+# DEVICE1_BASE_CONFIG plus Light3, which a config-change test adds and then removes again.
+DEVICE1_WITH_LIGHT3_CONFIG = {
+    "devices": DEVICE1_BASE_CONFIG["devices"] + [{
+        "id": "Light3",
+        "type": "esp.device.lightbulb",
+        "params": [{"id": "Power", "type": "esp.param.power"}],
+    }],
+}
+
+
+def set_node_config_checked(device, config):
+    """set_node_config with retries. The 5s ack window is sometimes missed on a cold node-config lambda; the call is idempotent, so retry rather than let a device silently proceed unconfigured (discovery then sees fewer endpoints)."""
+    for _ in range(3):
+        if device.set_node_config(config):
+            return
+    pytest.fail(f"set_node_config never acknowledged for {device.node_thing_name}")
+
+
 @pytest.fixture
 def user_with_1_dev_each_in_2_groups(test_user1, session_valid_device_rsa, session_valid_device_rsa_2):
     # Create two groups
@@ -1435,37 +1473,11 @@ def user_with_1_dev_each_in_2_groups(test_user1, session_valid_device_rsa, sessi
     group1_id = user1_group_api.create_group("Test Group 1")
     group2_id = user1_group_api.create_group("Test Group 2")
 
-    def set_node_config_checked(device, config):
-        """set_node_config with retries. The 5s ack window is sometimes missed on a
-        cold node-config lambda; the call is idempotent, so retry rather than let a
-        device silently proceed unconfigured (discovery then sees fewer endpoints)."""
-        for _ in range(3):
-            if device.set_node_config(config):
-                return
-        pytest.fail(f"set_node_config never acknowledged for {device.node_thing_name}")
-
     # Two pooled rsa devices with different configs. set_node_config below
     # overwrites whatever config a reused device carried from a prior test.
     device1 = session_valid_device_rsa
     assert device1.connect(), "Failed to connect the device"
-    set_node_config_checked(device1, {
-        "devices": [{
-            "id": "Light1",
-            "type": "esp.device.lightbulb",
-            "params": [
-                {"id": "Power", "type": "esp.param.power"},
-                {"id": "Brightness", "type": "esp.param.brightness"},
-                {"id": "Name", "type": "esp.param.name", "data_type": "string"}
-            ]
-        }, {
-            "id": "Light2",
-            "type": "esp.device.lightbulb",
-            "params": [
-                {"id": "Power", "type": "esp.param.power"},
-                {"id": "Name", "type": "esp.param.name", "data_type": "string"}
-            ]
-        }]
-    })
+    set_node_config_checked(device1, DEVICE1_BASE_CONFIG)
 
     device2 = session_valid_device_rsa_2
     assert device2.connect(), "Failed to connect the device"

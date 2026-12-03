@@ -198,7 +198,21 @@ func (db *NodeDetailsDB) UpdateServiceData(serviceName string, data interface{})
 	if err := db.Ctx.IsAuthorized(utils.NodePutConfig, nodeID); err != nil {
 		return err
 	}
-	return db.setServiceData(nodeID, serviceName, data)
+	_, err := db.setServiceData(nodeID, serviceName, data)
+	return err
+}
+
+// ReplaceServiceData is UpdateServiceData that also returns the field's previous value, nil when it had none, read from the same write.
+func (db *NodeDetailsDB) ReplaceServiceData(serviceName string, data interface{}) (interface{}, error) {
+	nodeID := db.Ctx.GetID()
+	if err := db.Ctx.IsAuthorized(utils.NodePutConfig, nodeID); err != nil {
+		return nil, err
+	}
+	prior, err := db.setServiceData(nodeID, serviceName, data, ddbu.WriteOpts{ReturnOld: true})
+	if err != nil {
+		return nil, err
+	}
+	return (&NodeDetails{Data: prior.attrs}).GetServiceData(serviceName)
 }
 
 // SetServiceDataForNode writes a service field on an explicit node's row, letting an app
@@ -207,22 +221,24 @@ func (db *NodeDetailsDB) SetServiceDataForNode(nodeID string, serviceName string
 	if err := db.Ctx.IsAuthorized(utils.NodePutConfig, nodeID); err != nil {
 		return err
 	}
-	return db.setServiceData(nodeID, serviceName, data)
+	_, err := db.setServiceData(nodeID, serviceName, data)
+	return err
 }
 
-func (db *NodeDetailsDB) setServiceData(nodeID string, serviceName string, data interface{}) error {
+func (db *NodeDetailsDB) setServiceData(nodeID string, serviceName string, data interface{}, opts ...ddbu.WriteOpts) (nodeDetailsRow, error) {
 	dataAttr, err := db.extractAndMarshalServiceData(data, serviceName)
 	if err != nil {
-		return err
+		return nodeDetailsRow{}, err
 	}
 
 	// Upsert: an absent row is created, which is required for pure Matter nodes.
 	//TODO: a node with no prior row is implicitly created here when capability/service data is written (e.g. by an optional module) rather than at user-node association. Fix by calling AddNode() at assoc time.
 	update := expression.Set(expression.Name(serviceName), expression.Value(dataAttr))
-	if _, err := db.rows.Upsert(db.Ctx.Context, db.rows.Key(nodeID), update); err != nil {
-		return rmerror.NewRMError(err, "failed to update service data")
+	row, err := db.rows.Upsert(db.Ctx.Context, db.rows.Key(nodeID), update, opts...)
+	if err != nil {
+		return nodeDetailsRow{}, rmerror.NewRMError(err, "failed to update service data")
 	}
-	return nil
+	return row, nil
 }
 
 // DeleteServiceData removes a specific service field from the node configuration

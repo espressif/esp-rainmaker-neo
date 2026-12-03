@@ -182,6 +182,9 @@ func (a *AlexaNotification) Marshal(notif *notification.Notification) (interface
 	if notif.NotificationType == notification.NotificationTypeGroupMembership {
 		return a.marshalGroupMembership(notif)
 	}
+	if notif.NotificationType == notification.NotificationTypeConfigChange {
+		return a.marshalConfigChange(notif)
+	}
 
 	if notif.NotificationType != "shadow_update" {
 		return nil, rmerror.NewRMError(nil, "Unsupported notification type for Alexa")
@@ -376,6 +379,41 @@ func (a *AlexaNotification) marshalGroupMembership(notif *notification.Notificat
 	default:
 		return nil, rmerror.NewRMError(nil, "unsupported group membership action for Alexa: "+action)
 	}
+}
+
+// marshalConfigChange builds AddOrUpdateReport for added/changed devices and
+// DeleteReport for removed ones. Removed endpoint IDs come from the event — the
+// stored config no longer names them after setNodeConfig.
+func (a *AlexaNotification) marshalConfigChange(notif *notification.Notification) (interface{}, error) {
+	if notif.ConfigChangeData == nil {
+		return nil, rmerror.NewRMError(nil, "Config change data is nil")
+	}
+	data := notif.ConfigChangeData
+	nodeID := data.NodeID
+	groupID := notif.GroupID
+	rmngCtx := rmngctx.NewRmngContextWithCtx(context.Background(), utils.NewSystemActor())
+
+	var reports []AlexaResponse
+
+	if data.Config != nil {
+		endpoints, err := buildDiscoveryEndpoints(rmngCtx, nodeID, groupID, *data.Config)
+		if err != nil {
+			return nil, rmerror.NewRMError(err, "failed to build discovery endpoints for AddOrUpdateReport")
+		}
+		if len(endpoints) > 0 {
+			reports = append(reports, newDiscoveryReport("AddOrUpdateReport", &AddOrUpdateReportPayload{Endpoints: endpoints}))
+		}
+	}
+
+	if len(data.Removed) > 0 {
+		deleteEndpoints := make([]DeleteReportEndpoint, 0, len(data.Removed))
+		for _, deviceID := range data.Removed {
+			deleteEndpoints = append(deleteEndpoints, DeleteReportEndpoint{EndpointID: GetEndpointId(nodeID, deviceID)})
+		}
+		reports = append(reports, newDiscoveryReport("DeleteReport", &DeleteReportPayload{Endpoints: deleteEndpoints}))
+	}
+
+	return reports, nil
 }
 
 // newDiscoveryReport wraps a discovery payload (pointer, so SendTo can set the

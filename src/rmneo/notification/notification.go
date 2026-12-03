@@ -12,6 +12,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 )
 
@@ -102,6 +103,10 @@ const (
 	NotificationTypeShadowUpdate    NotificationType = "shadow_update"
 	NotificationTypeDirect          NotificationType = "direct"
 	NotificationTypeGroupMembership NotificationType = "group_membership_change"
+	// NotificationTypeConfigChange is a control-plane event when a node's device
+	// list changes via setNodeConfig. Device IDs travel on the event so removes
+	// can still be reported after the stored config no longer names them.
+	NotificationTypeConfigChange NotificationType = "config_change"
 )
 
 // Group membership change actions. A control-plane add/remove of a node to/from
@@ -134,12 +139,24 @@ type GroupMembershipNotification struct {
 	Action string // GroupMembershipActionAdded or GroupMembershipActionRemoved
 }
 
+// ConfigChangeNotification is the data for a node's device-list change. Added
+// and Changed IDs still exist in the stored config; Removed IDs do not, so they
+// must be carried here for DeleteReport / DEVICE-DELETED.
+type ConfigChangeNotification struct {
+	NodeID  string
+	Added   []string
+	Removed []string
+	Changed []string
+	Config  *config.NodeCfg // the Added and Changed devices, as node_to_cloud stored them
+}
+
 // Notification is a notification of any type
 type Notification struct {
 	NotificationType       NotificationType
 	ShadowUpdateData       *ShadowUpdateNotification
 	DirectNotificationData *DirectNotification
 	GroupMembershipData    *GroupMembershipNotification
+	ConfigChangeData       *ConfigChangeNotification
 	// Group information parsed from shadow name or notify topic name
 	GroupID     string
 	SubGroupIDs []string
@@ -219,6 +236,47 @@ func NewGroupMembershipNotification(nodeID, groupID string, subGroupIDs []string
 		GroupMembershipData: &GroupMembershipNotification{
 			NodeID: nodeID,
 			Action: action,
+		},
+		GroupID:     groupID,
+		SubGroupIDs: subGroupIDs,
+	}, nil
+}
+
+// NewConfigChangeNotification creates a notification for a node's device list
+// changing. The group/subgroup are supplied by the backend from the node's
+// current membership so recipients can be resolved the same way as for
+// group_membership_change.
+func NewConfigChangeNotification(nodeID, groupID string, subGroupIDs, added, removed, changed []string, cfg *config.NodeCfg) (*Notification, error) {
+	if nodeID == "" || groupID == "" {
+		return nil, rmerror.NewRMError(nil, "nodeID and groupID are required for config change notification")
+	}
+	if len(added) == 0 && len(removed) == 0 && len(changed) == 0 {
+		return nil, rmerror.NewRMError(nil, "config change notification requires at least one device id")
+	}
+	if cfg == nil && len(added)+len(changed) > 0 {
+		return nil, rmerror.NewRMError(nil, "config change notification with added or changed devices requires the config")
+	}
+	if subGroupIDs == nil {
+		subGroupIDs = []string{}
+	}
+	if added == nil {
+		added = []string{}
+	}
+	if removed == nil {
+		removed = []string{}
+	}
+	if changed == nil {
+		changed = []string{}
+	}
+
+	return &Notification{
+		NotificationType: NotificationTypeConfigChange,
+		ConfigChangeData: &ConfigChangeNotification{
+			NodeID:  nodeID,
+			Added:   added,
+			Removed: removed,
+			Changed: changed,
+			Config:  cfg,
 		},
 		GroupID:     groupID,
 		SubGroupIDs: subGroupIDs,

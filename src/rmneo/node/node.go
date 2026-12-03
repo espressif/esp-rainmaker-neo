@@ -897,7 +897,7 @@ func (n *Node) HandleSetNodeConfig(ctx context.Context, nodeConfig map[string]in
 	rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, n)
 	configService := config.NewConfigService()
 
-	err := configService.SetNodeConfig(rmngCtx, nodeConfig)
+	prevConfig, err := configService.SetNodeConfig(rmngCtx, nodeConfig)
 	if err != nil {
 		response.Event = append(response.Event, "setNodeConfig")
 		response.Data["setNodeConfig"] = map[string]interface{}{
@@ -911,7 +911,42 @@ func (n *Node) HandleSetNodeConfig(ctx context.Context, nodeConfig map[string]in
 	response.Data["setNodeConfig"] = map[string]interface{}{
 		"status": "success",
 	}
+
+	n.emitConfigChangeIfNeeded(rmngCtx, prevConfig, nodeConfig)
 	return nil
+}
+
+// emitConfigChangeIfNeeded diffs the device list and, when it changed and the
+// node is in a group, percolates a config_change to the notifications Lambda.
+// Best-effort: never fails the setNodeConfig ACK.
+func (n *Node) emitConfigChangeIfNeeded(rmngCtx *rmngctx.RmngContext, prevConfig interface{}, nodeConfig map[string]interface{}) {
+	// No previous config is a first write, so every device diffs as added.
+	var oldCfg config.NodeCfg
+	if prevConfig != nil {
+		var err error
+		if oldCfg, err = config.ToNodeCfg(prevConfig); err != nil {
+			rlog.Warn(rmngCtx).Err(err).Msg("failed to decode previous node config for VA diff; skipping config change notify")
+			return
+		}
+	}
+	newCfg, err := config.ToNodeCfg(nodeConfig)
+	if err != nil {
+		rlog.Warn(rmngCtx).Err(err).Msg("failed to decode new node config for VA diff; skipping config change notify")
+		return
+	}
+	diff := config.DiffDevices(oldCfg, newCfg)
+	if !diff.HasChanges() {
+		return
+	}
+	groups, err := n.GetNodesGroups(rmngCtx)
+	if err != nil {
+		rlog.Warn(rmngCtx).Err(err).Msg("failed to get node groups for config change notify; skipping")
+		return
+	}
+	if groups.Group == "" {
+		return
+	}
+	EmitConfigChangeAsync(rmngCtx, n.ThingName, groups.Group, groups.SubGroups, diff, newCfg)
 }
 
 // ReadFromReportedShadow reads the data from the 'reported' shadow of the node

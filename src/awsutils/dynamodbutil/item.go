@@ -72,13 +72,14 @@ func (t *Table[T]) put(ctx context.Context, op string, item T, cond expression.C
 		ExpressionAttributeValues: expr.Values(),
 	}
 	if o.ReturnOld {
+		in.ReturnValues = types.ReturnValueAllOld
 		in.ReturnValuesOnConditionCheckFailure = types.ReturnValuesOnConditionCheckFailureAllOld
 	}
 	_, err = t.client.PutItem(ctx, in)
 	return t.wrap(op, err)
 }
 
-// Update applies update to an existing item and returns the item as it is afterwards. A missing item fails the condition.
+// Update applies update to an existing item and returns the item as it is afterwards, or as it was before with ReturnOld. A missing item fails the condition.
 func (t *Table[T]) Update(ctx context.Context, key Key, update expression.UpdateBuilder, opts ...WriteOpts) (T, error) {
 	o := single("Update", opts)
 	return t.update(ctx, "update", key, update, t.existingCondition(o.If), o)
@@ -106,6 +107,7 @@ func (t *Table[T]) update(ctx context.Context, op string, key Key, update expres
 		ReturnValues:              types.ReturnValueAllNew,
 	}
 	if o.ReturnOld {
+		in.ReturnValues = types.ReturnValueAllOld
 		in.ReturnValuesOnConditionCheckFailure = types.ReturnValuesOnConditionCheckFailureAllOld
 	}
 	out, err := t.client.UpdateItem(ctx, in)
@@ -171,6 +173,7 @@ func (t *Table[T]) delete(ctx context.Context, op string, key Key, cond expressi
 		ExpressionAttributeValues: expr.Values(),
 	}
 	if o.ReturnOld {
+		in.ReturnValues = types.ReturnValueAllOld
 		in.ReturnValuesOnConditionCheckFailure = types.ReturnValuesOnConditionCheckFailureAllOld
 	}
 	_, err = t.client.DeleteItem(ctx, in)

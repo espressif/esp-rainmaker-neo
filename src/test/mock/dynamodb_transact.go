@@ -21,13 +21,16 @@ func (m *DynamoDBMock) TransactWriteItems(ctx context.Context, params *dynamodb.
 	reasons := make([]types.CancellationReason, len(params.TransactItems))
 	cancelled := false
 	for i, op := range params.TransactItems {
-		holds, err := m.transactConditionHolds(op)
+		holds, current, err := m.transactConditionHolds(op)
 		if err != nil {
 			return nil, err
 		}
 		reasons[i] = types.CancellationReason{Code: aws.String("None")}
 		if !holds {
 			reasons[i].Code = aws.String("ConditionalCheckFailed")
+			if returnOldOnFailure(op) {
+				reasons[i].Item = current
+			}
 			cancelled = true
 		}
 	}
@@ -62,7 +65,23 @@ func (m *DynamoDBMock) TransactWriteItems(ctx context.Context, params *dynamodb.
 	return &dynamodb.TransactWriteItemsOutput{}, nil
 }
 
-func (m *DynamoDBMock) transactConditionHolds(op types.TransactWriteItem) (bool, error) {
+func returnOldOnFailure(op types.TransactWriteItem) bool {
+	var v types.ReturnValuesOnConditionCheckFailure
+	switch {
+	case op.Put != nil:
+		v = op.Put.ReturnValuesOnConditionCheckFailure
+	case op.Update != nil:
+		v = op.Update.ReturnValuesOnConditionCheckFailure
+	case op.Delete != nil:
+		v = op.Delete.ReturnValuesOnConditionCheckFailure
+	case op.ConditionCheck != nil:
+		v = op.ConditionCheck.ReturnValuesOnConditionCheckFailure
+	}
+	return v == types.ReturnValuesOnConditionCheckFailureAllOld
+}
+
+// transactConditionHolds also returns the item currently stored at the op's key, nil when there is none.
+func (m *DynamoDBMock) transactConditionHolds(op types.TransactWriteItem) (bool, map[string]types.AttributeValue, error) {
 	var (
 		table  *string
 		key    map[string]types.AttributeValue
@@ -80,19 +99,21 @@ func (m *DynamoDBMock) transactConditionHolds(op types.TransactWriteItem) (bool,
 	case op.ConditionCheck != nil:
 		table, key, cond, names, values = op.ConditionCheck.TableName, op.ConditionCheck.Key, op.ConditionCheck.ConditionExpression, op.ConditionCheck.ExpressionAttributeNames, op.ConditionCheck.ExpressionAttributeValues
 	default:
-		return false, fmt.Errorf("ValidationException: TransactWriteItem has no operation")
+		return false, nil, fmt.Errorf("ValidationException: TransactWriteItem has no operation")
 	}
 	if cond == nil {
-		return true, nil
+		return true, nil, nil
 	}
 	details := m.tables[aws.ToString(table)]
 	pkey, skey, err := ExtractKeys(key, details.PrimaryKey, details.SortKey)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	item, _ := m.getItem(aws.ToString(table), pkey, skey)
+	current, _ := m.getItem(aws.ToString(table), pkey, skey)
+	item := current
 	if item == nil {
 		item = map[string]types.AttributeValue{}
 	}
-	return NewMexpression(cond, names, values).Evaluate(item)
+	holds, err := NewMexpression(cond, names, values).Evaluate(item)
+	return holds, current, err
 }

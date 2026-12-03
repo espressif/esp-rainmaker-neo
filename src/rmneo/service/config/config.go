@@ -164,15 +164,15 @@ func (s *ConfigService) Delete(rmngCtx *rmngctx.RmngContext, nodeID string) erro
 	return rmerror.NewRMError(nil, "DELETE operation not allowed for config service")
 }
 
-// SetNodeConfig sets the node configuration. This can only be called by a node.
-func (s *ConfigService) SetNodeConfig(rmngCtx *rmngctx.RmngContext, data interface{}) error {
+// SetNodeConfig sets the node configuration and returns the one it replaced, nil on a first write. This can only be called by a node.
+func (s *ConfigService) SetNodeConfig(rmngCtx *rmngctx.RmngContext, data interface{}) (interface{}, error) {
 	// Only nodes can set their own config
 	if reflect.TypeOf(rmngCtx.GetAccessor()).String() != "*node.Node" {
-		return rmerror.NewRMError(nil, "only nodes can set their own config")
+		return nil, rmerror.NewRMError(nil, "only nodes can set their own config")
 	}
 
 	nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-	return nodeDetailsDB.UpdateServiceData(s.GetName(), data)
+	return nodeDetailsDB.ReplaceServiceData(s.GetName(), data)
 }
 
 // DeleteNodeConfig deletes the node configuration. This can only be called by a node.

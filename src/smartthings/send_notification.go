@@ -112,6 +112,9 @@ func (s *STNotification) Marshal(notif *notification.Notification) (interface{},
 	if notif.NotificationType == notification.NotificationTypeGroupMembership {
 		return marshalGroupMembership(notif)
 	}
+	if notif.NotificationType == notification.NotificationTypeConfigChange {
+		return marshalConfigChange(notif)
+	}
 
 	if notif.NotificationType != notification.NotificationTypeShadowUpdate {
 		return nil, rmerror.NewRMError(nil, "unsupported notification type for SmartThings")
@@ -347,6 +350,49 @@ func marshalGroupMembership(notif *notification.Notification) (interface{}, erro
 	default:
 		return nil, rmerror.NewRMError(nil, "unsupported group membership action for SmartThings: "+action)
 	}
+}
+
+// marshalConfigChange builds discoveryCallback for added/changed devices and
+// DEVICE-DELETED stateCallback for removed ones. Removed IDs come from the
+// event — they are no longer in stored config after setNodeConfig.
+func marshalConfigChange(notif *notification.Notification) (interface{}, error) {
+	if notif.ConfigChangeData == nil {
+		return nil, rmerror.NewRMError(nil, "config change data is nil")
+	}
+	data := notif.ConfigChangeData
+	nodeID := data.NodeID
+	rmngCtx := rmngctx.NewRmngContextWithCtx(context.Background(), utils.NewSystemActor())
+
+	var payloads []stCallbackPayload
+
+	if data.Config != nil {
+		if devices := stDevicesFromCfg(rmngCtx, nodeID, notif.GroupID, *data.Config); len(devices) > 0 {
+			payloads = append(payloads, &STDiscoveryCallbackPayload{
+				Headers: newCallbackHeaders(InteractionDiscoveryCallback),
+				Devices: devices,
+			})
+		}
+	}
+
+	if len(data.Removed) > 0 {
+		deviceStates := make([]STDeviceState, 0, len(data.Removed))
+		for _, deviceID := range data.Removed {
+			deviceStates = append(deviceStates, STDeviceState{
+				ExternalDeviceID: GetDeviceID(nodeID, deviceID),
+				States:           []STState{},
+				DeviceError:      []STDeviceError{{ErrorEnum: ErrorDeviceDeleted, Detail: "device removed from node config"}},
+			})
+		}
+		payloads = append(payloads, &STStateCallbackPayload{
+			Headers:     newCallbackHeaders(InteractionStateCallback),
+			DeviceState: deviceStates,
+		})
+	}
+
+	if len(payloads) == 0 {
+		return nil, nil
+	}
+	return payloads, nil
 }
 
 func newCallbackHeaders(interactionType string) STHeaders {

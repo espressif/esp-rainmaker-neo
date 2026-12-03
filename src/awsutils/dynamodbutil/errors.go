@@ -32,15 +32,28 @@ func IsConditionFailed(err error) bool {
 	return false
 }
 
-// OldItem returns the item a condition failure carries when the write set WriteOpts.ReturnOld.
+// OldItem returns the item a condition failure carries when the write set ReturnOld. For a cancelled transaction it is the first failed op's item that carries one.
 func OldItem[T any](err error) (T, bool) {
 	var item T
-	var ccf *types.ConditionalCheckFailedException
-	if !errors.As(err, &ccf) || len(ccf.Item) == 0 {
-		return item, false
-	}
-	if attributevalue.UnmarshalMap(ccf.Item, &item) != nil {
+	raw := failedItem(err)
+	if len(raw) == 0 || attributevalue.UnmarshalMap(raw, &item) != nil {
 		return item, false
 	}
 	return item, true
+}
+
+func failedItem(err error) map[string]types.AttributeValue {
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return ccf.Item
+	}
+	var tce *types.TransactionCanceledException
+	if errors.As(err, &tce) {
+		for _, r := range tce.CancellationReasons {
+			if aws.ToString(r.Code) == "ConditionalCheckFailed" && len(r.Item) > 0 {
+				return r.Item
+			}
+		}
+	}
+	return nil
 }

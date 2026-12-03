@@ -19,6 +19,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/notification"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/notification/push"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/smartthings"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
@@ -31,18 +32,25 @@ import (
 
 // NotificationEvent represents the event received from IoT Core (device-originated
 // shadow_update / direct_notification) or from a backend Lambda async-invoke
-// (control-plane group_membership_change; see node.EmitGroupMembershipChangeAsync).
+// (control-plane group_membership_change / config_change; see
+// node.EmitGroupMembershipChangeAsync and node.EmitConfigChangeAsync).
 type NotificationEvent struct {
 	NodeID           string                       `json:"node_id,omitempty"`
 	TopicName        string                       `json:"topic_name,omitempty"`        // Common field for both shadow names and notify topic names
-	NotificationType string                       `json:"notification_type,omitempty"` // "shadow_update", "direct_notification" or "group_membership_change"
+	NotificationType string                       `json:"notification_type,omitempty"` // "shadow_update", "direct_notification", "group_membership_change", or "config_change"
 	CurrState        node.ReportedOrDesiredShadow `json:"curr_state"`
 	PrevState        node.ReportedOrDesiredShadow `json:"prev_state"`
 	Notify           map[string]interface{}       `json:"notify"`
-	// group_membership_change only: group is supplied directly (not parsed from a topic).
+	// group_membership_change / config_change: group is supplied directly (not parsed from a topic).
 	GroupID     string   `json:"group_id,omitempty"`
 	SubGroupIDs []string `json:"sub_group_ids,omitempty"`
-	Action      string   `json:"action,omitempty"` // "added" or "removed"
+	Action      string   `json:"action,omitempty"` // "added" or "removed" (group_membership_change)
+	// config_change only: device IDs that moved. Removed must ride here — they
+	// are already gone from stored config when Marshal runs.
+	Added   []string        `json:"added,omitempty"`
+	Removed []string        `json:"removed,omitempty"`
+	Changed []string        `json:"changed,omitempty"`
+	Config  *config.NodeCfg `json:"config,omitempty"` // config_change: the added and changed devices
 }
 
 func initialize() {
@@ -186,11 +194,14 @@ func Handler(ctx context.Context, event NotificationEvent) error {
 	nodeID := event.NodeID
 	rlog.Info(ctx).Msgf("Processing %s notification for node: %s, topic: %s", event.NotificationType, nodeID, event.TopicName)
 
-	// Create notification using the generic factory
-	if event.NotificationType == string(notification.NotificationTypeGroupMembership) {
+	switch event.NotificationType {
+	case string(notification.NotificationTypeGroupMembership):
 		// Control-plane membership change: group is supplied directly by the backend.
 		notif, err = notification.NewGroupMembershipNotification(nodeID, event.GroupID, event.SubGroupIDs, event.Action)
-	} else {
+	case string(notification.NotificationTypeConfigChange):
+		notif, err = notification.NewConfigChangeNotification(nodeID, event.GroupID, event.SubGroupIDs,
+			event.Added, event.Removed, event.Changed, event.Config)
+	default:
 		notif, err = notification.NewNotificationFromEvent(nodeID, event.TopicName, event.NotificationType, event.CurrState, event.PrevState, event.Notify)
 	}
 	if err != nil {
@@ -224,10 +235,11 @@ func Handler(ctx context.Context, event NotificationEvent) error {
 	// Validate node-group alignment for device-originated notifications before
 	// processing. This is critical because group info is embedded in both shadow
 	// names and notify topic names and devices could specify incorrect names.
-	// group_membership_change is exempt: it originates from the trusted backend,
-	// and for a "removed" action the node legitimately no longer belongs to the
-	// group, so the alignment check would wrongly drop it.
-	if notif.NotificationType != notification.NotificationTypeGroupMembership {
+	// group_membership_change and config_change are exempt: both originate from
+	// the trusted backend (and membership "removed" would fail alignment because
+	// the node no longer belongs to that group).
+	if notif.NotificationType != notification.NotificationTypeGroupMembership &&
+		notif.NotificationType != notification.NotificationTypeConfigChange {
 		groupID, subGroupIDs, _, err := notif.GetGroupInfo()
 		if err != nil {
 			rlog.Error(rmngCtx).Err(err).Msgf("Failed to extract group information for validation")

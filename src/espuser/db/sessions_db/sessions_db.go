@@ -174,6 +174,8 @@ func (db *SessionsDB) touchLive(hash string, now, expiresAt int64, checkCap bool
 		}
 		return nil, &old, ErrSessionNotFound
 	}
+	// ReturnOld hands back the row as it was before the write, so apply the SETs above to it.
+	row.ExpiresAt, row.CookieExpiresAt, row.LastSeenAt = expiresAt, expiresAt, now
 	return &row, nil, nil
 }
 

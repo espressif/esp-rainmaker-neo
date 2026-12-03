@@ -49,15 +49,17 @@ func TransactWrite(ctx context.Context, client awscommon.DynamoDBClientInterface
 
 // CreateOp is Create inside a transaction.
 func (t *Table[T]) CreateOp(item T, opts ...TxOpts) TxOp {
-	return t.putOp(item, t.createCondition(single("CreateOp", opts).If))
+	o := single("CreateOp", opts)
+	return t.putOp(item, t.createCondition(o.If), o)
 }
 
 // PutOp is Put inside a transaction.
 func (t *Table[T]) PutOp(item T, opts ...TxOpts) TxOp {
-	return t.putOp(item, single("PutOp", opts).If)
+	o := single("PutOp", opts)
+	return t.putOp(item, o.If, o)
 }
 
-func (t *Table[T]) putOp(item T, cond expression.ConditionBuilder) TxOp {
+func (t *Table[T]) putOp(item T, cond expression.ConditionBuilder, o TxOpts) TxOp {
 	av, err := attributevalue.MarshalMap(item)
 	if err != nil {
 		return TxOp{err: t.wrap("transact put", err)}
@@ -67,47 +69,54 @@ func (t *Table[T]) putOp(item T, cond expression.ConditionBuilder) TxOp {
 		return TxOp{err: t.wrap("transact put", err)}
 	}
 	return TxOp{item: types.TransactWriteItem{Put: &types.Put{
-		TableName:                 aws.String(t.schema.Name),
-		Item:                      av,
-		ConditionExpression:       expr.Condition(),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
+		TableName:                           aws.String(t.schema.Name),
+		Item:                                av,
+		ConditionExpression:                 expr.Condition(),
+		ExpressionAttributeNames:            expr.Names(),
+		ExpressionAttributeValues:           expr.Values(),
+		ReturnValuesOnConditionCheckFailure: o.onConditionFailure(),
 	}}}
 }
 
 // UpdateOp is Update inside a transaction.
 func (t *Table[T]) UpdateOp(key Key, update expression.UpdateBuilder, opts ...TxOpts) TxOp {
-	expr, err := exprParts{cond: t.existingCondition(single("UpdateOp", opts).If), update: &update}.build()
+	o := single("UpdateOp", opts)
+	expr, err := exprParts{cond: t.existingCondition(o.If), update: &update}.build()
 	if err != nil {
 		return TxOp{err: t.wrap("transact update", err)}
 	}
 	return TxOp{item: types.TransactWriteItem{Update: &types.Update{
-		TableName:                 aws.String(t.schema.Name),
-		Key:                       key,
-		UpdateExpression:          expr.Update(),
-		ConditionExpression:       expr.Condition(),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
+		TableName:                           aws.String(t.schema.Name),
+		Key:                                 key,
+		UpdateExpression:                    expr.Update(),
+		ConditionExpression:                 expr.Condition(),
+		ExpressionAttributeNames:            expr.Names(),
+		ExpressionAttributeValues:           expr.Values(),
+		ReturnValuesOnConditionCheckFailure: o.onConditionFailure(),
 	}}}
 }
 
 // DeleteOp is Delete inside a transaction.
 func (t *Table[T]) DeleteOp(key Key, opts ...TxOpts) TxOp {
-	expr, err := exprParts{cond: t.existingCondition(single("DeleteOp", opts).If)}.build()
+	o := single("DeleteOp", opts)
+	expr, err := exprParts{cond: t.existingCondition(o.If)}.build()
 	if err != nil {
 		return TxOp{err: t.wrap("transact delete", err)}
 	}
 	return TxOp{item: types.TransactWriteItem{Delete: &types.Delete{
-		TableName:                 aws.String(t.schema.Name),
-		Key:                       key,
-		ConditionExpression:       expr.Condition(),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
+		TableName:                           aws.String(t.schema.Name),
+		Key:                                 key,
+		ConditionExpression:                 expr.Condition(),
+		ExpressionAttributeNames:            expr.Names(),
+		ExpressionAttributeValues:           expr.Values(),
+		ReturnValuesOnConditionCheckFailure: o.onConditionFailure(),
 	}}}
 }
 
 // CheckOp makes the transaction depend on cond holding for the item at key, without writing it.
-func (t *Table[T]) CheckOp(key Key, cond expression.ConditionBuilder) TxOp {
+func (t *Table[T]) CheckOp(key Key, cond expression.ConditionBuilder, opts ...TxOpts) TxOp {
+	o := single("CheckOp", opts)
+	cond = and(cond, o.If)
 	if !cond.IsSet() {
 		return TxOp{err: t.wrap("transact check", errors.New("CheckOp needs a condition"))}
 	}
@@ -116,10 +125,11 @@ func (t *Table[T]) CheckOp(key Key, cond expression.ConditionBuilder) TxOp {
 		return TxOp{err: t.wrap("transact check", err)}
 	}
 	return TxOp{item: types.TransactWriteItem{ConditionCheck: &types.ConditionCheck{
-		TableName:                 aws.String(t.schema.Name),
-		Key:                       key,
-		ConditionExpression:       expr.Condition(),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
+		TableName:                           aws.String(t.schema.Name),
+		Key:                                 key,
+		ConditionExpression:                 expr.Condition(),
+		ExpressionAttributeNames:            expr.Names(),
+		ExpressionAttributeValues:           expr.Values(),
+		ReturnValuesOnConditionCheckFailure: o.onConditionFailure(),
 	}}}
 }

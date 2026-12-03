@@ -32,7 +32,14 @@ from py_sdk.test_smartthings import (
     invoke_schema_app,
     st_external_device_id,
 )
-from test.itest.conftest import REGION, accept_sharing_request_for, rmng_outputs
+from test.itest.conftest import (
+    DEVICE1_BASE_CONFIG,
+    DEVICE1_WITH_LIGHT3_CONFIG,
+    REGION,
+    accept_sharing_request_for,
+    rmng_outputs,
+    set_node_config_checked,
+)
 
 # ---------------------------------------------------------------------------
 # SmartThings Schema App Lambda ARN lookup (mirrors conftest._get_alexa_region_arns).
@@ -1140,3 +1147,47 @@ def test_smartthings_rename_emits_discovery_callback(
     _assert_st_discovery_reported(
         webhook_mock_base_url, webhook_mock_api_key, callback_token,
         light1_id, "Reading Lamp")
+
+
+# ---------------------------------------------------------------------------
+# Config change (issue #258). Adding a device pushes discoveryCallback; removing
+# it pushes DEVICE-DELETED.
+# ---------------------------------------------------------------------------
+def test_smartthings_config_add_and_remove_callbacks(user_with_1_dev_each_in_2_groups, webhook_mock):
+    """Adding a device to node config pushes a discoveryCallback for it, and removing it again pushes DEVICE-DELETED."""
+    webhook_mock_base_url, webhook_mock_api_key = webhook_mock
+    region, arn = ST_REGION_ARNS[0]
+    device1, _device2, _group1_id, _group2_id, test_user1 = user_with_1_dev_each_in_2_groups
+    test_user1.get_aws_credentials()
+
+    test_user1.st_discover_devices(lambda_arn=arn, region=region)
+    callback_token = _link_st_callbacks(test_user1, webhook_mock_base_url, arn, region)
+    assert device1.connect(), "Failed to connect to MQTT"
+    light3_id = st_external_device_id(device1.node_thing_name, "Light3")
+
+    def added_ok(payload):
+        assert payload["headers"]["interactionType"] == "discoveryCallback", \
+            f"Not a discoveryCallback: {payload}"
+        ids = [d["externalDeviceId"] for d in payload.get("devices") or []]
+        assert light3_id in ids, f"{light3_id} not in discoveryCallback: {ids}"
+
+    def deleted_ok(payload):
+        assert payload["headers"]["interactionType"] == "stateCallback", \
+            f"Not a stateCallback: {payload}"
+        states = payload.get("deviceState") or []
+        match = [ds for ds in states if ds.get("externalDeviceId") == light3_id]
+        assert match, f"{light3_id} not in delete callback: {payload}"
+        errors = [e["errorEnum"] for e in match[0].get("deviceError") or []]
+        assert "DEVICE-DELETED" in errors, f"Expected DEVICE-DELETED, got {errors}"
+
+    try:
+        # The mock keeps only the last callback, so each one is read before the next config change.
+        set_node_config_checked(device1, DEVICE1_WITH_LIGHT3_CONFIG)
+        _wait_for_st_callback(webhook_mock_base_url, webhook_mock_api_key,
+                              callback_token, added_ok, "config-add discoveryCallback")
+
+        set_node_config_checked(device1, DEVICE1_BASE_CONFIG)
+        _wait_for_st_callback(webhook_mock_base_url, webhook_mock_api_key,
+                              callback_token, deleted_ok, "config-remove DEVICE-DELETED")
+    finally:
+        device1.disconnect()

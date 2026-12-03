@@ -496,7 +496,7 @@ var _ = Describe("ConfigService", func() {
 				},
 			}
 
-			err := configService.SetNodeConfig(nodeCtx, testConfig)
+			_, err := configService.SetNodeConfig(nodeCtx, testConfig)
 			Expect(err).To(BeNil())
 
 			// Verify the config was set
@@ -516,7 +516,7 @@ var _ = Describe("ConfigService", func() {
 				},
 			}
 
-			err := configService.SetNodeConfig(userCtx, testConfig)
+			_, err := configService.SetNodeConfig(userCtx, testConfig)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("only nodes can set their own config"))
 		})
@@ -535,7 +535,7 @@ var _ = Describe("ConfigService", func() {
 				},
 			}
 
-			err := configService.SetNodeConfig(nodeCtx, testConfig)
+			_, err := configService.SetNodeConfig(nodeCtx, testConfig)
 			Expect(err).To(BeNil())
 
 			// Now delete the config

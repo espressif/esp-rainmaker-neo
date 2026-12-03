@@ -1392,6 +1392,46 @@ var _ = Describe("SmartThings handlers", func() {
 				Expect(ds.DeviceError[0].ErrorEnum).To(Equal(ErrorDeviceDeleted))
 			})
 
+			It("produces a discoveryCallback for changed devices and DEVICE-DELETED for removed ones on a config change", func() {
+				notif := &notification.Notification{
+					NotificationType: notification.NotificationTypeConfigChange,
+					GroupID:          testGroup.GroupID,
+					ConfigChangeData: &notification.ConfigChangeNotification{
+						NodeID:  switchNodeID,
+						Changed: []string{"Switch"},
+						Removed: []string{"Gone"},
+						Config:  &stSwitchCfg,
+					},
+				}
+
+				out, err := stNotif.Marshal(notif)
+				Expect(err).To(BeNil())
+
+				payloads, ok := out.([]stCallbackPayload)
+				Expect(ok).To(BeTrue())
+				Expect(payloads).To(HaveLen(2))
+
+				discovery, ok := payloads[0].(*STDiscoveryCallbackPayload)
+				Expect(ok).To(BeTrue())
+				Expect(discovery.Headers.InteractionType).To(Equal(InteractionDiscoveryCallback))
+				Expect(discovery.Devices).To(HaveLen(1))
+				Expect(discovery.Devices[0].ExternalDeviceID).To(Equal(GetDeviceID(switchNodeID, "Switch")))
+
+				// The removed device is gone from the stored config, so its id can only come from the event.
+				state, ok := payloads[1].(*STStateCallbackPayload)
+				Expect(ok).To(BeTrue())
+				ds := findDeviceState(state.DeviceState, GetDeviceID(switchNodeID, "Gone"))
+				Expect(ds).NotTo(BeNil())
+				Expect(ds.DeviceError).To(HaveLen(1))
+				Expect(ds.DeviceError[0].ErrorEnum).To(Equal(ErrorDeviceDeleted))
+			})
+
+			It("returns an error when config change data is nil", func() {
+				notif := &notification.Notification{NotificationType: notification.NotificationTypeConfigChange}
+				_, err := stNotif.Marshal(notif)
+				Expect(err).To(HaveOccurred())
+			})
+
 			It("returns an error when group membership data is nil", func() {
 				notif := &notification.Notification{NotificationType: notification.NotificationTypeGroupMembership}
 				_, err := stNotif.Marshal(notif)
