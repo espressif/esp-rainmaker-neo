@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // ReadOpts tunes Get and BatchGet. The zero value reads eventually consistent and returns every attribute.
@@ -19,12 +20,20 @@ type ReadOpts struct {
 // WriteOpts tunes Create, Put, Update, Upsert, UpdateFrom, Delete and DeleteAllowMissing. The zero value applies only the operation's own condition.
 type WriteOpts struct {
 	If        expression.ConditionBuilder // default unset: only the operation's own condition; set: ANDed with it
+	ReturnOld bool                        // default false: a condition failure carries no item; true: read it with OldItem, and Update/Upsert return the item as it was before the write (the zero T when it did not exist)
+}
+
+// TxOpts tunes CreateOp, PutOp, UpdateOp, DeleteOp and CheckOp.
+type TxOpts struct {
+	If        expression.ConditionBuilder // default unset: only the operation's own condition; set: ANDed with it
 	ReturnOld bool                        // default false: a condition failure carries no item; true: read it with OldItem
 }
 
-// TxOpts tunes CreateOp, PutOp, UpdateOp and DeleteOp. It has no ReturnOld, as OldItem cannot read one back from a cancelled transaction.
-type TxOpts struct {
-	If expression.ConditionBuilder // default unset: only the operation's own condition; set: ANDed with it
+func (o TxOpts) onConditionFailure() types.ReturnValuesOnConditionCheckFailure {
+	if o.ReturnOld {
+		return types.ReturnValuesOnConditionCheckFailureAllOld
+	}
+	return types.ReturnValuesOnConditionCheckFailureNone
 }
 
 // QueryOpts tunes Query, which returns one page.

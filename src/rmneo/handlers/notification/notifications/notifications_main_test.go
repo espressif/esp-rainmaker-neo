@@ -30,6 +30,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/notification"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/notification/push"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/notification/testmock"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
@@ -1652,6 +1653,50 @@ var _ = Describe("Notifications Handler", func() {
 			Expect(changeReportAuthsSeen).To(HaveLen(1), "both endpoints get the same refreshed bearer because the mock returns one canned response")
 		})
 
+		It("should send AddOrUpdateReport for a changed device and DeleteReport for a removed one on a config change", func() {
+			setupAlexaTest()
+			lightCfg, err := config.ToNodeCfg(node_cfg_simple_light_test_data)
+			Expect(err).To(BeNil())
+
+			err = Handler(ctx, NotificationEvent{
+				NodeID:           nodeID,
+				NotificationType: string(notification.NotificationTypeConfigChange),
+				GroupID:          groupID,
+				Changed:          []string{"Light"},
+				Removed:          []string{"Gone"},
+				Config:           &lightCfg,
+				Notify:           map[string]interface{}{alexa_skill.AlexaPlatform: true},
+			})
+			Expect(err).To(BeNil())
+
+			var names, endpointIDs []string
+			for _, req := range mockHTTPClient.Requests {
+				if req.URL.String() != alexaEUGateway {
+					continue
+				}
+				var body struct {
+					Event struct {
+						Header struct {
+							Name string `json:"name"`
+						} `json:"header"`
+						Payload struct {
+							Endpoints []struct {
+								EndpointID string `json:"endpointId"`
+							} `json:"endpoints"`
+						} `json:"payload"`
+					} `json:"event"`
+				}
+				raw, err := io.ReadAll(req.Body)
+				Expect(err).To(BeNil())
+				Expect(json.Unmarshal(raw, &body)).To(Succeed())
+				names = append(names, body.Event.Header.Name)
+				for _, ep := range body.Event.Payload.Endpoints {
+					endpointIDs = append(endpointIDs, ep.EndpointID)
+				}
+			}
+			Expect(names).To(ConsistOf("AddOrUpdateReport", "DeleteReport"))
+			Expect(endpointIDs).To(ConsistOf(alexa_skill.GetEndpointId(nodeID, "Light"), alexa_skill.GetEndpointId(nodeID, "Gone")))
+		})
 	})
 
 	Describe("GVA Notifications", func() {

@@ -7,7 +7,11 @@ import time
 import pytest
 import requests
 
-from test.itest.conftest import mark_itest_endpoints
+from test.itest.conftest import (
+    DEVICE1_BASE_CONFIG,
+    mark_itest_endpoints,
+    set_node_config_checked,
+)
 
 # presence_event_handler waits PRESENCE_OFFLINE_DELAY (10s) after a disconnect
 # before writing reported.online=false, then re-checks. A connectivity assertion
@@ -773,3 +777,62 @@ def test_gva_rename_requests_sync(user_with_1_dev_each_in_2_groups, webhook_mock
             time.sleep(5)
     else:
         raise last_error
+
+
+# ---------------------------------------------------------------------------
+# Config change (issue #258). Device-list edits on setNodeConfig need a fresh
+# SYNC — Google has no per-device add/delete proactive API.
+# ---------------------------------------------------------------------------
+def _cleanup_gva_config_change(device):
+    """Best-effort restore for the pooled fixture. Never raises."""
+    try:
+        for _ in range(3):
+            if device.set_node_config(DEVICE1_BASE_CONFIG):
+                break
+        else:
+            print(f"warning: failed to restore node config for {device.node_thing_name}")
+    except Exception as e:
+        print(f"warning: restore node config raised: {e}")
+    try:
+        device.disconnect()
+    except Exception as e:
+        print(f"warning: device disconnect failed: {e}")
+
+
+def test_gva_config_change_requests_sync(user_with_1_dev_each_in_2_groups, webhook_mock):
+    """Changing the node device list dispatches a RequestSync to Google."""
+    webhook_mock_base_url, webhook_mock_api_key = webhook_mock
+    device1, _device2, _group1_id, _group2_id, test_user1 = user_with_1_dev_each_in_2_groups
+
+    test_user1.get_aws_credentials()
+    assert device1.connect(), "Failed to connect to MQTT"
+    # SYNC records the account link, and rewrites the row, so mark it afterwards to deliver to the mock.
+    test_user1.gva_discover_devices()
+    mark_itest_endpoints(test_user1, "gva")
+
+    try:
+        removed = {"devices": [DEVICE1_BASE_CONFIG["devices"][0]]}
+        set_node_config_checked(device1, removed)
+
+        def check():
+            record = _read_gva_raw_notification(
+                webhook_mock_base_url, webhook_mock_api_key, test_user1.sub)
+            assert record.get("agentUserId") == test_user1.sub, \
+                f"Last GVA record is not for this user: {record}"
+            assert "async" in record and "payload" not in record, \
+                f"Expected a RequestSync after config change, got: {record}"
+            assert record["async"] is True, f"Expected an async RequestSync, got: {record}"
+
+        last_error = None
+        for _ in range(4):
+            try:
+                check()
+                break
+            except AssertionError as e:
+                last_error = e
+                print(f"GVA config-change RequestSync retrying: {e}")
+                time.sleep(5)
+        else:
+            raise last_error
+    finally:
+        _cleanup_gva_config_change(device1)

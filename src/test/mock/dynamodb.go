@@ -1102,6 +1102,7 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 	m.profile.AddWrite(tableName, "UpdateItem", pkey+":"+skey, 0)
 	// We ignore the error, since if the item doesn't exist, we create it
 	item, _ := m.getItem(tableName, pkey, skey)
+	prior, _ := m.getItem(tableName, pkey, skey)
 
 	// If the item doesn't exist and we have a condition expression that checks for attribute_exists,
 	// we should return a ConditionalCheckFailedException
@@ -1241,8 +1242,11 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 		return nil, err
 	}
 
-	if input.ReturnValues == types.ReturnValueAllNew || input.ReturnValues == types.ReturnValueUpdatedNew {
+	switch input.ReturnValues {
+	case types.ReturnValueAllNew, types.ReturnValueUpdatedNew:
 		output.Attributes, _ = m.getItem(tableName, pkey, skey)
+	case types.ReturnValueAllOld:
+		output.Attributes = prior
 	}
 	return output, nil
 }

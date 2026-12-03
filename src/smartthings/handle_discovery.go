@@ -204,16 +204,19 @@ func discoverDevicesFromNode(ctx *rmngctx.RmngContext, nodeID string, groupID st
 // st_en side effects. A proactive discoveryCallback (group-membership change) must not
 // push getSTEn to the device — only a user-initiated discovery does that.
 func buildSTDevices(ctx *rmngctx.RmngContext, nodeID string, groupID string) []STDiscoveryDevice {
-	// Fetch node config
 	nodeCfg, err := getNodeConfig(ctx, nodeID)
 	if err != nil {
 		rlog.Debug(ctx).Err(err).Str("nodeID", nodeID).Msg("failed to get node config, skipping node")
 		return nil
 	}
+	return stDevicesFromCfg(ctx, nodeID, groupID, nodeCfg)
+}
 
+// stDevicesFromCfg is buildSTDevices for a config the caller already holds.
+func stDevicesFromCfg(ctx *rmngctx.RmngContext, nodeID string, groupID string, nodeCfg config.NodeCfg) []STDiscoveryDevice {
 	// Best-effort: read reported shadow to resolve device friendly names
 	var shadowParams map[string]interface{}
-	err = user.LoadNodePermissions(ctx, groupID, nodeID)
+	err := user.LoadNodePermissions(ctx, groupID, nodeID)
 	if err != nil {
 		rlog.Debug(ctx).Err(err).Str("nodeID", nodeID).Msg("could not load node permissions for name resolution")
 	} else {

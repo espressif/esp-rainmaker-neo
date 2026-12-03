@@ -35,8 +35,8 @@ func TestGVAMarshalGroupMembershipReturnsRequestSync(t *testing.T) {
 		if !ok {
 			t.Fatalf("action %q: expected []GVARequestSyncRequest, got %T", action, out)
 		}
-		if len(reqs) != 1 || reqs[0].Async {
-			t.Fatalf("action %q: expected a single synchronous request sync, got %+v", action, reqs)
+		if len(reqs) != 1 || !reqs[0].Async {
+			t.Fatalf("action %q: expected a single async request sync, got %+v", action, reqs)
 		}
 	}
 }

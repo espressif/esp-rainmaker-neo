@@ -19,7 +19,7 @@ from app_common import (
     setup_sqs_lambda_infra,
 )
 from arn_utils import get_index_arn, get_s3_object_arn, get_table_arn, get_topic_arn
-from src.rmneo.stacks.base_res_constants import TABLE_NAMES
+from src.rmneo.stacks.base_res_constants import FUNCTION_NAMES, TABLE_NAMES
 
 
 class PublishInputEventHandlerAPI(Construct):
@@ -65,11 +65,24 @@ class PublishInputEventHandlerAPI(Construct):
             resources=[get_s3_object_arn(public_assets_bucket, f"{region}/*")]
         ))
 
+        # setNodeConfig percolates device-list diffs to notifications (issue #258).
+        # Same env + invoke grant pattern as node_assoc for group_membership_change.
+        publish_input_lambda_role.add_to_policy(iam.PolicyStatement(
+            actions=["lambda:InvokeFunction"],
+            resources=[
+                f"arn:aws:lambda:{Aws.REGION}:{Aws.ACCOUNT_ID}:function:"
+                f"{FUNCTION_NAMES['NOTIFICATIONS']}",
+            ],
+        ))
+
         # Create Lambda function for publish_input_event_handler
         self.publish_input_function = create_lambda_function(
             self, function_name,
             common_resources,
             lambda_role=publish_input_lambda_role,
+            environment={
+                "NOTIFICATIONS_FUNCTION_NAME": FUNCTION_NAMES["NOTIFICATIONS"],
+            },
         )
 
         # Always provision the SQS path's queue, DLQ, event-source mapping, and

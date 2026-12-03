@@ -16,6 +16,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/lambdautil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
@@ -44,8 +45,24 @@ type groupMembershipEvent struct {
 	Notify           map[string]interface{} `json:"notify"`
 }
 
+// configChangeEvent mirrors NotificationEvent for config_change. Removed device
+// IDs must travel here: after setNodeConfig they are gone from stored config, so
+// DeleteReport cannot re-derive them the way group-removal can.
+type configChangeEvent struct {
+	NodeID           string                 `json:"node_id"`
+	NotificationType string                 `json:"notification_type"`
+	GroupID          string                 `json:"group_id"`
+	SubGroupIDs      []string               `json:"sub_group_ids,omitempty"`
+	Added            []string               `json:"added,omitempty"`
+	Removed          []string               `json:"removed,omitempty"`
+	Changed          []string               `json:"changed,omitempty"`
+	Config           *config.NodeCfg        `json:"config,omitempty"`
+	Notify           map[string]interface{} `json:"notify"`
+}
+
 const (
 	notificationTypeGroupMembership = "group_membership_change"
+	notificationTypeConfigChange    = "config_change"
 	groupMembershipActionAdded      = "added"
 	groupMembershipActionRemoved    = "removed"
 )
@@ -114,6 +131,37 @@ func EmitGroupMembershipChangeAsync(ctx *rmngctx.RmngContext, nodeID, groupID st
 // notifications Lambda, never a group-mutation.
 func onGroupMembershipChanged(ctx *rmngctx.RmngContext, nodeID, groupID string, subGroupIDs []string, action string) {
 	EmitGroupMembershipChangeAsync(ctx, nodeID, groupID, subGroupIDs, action)
+}
+
+// EmitConfigChangeAsync fires a config_change event to the notifications Lambda
+// so voice assistants can AddOrUpdate / Delete / RequestSync when a node's
+// device list changes. Best-effort: failures are logged, never returned. The
+// caller has already checked there is a group and something to report.
+func EmitConfigChangeAsync(ctx *rmngctx.RmngContext, nodeID, groupID string, subGroupIDs []string, diff config.DeviceListDiff, newCfg config.NodeCfg) {
+	fn := os.Getenv("NOTIFICATIONS_FUNCTION_NAME")
+	if fn == "" {
+		rlog.Warn(ctx).Msg("NOTIFICATIONS_FUNCTION_NAME not set; skipping config change notification")
+		return
+	}
+	event := configChangeEvent{
+		NodeID:           nodeID,
+		NotificationType: notificationTypeConfigChange,
+		GroupID:          groupID,
+		SubGroupIDs:      subGroupIDs,
+		Added:            diff.Added,
+		Removed:          diff.Removed,
+		Changed:          diff.Changed,
+		Notify:           map[string]interface{}{"alexa": struct{}{}, "gva": struct{}{}, "smartthings": struct{}{}},
+	}
+	// The adapters build AddOrUpdate / discoveryCallback from this, so they need not read the config back. A config arrives over MQTT (128 KB max), well under the async invoke payload limit.
+	if upserts := append(append([]string{}, diff.Added...), diff.Changed...); len(upserts) > 0 {
+		cfg := newCfg.WithDevices(upserts)
+		event.Config = &cfg
+	}
+	if err := lambdautil.InvokeAsync(ctx.Context, fn, event); err != nil {
+		rlog.Error(ctx).Err(err).Str("nodeID", nodeID).Str("groupID", groupID).
+			Msg("failed to emit config change notification")
+	}
 }
 
 // notifyNodeRemovedFromGroup runs the sync side-effects for a node that

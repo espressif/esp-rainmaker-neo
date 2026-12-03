@@ -70,6 +70,23 @@ var _ = Describe("TransactWrite", func() {
 		Expect(got.Data).To(BeEmpty())
 	})
 
+	It("attaches the failed op's current item with ReturnOld, and none without it", func() {
+		Expect(singles.Put(ctx, single{ID: "taken", Data: "alice"})).To(Succeed())
+
+		err := dynamodbutil.TransactWrite(ctx, m,
+			rows.PutOp(row{PK: "a", SK: "1"}, dynamodbutil.TxOpts{ReturnOld: true}),
+			singles.CreateOp(single{ID: "taken"}, dynamodbutil.TxOpts{ReturnOld: true}),
+		)
+		old, ok := dynamodbutil.OldItem[single](err)
+		Expect(ok).To(BeTrue())
+		Expect(old).To(Equal(single{ID: "taken", Data: "alice"}))
+
+		err = dynamodbutil.TransactWrite(ctx, m, singles.CreateOp(single{ID: "taken"}))
+		Expect(dynamodbutil.IsConditionFailed(err)).To(BeTrue())
+		_, ok = dynamodbutil.OldItem[single](err)
+		Expect(ok).To(BeFalse())
+	})
+
 	It("gates the writes on a CheckOp without writing the checked item", func() {
 		Expect(singles.Put(ctx, single{ID: "owner", Data: "alice"})).To(Succeed())
 		isBob := expression.Name("data").Equal(expression.Value("bob"))

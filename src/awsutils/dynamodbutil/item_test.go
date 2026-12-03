@@ -120,6 +120,16 @@ var _ = Describe("Item operations", func() {
 			Expect(got).To(Equal(row{PK: "a", SK: "2", Status: "new"}))
 		})
 
+		It("returns the item as it was before the write with ReturnOld, and the zero item when it was missing", func() {
+			got, err := rows.Upsert(ctx, rows.Key("a", "1"), expression.Set(expression.Name("status"), expression.Value("off")), dynamodbutil.WriteOpts{ReturnOld: true})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(Equal(row{PK: "a", SK: "1", Status: "on", N: 1}))
+
+			got, err = rows.Upsert(ctx, rows.Key("a", "2"), expression.Set(expression.Name("status"), expression.Value("new")), dynamodbutil.WriteOpts{ReturnOld: true})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(Equal(row{}))
+		})
+
 		It("ANDs an If condition with the existence check", func() {
 			_, err := rows.Update(ctx, rows.Key("a", "1"), expression.Set(expression.Name("n"), expression.Value(2)),
 				dynamodbutil.WriteOpts{If: expression.Name("n").Equal(expression.Value(7))})
