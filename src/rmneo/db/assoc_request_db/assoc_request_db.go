@@ -129,7 +129,7 @@ func (db *AssocRequestDB) StoreAssocRequest(entry *AssocRequestEntry) error {
 func (db *AssocRequestDB) GetAssocRequestByID(requestID string) (*AssocRequestEntry, error) {
 	entry, found, err := db.requests.Get(db.Ctx.Context, db.requests.Key(requestID))
 	if err != nil {
-		return nil, err
+		return nil, rmerror.NewRMError(err, "failed to get association request")
 	}
 	if !found {
 		return nil, nil
