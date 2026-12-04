@@ -44,12 +44,49 @@ type NodeCfgDeviceParam struct {
 	Properties []string            `json:"properties,omitempty"` // read, write, persist, time_series, indexed
 	Bounds     *NodeCfgParamBounds `json:"bounds,omitempty"`
 	UIType     string              `json:"ui_type,omitempty"` // example: esp.ui.slider, esp.ui.toggle, esp.ui.hidden
+	// ValidStrs is the compact spelling of an enumeration whose value is its own label, and
+	// the one derived configs have emitted since mapping 1.1. It is declared here so a
+	// consumer decoding through this struct keeps a string param's choices.
+	ValidStrs []string `json:"valid_strs,omitempty"`
+	// Unit is one of the canonical tokens below, or empty when the param is unitless.
+	Unit string `json:"unit,omitempty"`
+	// ValidValues labels specific values. Bounds describes only a numeric domain, so the two
+	// may coexist on one param: esp.param.speed is 0..5, sliderable, and still wants
+	// Off/Low/Medium/High.
+	ValidValues []NodeCfgParamValueLabel `json:"valid_values,omitempty"`
 }
+
+// The canonical unit tokens a param may declare (generic data model section 1a; the set as of
+// mapping 1.2). They are machine tokens and never display symbols — "celsius", never "°C" — so
+// one unit on the wire keeps readings comparable across devices while the client owns the
+// symbol and its localization.
+//
+// The set is open: a param may legitimately declare a token this build predates, and a consumer
+// that cannot express one must degrade rather than guess at it.
+const (
+	UnitCelsius            = "celsius"
+	UnitFahrenheit         = "fahrenheit"
+	UnitKelvin             = "kelvin"
+	UnitPercent            = "percent"
+	UnitLux                = "lux"
+	UnitKPa                = "kpa"
+	UnitDegrees            = "degrees"
+	UnitMinutes            = "minutes"
+	UnitCubicMetersPerHour = "cubic_meters_per_hour"
+)
 
 type NodeCfgParamBounds struct {
 	Min  *int `json:"min,omitempty"`
 	Max  *int `json:"max,omitempty"`
 	Step *int `json:"step,omitempty"`
+}
+
+// NodeCfgParamValueLabel is one enumerated choice: the value the param itself carries, and the
+// text a client displays for it. Value is the param's value — never a bridged protocol's — so an
+// int, string or bool enumeration all use the same shape.
+type NodeCfgParamValueLabel struct {
+	Value interface{} `json:"value"`
+	Label string      `json:"label"`
 }
 
 type NodeCfgDeviceAttr struct {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
@@ -120,9 +121,34 @@ func GetGVAAttributes(traits []string, deviceType string) map[string]interface{}
 			}
 		case TraitTemperatureSetting:
 			attributes["availableThermostatModes"] = []string{"heat", "cool", "heatcool", "auto", "off"}
-			attributes["thermostatTemperatureUnit"] = "C"
+			// Default only. SYNC refines this from the param's declared unit, because the
+			// device is the authority on what it reports in.
+			attributes["thermostatTemperatureUnit"] = GVATemperatureUnitDefault
 		}
 	}
 
 	return attributes
+}
+
+// Google's TemperatureSetting trait expresses thermostatTemperatureUnit as "C" or "F" and
+// nothing else, so the translation is per trait rather than global, exactly as it is for
+// SmartThings. Unlike a SmartThings state attribute the field is mandatory on the trait, so a
+// token this build cannot express falls back to the default rather than being omitted --
+// dropping it would make the trait invalid.
+const GVATemperatureUnitDefault = "C"
+
+// Fahrenheit is not mapped: Google wants every temperature value in Celsius whatever unit is declared, and values are not converted yet (https://developers.home.google.com/cloud-to-cloud/traits/temperaturesetting).
+var gvaTemperatureUnits = map[string]string{
+	config.UnitCelsius: "C",
+}
+
+// GVATemperatureUnit resolves the unit to declare for the TemperatureSetting trait from the
+// param's own `unit` token. An undeclared token keeps the default, so a config written before
+// the field existed behaves exactly as it did.
+func GVATemperatureUnit(declared string) string {
+	token := strings.ToLower(strings.TrimSpace(declared))
+	if unit, ok := gvaTemperatureUnits[token]; ok {
+		return unit
+	}
+	return GVATemperatureUnitDefault
 }

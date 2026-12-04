@@ -246,7 +246,7 @@ func mapShadowToSTStates(deviceCfg *config.NodeCfgDevice, deviceData map[string]
 					Capability: CapabilityThermostatHeatingSetpoint,
 					Attribute:  AttributeHeatingSetpoint,
 					Value:      temp,
-					Unit:       "C",
+					Unit:       STTemperatureUnit(param.Unit, "C"),
 				})
 			}
 		}
