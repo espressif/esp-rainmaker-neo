@@ -52,8 +52,6 @@ USER_SSM_PARAMETERS = {
     'ESP_ADMIN_COGNITO_AUTHORIZER_ID': '/espuser/base/admin-cognito-authorizer-id',
     'ESP_USER_ISSUER': '/espuser/base/user-issuer',
     'HOME_APP_CLIENT_ID': '/espuser/base/home-app-client-id',
-    'ESP_MCP_CLIENT_ID': '/espuser/base/mcp-client-id',
-    'ESP_MCP_CLIENT_SECRET': '/espuser/base/mcp-client-secret',
     'ESP_ADMIN_USER_POOL_ID': '/espuser/base/admin-user-pool-id',
     'ESP_ADMIN_USER_POOL_CLIENT_ID': '/espuser/base/admin-user-pool-client-id',
     'ESP_USER_JWKS': '/espuser/base/user-jwks-json',
@@ -90,30 +88,31 @@ def first_party_client_ids(home_app_client_id: str) -> list:
 
 # The scopes of a client that acts while the person is away (an assistant link, an MCP connector); offline_access keeps its grant through every sign-out (OIDC Core 1.0 s11).
 OFFLINE_CLIENT_SCOPES = ['openid', 'email', 'phone', 'profile', 'offline_access']
+# What a client that views and controls the person's devices carries, so the consent screen says so: the assistants, and every MCP agent.
+SMART_HOME_SCOPE = 'smarthome'
+
+# The shared settings every client named by its metadata document URL, such as an MCP connector, gets; clients.CIMDClientSettingsID in Go.
+CIMD_CLIENT_SETTINGS_ID = 'cimd-client-settings'
 
 # First-party OIDC clients seeded into espuser-oauth-clients (single source of truth). The seed
 # custom resource injects these definitions into its handler and derives its re-invoke trigger
 # from them, so the resource re-fires whenever a client's config changes. The config is ours
 # (OAuth 2.1): the registry only accepts authorization_code/refresh_token grants.
 SEEDED_OAUTH_CLIENTS = [
-    # MCP OAuth proxy: confidential client (secret-authenticated at the token endpoint). Its callback
-    # (<MCP_BASE_URL>/oauth2/callback) is only known after rmng deploys, so redirect_uris is set then.
-    {'client_id': 'mcp-oauth-client', 'client_name': 'MCP OAuth Proxy', 'client_type': 'confidential', 'application_type': 'web',
-     'grant_types': ['authorization_code', 'refresh_token'], 'scopes': OFFLINE_CLIENT_SCOPES},
     # The Espressif RainMaker Home app, and the client the password API issues to; an app with its own scheme adds its redirect through the admin API, and the seed never removes it.
     # A native app: each of its sign-ins gets a session of its own, so a browser sign-out on the phone leaves it signed in.
     {'client_id': HOME_APP_CLIENT_ID, 'client_name': 'RainMaker Home', 'client_type': 'public', 'application_type': 'native',
      'grant_types': ['authorization_code', 'refresh_token'], 'require_pkce': True, 'first_party': True,
      'redirect_uris': [HOME_APP_REDIRECT_URI], 'logo_uri': HOME_APP_LOGO_URI},
+    # Not a client: what every metadata-document client may have, its scopes, resources, providers and sign-up choice; each client's own document supplies its redirect URIs.
+    {'client_id': CIMD_CLIENT_SETTINGS_ID, 'client_name': 'CIMD client settings', 'client_type': 'public', 'application_type': 'web',
+     'grant_types': ['authorization_code', 'refresh_token'], 'require_pkce': True, 'scopes': OFFLINE_CLIENT_SCOPES + [SMART_HOME_SCOPE]},
 ]
-
-# The seeded clients whose secret espuser-base surfaces as a stack output, by the seed's attribute name.
-SEEDED_CLIENT_SECRET_ATTRIBUTES = {'mcp-oauth-client': 'McpClientSecret'}
 
 # The APIs each seeded client calls, its default first. Each API's own stack grants its resource once the API is discovered, since neo and MCP only exist after espuser deploys.
 SEEDED_CLIENT_APIS = {
-    'mcp-oauth-client': ['mcp'],
     HOME_APP_CLIENT_ID: ['neo', 'espuser'],
+    CIMD_CLIENT_SETTINGS_ID: ['mcp'],
 }
 
 

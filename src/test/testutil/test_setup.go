@@ -56,10 +56,6 @@ func TestSetup() {
 	// hands out our own. It exists here so the mock has a non-admin pool to mint against.
 	os.Setenv("UPSTREAM_USER_POOL_ID", "us-east-1_TestPool")
 	os.Setenv("UPSTREAM_USER_POOL_CLIENT_ID", "test-client-id")
-	// The MCP server validates against the same ESP pool, and pins the app client: an
-	// unset value makes it fail closed with 401 (see validateCognitoToken in
-	// mcp/proxy/auth.go) before any token is inspected.
-	os.Setenv("MCP_USER_POOL_CLIENT_ID", "test-client-id")
 	os.Setenv("ALEXA_APP_CLIENT_ID", "vaclient")
 	os.Setenv("GVA_APP_CLIENT_ID", "vaclient")
 	os.Setenv("ADMIN_USER_POOL_ID", "us-east-1_TestAdminPool")

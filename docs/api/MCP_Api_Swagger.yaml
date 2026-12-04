@@ -4,17 +4,14 @@
 
 openapi: 3.0.3
 info:
-  title: MCP + OAuth Proxy API
+  title: MCP API
   description: |
-    Streamable HTTP MCP server with an OAuth 2.0 proxy that bridges
-    CIMD-based MCP clients to a Cognito user pool.
+    Streamable HTTP MCP server. Clients sign in at ESP User, which this server names as its authorization server.
 
-    **Authentication flow:**
-    1. Client POSTs to `/v1/mcp` → receives `401` with `WWW-Authenticate: Bearer resource_metadata="<url>"`
-    2. Client fetches `/.well-known/oauth-protected-resource` → discovers authorization server
-    3. Client fetches `/.well-known/oauth-authorization-server` → discovers OAuth endpoints
-    4. Client performs Authorization Code + PKCE flow via `/oauth2/*`
-    5. Client retries MCP requests with the Bearer token
+    1. A request without a token gets `401` with `WWW-Authenticate: Bearer resource_metadata="<url>"`.
+    2. The client reads that metadata and ESP User's authorization server metadata.
+    3. It signs in at ESP User with the authorization code flow and PKCE, using its metadata document URL as its `client_id`.
+    4. It retries with the access token, which must carry `smarthome`.
   version: "0.8.0"
 
 servers:
@@ -30,280 +27,31 @@ paths:
   /.well-known/oauth-protected-resource:
     get:
       summary: Protected Resource Metadata (RFC 9728)
-      description: Returns the MCP resource URL and its authorization server.
+      description: The MCP server's resource name on the host the client used, and ESP User as its authorization server.
       tags: [Discovery]
+      security: []
       responses:
         "200":
           description: Protected resource metadata
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  resource:
-                    type: string
-                    example: https://api.example.com/v1/mcp
-                  authorization_servers:
-                    type: array
-                    items: { type: string }
-                  bearer_methods_supported:
-                    type: array
-                    items: { type: string }
-                  scopes_supported:
-                    type: array
-                    items: { type: string }
-                    example: [openid, email, offline_access]
+                $ref: "#/components/schemas/ProtectedResourceMetadata"
 
-  /.well-known/oauth-authorization-server:
+  /.well-known/oauth-protected-resource/v1/mcp:
     get:
-      summary: Authorization Server Metadata (RFC 8414)
-      description:
-        Returns OAuth endpoints, supported grants, and CIMD support flag.
+      summary: Protected Resource Metadata, path-inserted form (RFC 9728 §3.1)
+      description: The same document, at the URL RFC 9728 derives from the resource's path.
       tags: [Discovery]
+      security: []
       responses:
         "200":
-          description: Authorization server metadata
+          description: Protected resource metadata
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  issuer:
-                    type: string
-                  authorization_endpoint:
-                    type: string
-                  token_endpoint:
-                    type: string
-                  revocation_endpoint:
-                    type: string
-                    example: https://api.example.com/oauth2/revoke
-                  revocation_endpoint_auth_methods_supported:
-                    type: array
-                    items: { type: string }
-                    description: CIMD clients are public, so revocation takes no client authentication.
-                    example: ["none"]
-                  response_types_supported:
-                    type: array
-                    items: { type: string }
-                  grant_types_supported:
-                    type: array
-                    items: { type: string }
-                  code_challenge_methods_supported:
-                    type: array
-                    items: { type: string }
-                  client_id_metadata_document_supported:
-                    type: boolean
-                  token_endpoint_auth_methods_supported:
-                    type: array
-                    items: { type: string }
-                    example: ["none"]
-                  scopes_supported:
-                    type: array
-                    items: { type: string }
-                    example: [openid, email, offline_access]
+                $ref: "#/components/schemas/ProtectedResourceMetadata"
 
-  /.well-known/test-cimd.json:
-    get:
-      summary: Test CIMD document
-      description: |
-        Returns a Client ID Metadata Document for integration testing.
-        Only available when `ENABLE_TEST_CIMD=true`.
-      tags: [Discovery]
-      responses:
-        "200":
-          description: CIMD document
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CIMDDocument"
-        "404":
-          description: Test CIMD not enabled
-
-  # ── OAuth 2.0 Proxy ─────────────────────────────────────────
-  /oauth2/authorize:
-    get:
-      summary: Authorization endpoint (CIMD + PKCE)
-      description: |
-        Validates the client via its CIMD document, then redirects to
-        the upstream Cognito authorization endpoint.
-        Localhost redirect URIs match port-agnostically per RFC 8252 §7.3.
-      tags: [OAuth]
-      parameters:
-        - name: client_id
-          in: query
-          required: true
-          description: HTTPS URL of the client's CIMD document
-          schema: { type: string, format: uri }
-        - name: redirect_uri
-          in: query
-          required: true
-          schema: { type: string, format: uri }
-        - name: response_type
-          in: query
-          required: true
-          schema: { type: string, enum: [code] }
-        - name: code_challenge
-          in: query
-          required: true
-          schema: { type: string }
-        - name: code_challenge_method
-          in: query
-          required: true
-          schema: { type: string, enum: [S256] }
-        - name: state
-          in: query
-          schema: { type: string }
-        - name: scope
-          in: query
-          description: |
-            Space-delimited scopes. The proxy always adds `offline_access`, so ESP User shows its
-            consent screen (OIDC Core 1.0 §11).
-          schema: { type: string }
-          example: openid email
-      responses:
-        "302":
-          description: Redirect to Cognito login
-        "400":
-          description:
-            Invalid request (missing PKCE, CIMD validation failure, etc.)
-
-  /oauth2/callback:
-    get:
-      summary: OAuth callback
-      description: |
-        Receives the authorization code from Cognito and redirects back
-        to the client's `redirect_uri` with the code and original state.
-      tags: [OAuth]
-      parameters:
-        - name: code
-          in: query
-          schema: { type: string }
-        - name: state
-          in: query
-          required: true
-          schema: { type: string }
-        - name: error
-          in: query
-          schema: { type: string }
-        - name: error_description
-          in: query
-          schema: { type: string }
-      responses:
-        "302":
-          description: Redirect to client with code or error
-        "400":
-          description: Invalid or expired state
-
-  /oauth2/token:
-    post:
-      summary: Token endpoint
-      description: |
-        Proxies `authorization_code` and `refresh_token` grants to Cognito,
-        injecting the server's client credentials.
-      tags: [OAuth]
-      requestBody:
-        required: true
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [grant_type]
-              properties:
-                grant_type:
-                  type: string
-                  enum: [authorization_code, refresh_token]
-                code:
-                  type: string
-                redirect_uri:
-                  type: string
-                code_verifier:
-                  type: string
-                refresh_token:
-                  type: string
-                client_id:
-                  type: string
-      responses:
-        "200":
-          description: Token response (proxied from Cognito)
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  access_token: { type: string }
-                  id_token: { type: string }
-                  refresh_token: { type: string }
-                  token_type: { type: string }
-                  expires_in: { type: integer }
-                  scope:
-                    type: string
-                    description: The granted scope, which includes the `offline_access` the proxy adds (RFC 6749 §3.3).
-        "400":
-          description: |
-            `invalid_request`, `invalid_grant` (a code or refresh token that is invalid or another
-            client's) or `unsupported_grant_type`.
-        "502":
-          description: ESP User could not be reached.
-        default:
-          description: ESP User's error response, passed through with its status.
-
-  /oauth2/revoke:
-    post:
-      summary: Token revocation (RFC 7009)
-      description: |
-        Revokes a refresh token this proxy issued, ending the whole grant at ESP User. Only the
-        client the token was issued to may revoke it; an unknown token gets `200` (RFC 7009 §2.2).
-      tags: [OAuth]
-      requestBody:
-        required: true
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [token, client_id]
-              properties:
-                token:
-                  type: string
-                  description: The refresh token the proxy's token endpoint returned.
-                token_type_hint:
-                  type: string
-                  description: Accepted and ignored; only refresh tokens can be revoked.
-                  example: refresh_token
-                client_id:
-                  type: string
-                  format: uri
-                  description: The CIMD client the token was issued to.
-                  example: https://client.example.com/cimd.json
-      responses:
-        "200":
-          description: The token is revoked, or was not one the proxy issued. Empty body.
-        "400":
-          description: |
-            `invalid_request` when the body cannot be parsed or `token` or `client_id` is missing; `invalid_grant` when the
-            token was issued to another client (RFC 7009 §2.1), which leaves it valid.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error: { type: string }
-              examples:
-                missingToken:
-                  value: { error: invalid_request }
-                otherClient:
-                  value: { error: invalid_grant }
-        "503":
-          description: |
-            ESP User could not revoke it; the token may still work, so retry later (RFC 7009 §2.2.1).
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error: { type: string }
-              example: { error: temporarily_unavailable }
-
-  # ── MCP (Streamable HTTP) ───────────────────────────────────
   /v1/mcp:
     get:
       summary: MCP SSE stream (auth check)
@@ -367,10 +115,21 @@ paths:
               schema:
                 $ref: "#/components/schemas/JSONRPCResponse"
         "401":
-          description: Missing or invalid Bearer token
+          description: No token, or one that fails verification (`error="invalid_token"` in `WWW-Authenticate`)
           headers:
             WWW-Authenticate:
               schema: { type: string }
+        "403":
+          description: A valid token without `smarthome`; `WWW-Authenticate` carries `error="insufficient_scope", scope="smarthome"`
+          headers:
+            WWW-Authenticate:
+              schema: { type: string }
+        "500":
+          description: The server could not load the keys that verify tokens; JSON-RPC error `-32603`, and the token is kept
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONRPCResponse"
         "405":
           description: Method not allowed
 
@@ -379,9 +138,29 @@ components:
     bearer:
       type: http
       scheme: bearer
-      description: Cognito access or ID token obtained via the OAuth proxy
+      description: An ESP User access token addressed to this server
 
   schemas:
+    ProtectedResourceMetadata:
+      type: object
+      required: [resource, authorization_servers]
+      properties:
+        resource:
+          type: string
+          example: https://mcp.example.com/v1/mcp
+        authorization_servers:
+          type: array
+          items: { type: string }
+          example: [https://sso.example.com]
+        bearer_methods_supported:
+          type: array
+          items: { type: string }
+          example: [header]
+        scopes_supported:
+          type: array
+          items: { type: string }
+          example: [openid, email, offline_access, smarthome]
+
     JSONRPCRequest:
       type: object
       required: [jsonrpc, method]
@@ -428,15 +207,3 @@ components:
             `-32603` Internal error, `-32001` Unauthorized
         message:
           type: string
-
-    CIMDDocument:
-      type: object
-      properties:
-        client_id:
-          type: string
-          format: uri
-        client_name:
-          type: string
-        redirect_uris:
-          type: array
-          items: { type: string, format: uri }

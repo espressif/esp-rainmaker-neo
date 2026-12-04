@@ -57,7 +57,7 @@ from test.itest.email_utils import (
 
 pytest.importorskip("playwright.sync_api")
 
-# Not env_mut: sync Playwright refuses to share a worker with test_oauth_proxy.py's asyncio loop, and the rows written here are itest- rows that sort after the built-in one, so no other login changes meaning; only the opt-in cognito matrix rewrites the shared rows, and it is deselected by default.
+# Not env_mut: sync Playwright refuses to share a worker with an asyncio loop, so test_metadata_document_clients.py's FastMCP test runs in the asyncio group, and the rows written here are itest- rows that sort after the built-in one, so no other login changes meaning; only the opt-in cognito matrix rewrites the shared rows, and it is deselected by default.
 pytestmark = [pytest.mark.espuser, requires_espuser, pytest.mark.xdist_group("browser")]
 
 REDIRECT_A = "https://example.com/itest-login-ui/app-a/callback"

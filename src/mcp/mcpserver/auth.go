@@ -6,7 +6,9 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -29,6 +31,18 @@ type Authenticator func(ctx context.Context, req events.APIGatewayV2HTTPRequest)
 // UserResolver looks up a project-specific user by their user_id (the token sub).
 type UserResolver func(ctx context.Context, userID string) (UserContext, error)
 
+// InsufficientScopeError is a valid token that lacks a scope the server requires; the server answers 403 naming the scopes to ask for (RFC 6750 s3.1).
+type InsufficientScopeError struct {
+	Scopes []string
+}
+
+func (e *InsufficientScopeError) Error() string {
+	return "the token lacks the required scope " + strings.Join(e.Scopes, " ")
+}
+
+// ErrVerifierUnavailable is our own failure to load the keys that verify tokens; the token itself may be valid, so it is answered 500, not invalid_token.
+var ErrVerifierUnavailable = errors.New("token verification is unavailable")
+
 // oidcAuthState holds the ESP User OIDC issuer, the audiences it accepts, the JWKS param, and the resolver.
 type oidcAuthState struct {
 	issuer string
@@ -36,18 +50,21 @@ type oidcAuthState struct {
 	audiences    []string
 	jwksParaName string
 	resolver     UserResolver
+	// requiredScopes must all be in a token's scope claim, since the scope is what the person consented to.
+	requiredScopes []string
 
 	mu   sync.Mutex
 	jwks jwk.Set
 }
 
-// NewOIDCAuthenticator creates an Authenticator that validates ESP User OIDC JWTs (iss==issuer, aud one of audiences) against the JWKS in jwksParamName and resolves the token's sub (== opaque user_id) to a user via the provided UserResolver. No audiences refuses every token.
-func NewOIDCAuthenticator(issuer string, audiences []string, jwksParamName string, resolver UserResolver) Authenticator {
+// NewOIDCAuthenticator creates an Authenticator that validates ESP User OIDC JWTs (iss==issuer, aud one of audiences) against the JWKS in jwksParamName and resolves the token's sub (== opaque user_id) to a user via the provided UserResolver. No audiences refuses every token; a token missing any requiredScopes is an InsufficientScopeError.
+func NewOIDCAuthenticator(issuer string, audiences []string, jwksParamName string, resolver UserResolver, requiredScopes ...string) Authenticator {
 	state := &oidcAuthState{
-		issuer:       strings.TrimRight(issuer, "/"),
-		audiences:    audiences,
-		jwksParaName: jwksParamName,
-		resolver:     resolver,
+		issuer:         strings.TrimRight(issuer, "/"),
+		audiences:      audiences,
+		jwksParaName:   jwksParamName,
+		resolver:       resolver,
+		requiredScopes: requiredScopes,
 	}
 
 	return state.authenticate
@@ -94,7 +111,7 @@ func (s *oidcAuthState) authenticate(ctx context.Context, request events.APIGate
 
 	keySet, err := s.getJWKS(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to initialize JWKS: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrVerifierUnavailable, err)
 	}
 
 	claims, err := jwtutil.VerifyJWT(token, keySet)
@@ -111,6 +128,12 @@ func (s *oidcAuthState) authenticate(ctx context.Context, request events.APIGate
 	}
 	if err := jwtutil.AssertAudience(claims, s.audiences...); err != nil {
 		return nil, err
+	}
+	granted, _ := claims["scope"].(string)
+	for _, required := range s.requiredScopes {
+		if !slices.Contains(strings.Fields(granted), required) {
+			return nil, &InsufficientScopeError{Scopes: s.requiredScopes}
+		}
 	}
 
 	userID, _ := claims["sub"].(string)

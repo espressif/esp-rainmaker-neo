@@ -11,7 +11,6 @@ from aws_cdk import (
     Stack,
     aws_iam as iam,
     aws_ssm as ssm,
-    custom_resources as cr,
 )
 from constructs import Construct
 
@@ -21,7 +20,6 @@ from app_common import (
     create_ssm_string_parameter,
     get_or_create_api_resource,
     grant_client_resources,
-    stable_logical_id,
 )
 from arn_utils import get_index_arn, get_ssm_parameter_arn, get_table_arn
 from src.espuser.stacks.base_res_constants import (
@@ -30,7 +28,7 @@ from src.espuser.stacks.base_res_constants import (
     first_party_client_ids,
     seeded_client_grants,
 )
-from src.mcp.handlers.core import McpOAuthConfig, McpOAuthConstruct
+from src.mcp.handlers.core import McpServerConfig, McpServerConstruct
 from src.rmneo.handlers.admin.core import IotEventModeCore
 from src.rmneo.handlers.admin.rmng_admin_creds.stack import AdminCredsCore
 from src.rmneo.handlers.file.core import FileCore
@@ -69,12 +67,6 @@ class RMNGCoreStack(Stack):
             self, SSM_PARAMETERS['HOME_APP_CLIENT_ID']
         )
         common_resources.first_party_client_ids = Fn.join(",", first_party_client_ids(common_resources.home_app_client_id))
-        common_resources.esp_mcp_client_id = ssm.StringParameter.value_for_string_parameter(
-            self, SSM_PARAMETERS['ESP_MCP_CLIENT_ID']
-        )
-        common_resources.esp_mcp_client_secret = ssm.StringParameter.value_for_string_parameter(
-            self, SSM_PARAMETERS['ESP_MCP_CLIENT_SECRET']
-        )
         common_resources.esp_admin_user_pool_id = ssm.StringParameter.value_for_string_parameter(
             self, SSM_PARAMETERS['ESP_ADMIN_USER_POOL_ID']
         )
@@ -189,20 +181,14 @@ class RMNGCoreStack(Stack):
         self.admin_creds_core = AdminCredsCore(self, "AdminCredsCore", common_resources)
 
         region = Stack.of(self).region
-        # MCP + OAuth Proxy (reusable construct)
-        mcp_config = McpOAuthConfig(
-            # End-user auth is OIDC-only. The OAuth proxy brokers auth to this issuer
-            # as a public PKCE registry client (mcp-oauth-client, seeded in espuser-base).
-            # The construct wires USER_ISSUER / USER_JWKS_PARA_NAME / MCP_CLIENT_ID from these.
+        # MCP clients sign in at ESP User, which the server names in its protected-resource metadata.
+        mcp_config = McpServerConfig(
             user_issuer=common_resources.esp_user_issuer,
             user_jwks_parameter=USER_SSM_PARAMETERS['ESP_USER_JWKS'],
-            mcp_oidc_client_id=common_resources.esp_mcp_client_id,
-            mcp_oidc_client_secret=common_resources.esp_mcp_client_secret,
             # list_devices fans out two reads per device, so the default 10s is not enough for a
             # large home; the fan-out itself is bounded in the tool, not by this timeout.
             mcp_timeout=Duration.seconds(30),
             mcp_binary_path=os.path.join(os.path.dirname(__file__), "..", "..", "..", "build", "mcp_server"),
-            oauth_proxy_binary_path=os.path.join(os.path.dirname(__file__), "..", "..", "..", "build", "mcp_oauth_proxy"),
             mcp_extra_policies=[
                 iam.PolicyStatement(
                     actions=["dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchGetItem"],
@@ -231,50 +217,15 @@ class RMNGCoreStack(Stack):
             ],
             prefix=common_resources.prefix,
         )
-        self.mcp_oauth = McpOAuthConstruct(self, "McpOAuth", mcp_config)
-        common_resources.http_api = self.mcp_oauth.http_api
-
-        # Register the proxy's callback on the espuser registry client. The seeded
-        # mcp-oauth-client starts with NO redirect_uris because its callback
-        # (<MCP_BASE_URL>/oauth2/callback) is only known once this stack resolves the MCP
-        # domain (see SEEDED_OAUTH_CLIENTS in espuser/base_res_constants.py); until it
-        # is registered, /oauth2/authorize rejects the proxy's redirect_uri with 400.
-        # ADD unions into the string set (idempotent, keeps operator-added URIs), and the
-        # condition refuses to conjure a phantom client if seeding has not run. on_update
-        # re-fires whenever the discovered MCP base URL changes, since it is a parameter.
-        mcp_callback_call = cr.AwsSdkCall(
-            service="DynamoDB",
-            action="updateItem",
-            parameters={
-                "TableName": USER_TABLE_NAMES['OAUTH_CLIENTS'],
-                "Key": {"client_id": {"S": mcp_config.mcp_oidc_client_id}},
-                "UpdateExpression": "ADD redirect_uris :uris",
-                "ConditionExpression": "attribute_exists(client_id)",
-                "ExpressionAttributeValues": {
-                    ":uris": {"SS": [f"{self.mcp_oauth.mcp_api.url}/oauth2/callback"]},
-                },
-            },
-            physical_resource_id=cr.PhysicalResourceId.of("mcp-callback-registration"),
-        )
-        mcp_callback_registration = cr.AwsCustomResource(
-            self, "McpCallbackRegistration",
-            on_create=mcp_callback_call,
-            on_update=mcp_callback_call,
-            policy=cr.AwsCustomResourcePolicy.from_statements([
-                iam.PolicyStatement(
-                    actions=["dynamodb:UpdateItem"],
-                    resources=[get_table_arn(USER_TABLE_NAMES['OAUTH_CLIENTS'], region)],
-                ),
-            ]),
-        )
-        mcp_callback_registration.node.default_child.node.default_child.override_logical_id(
-            stable_logical_id("CustomAwsSdk", "mcp-callback-registration"))
+        # The construct id stays McpOAuth, so no resource under it changes logical id.
+        self.mcp_server = McpServerConstruct(self, "McpOAuth", mcp_config)
+        common_resources.http_api = self.mcp_server.http_api
 
         grant_client_resources(
             self, "McpClientResources",
             name="mcp-client-resources",
             table_name=USER_TABLE_NAMES['OAUTH_CLIENTS'],
-            grants=[(client_id, self.mcp_oauth.mcp_api, is_default)
+            grants=[(client_id, self.mcp_server.mcp_api, is_default)
                     for client_id, is_default in seeded_client_grants('mcp')],
         )
 
@@ -310,6 +261,6 @@ class RMNGCoreStack(Stack):
         CfnOutput(self, "BulkNodeSubnetIds", value=self.nodeadmin_core.register_container.container_params["public_subnet_ids"])
         CfnOutput(self, "BulkNodeSecurityGroupId", value=self.nodeadmin_core.register_container.container_params["security_group_id"])
 
-        CfnOutput(self, "McpHttpApiUrl", value=self.mcp_oauth.mcp_api.url)
-        CfnOutput(self, "McpResource", value=self.mcp_oauth.mcp_api.resource, description="RFC 8707 resource a client requests to get an access token for the MCP server")
-        CfnOutput(self, "McpAudiences", value=self.mcp_oauth.mcp_api.audiences, description="Comma-separated audiences the MCP server accepts in an access token")
+        CfnOutput(self, "McpHttpApiUrl", value=self.mcp_server.mcp_api.url)
+        CfnOutput(self, "McpResource", value=self.mcp_server.mcp_api.resource, description="RFC 8707 resource a client requests to get an access token for the MCP server")
+        CfnOutput(self, "McpAudiences", value=self.mcp_server.mcp_api.audiences, description="Comma-separated audiences the MCP server accepts in an access token")

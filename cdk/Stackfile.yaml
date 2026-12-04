@@ -221,18 +221,6 @@ stacks:
         prompt: false
         configurable: false
         description: "RainMaker Home app client ID (leave empty to read from SSM)"
-      EspMcpClientId:
-        value: ${espuser-base.outputs.EspMcpClientId}
-        prompt: false
-        configurable: false
-        description:
-          "ESP User MCP OAuth Client ID (leave empty to read from SSM)"
-      EspMcpClientSecret:
-        value: ${espuser-base.outputs.EspMcpClientSecret}
-        prompt: false
-        configurable: false
-        description:
-          "ESP User MCP OAuth Client Secret (leave empty to read from SSM)"
       EspAdminUserPoolId:
         value: ${espuser-base.outputs.EspAdminUserPoolId}
         prompt: false

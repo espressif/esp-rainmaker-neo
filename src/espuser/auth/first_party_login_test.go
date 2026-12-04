@@ -63,7 +63,7 @@ var _ = Describe("CompleteAuthFlowForFirstPartyLogin, the enterprise OTP add-on'
 		createFlow("fl_otp", "otp-client", auth_flows_db.FlowTTL)
 		redirectTo, setCookie, err := svc.CompleteAuthFlowForFirstPartyLogin(context.Background(), "fl_otp", userID, otpLogin)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(redirectTo).To(MatchRegexp(`^com\.example://callback\?code=[^&]+&state=xyz$`))
+		Expect(redirectTo).To(MatchRegexp(`^com\.example://callback\?code=[^&]+&iss=https%3A%2F%2Fissuer\.test&state=xyz$`))
 		Expect(setCookie).To(HavePrefix(session.CookieName + "="))
 
 		code := strings.TrimPrefix(strings.Split(redirectTo, "&")[0], redirectURI+"?code=")

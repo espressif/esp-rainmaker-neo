@@ -30,7 +30,7 @@ SWAGGER_DIR          = "docs/api"
 PUBLIC_BUCKET_NAME_PREFIX = "rmng-public-assets"
 PUBLIC_BUCKET_REGION  = "us-east-1"
 
-# Redaction is driven entirely by the [visibility:private] marker generate_stack_outputs.py records under PRIVATE_PATHS_KEY; no list of secrets here to fall out of sync with it, which is how EspMcpClientSecret stayed tagged-but-published.
+# Redaction is driven entirely by the [visibility:private] marker generate_stack_outputs.py records under PRIVATE_PATHS_KEY, so there is no second list of secrets here to fall out of step with it.
 from generate_stack_outputs import PRIVATE_MARKER, PRIVATE_PATHS_KEY  # noqa: E402
 
 

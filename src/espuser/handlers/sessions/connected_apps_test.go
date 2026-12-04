@@ -135,6 +135,16 @@ var _ = Describe("DELETE /v1/user/connected-apps/{clientId}", func() {
 		Expect(familyClientIDs(stranger)).To(ConsistOf("their-assistant"))
 	})
 
+	It("disconnects a connector named by its metadata document, whose URL id arrives percent-encoded", func() {
+		const documentURL = "https://app.example.com/oauth/client.json"
+		putOfflineFamily(me, documentURL, "fam_doc")
+
+		resp := call(http.MethodDelete, pathConnectedApps+"/https%3A%2F%2Fapp.example.com%2Foauth%2Fclient.json", tokenFor(me, scope.Sessions, sidMac))
+
+		Expect(resp.StatusCode).To(Equal(http.StatusNoContent))
+		Expect(familyClientIDs(me)).NotTo(ContainElement(documentURL))
+	})
+
 	It("405s a method a resource does not offer (negative)", func() {
 		token := tokenFor(me, scope.Sessions, sidMac)
 		Expect(call(http.MethodDelete, pathConnectedApps, token).StatusCode).To(Equal(http.StatusMethodNotAllowed))

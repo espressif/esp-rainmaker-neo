@@ -25,7 +25,7 @@ The Term column lists the canonical form first, with accepted variants and ident
 | Device (`Devices`, `device_id`) | Logical user-controllable entity (switch, lightbulb, thermostat). One Node has one or more Devices. |
 | Group (`Groups`, `group_id`, `Group ID`) | Grouping of Devices owned/shared by Users. |
 | GVA (`gva`, Google Voice Assistant) | Google Voice Assistant Smart Home integration. Lambda surfaces: `gva-action` (directive handler), `gva-config` (admin configuration). Always uppercase in identifiers and prose. |
-| MCP (`mcp`, Model Context Protocol) | Protocol for AI-agent access to ESP RainMaker Neo. Lambda surfaces: `mcp-server`, `mcp-oauth-proxy`. Always uppercase in identifiers and prose. |
+| MCP (`mcp`, Model Context Protocol) | Protocol for AI-agent access to ESP RainMaker Neo. Lambda surface: `mcp-server`. Always uppercase in identifiers and prose. |
 | MQTT (`mqtt`) | Transport protocol for Node–Cloud communication. Uppercase always. |
 | MQTT Topic | Path used to publish/subscribe (e.g., `node/<node_id>/config`). Topics formatted as inline code. |
 | Node (`Nodes`, `node`, `node_id`; AWS-side: `Thing`, `thing_name`, `ThingName`) | A single ESP32-series chip with identifier and credentials from Cloud. Capitalized when referring to the concept. In AWS IoT primitives this is called a Thing — use `Node` in product/spec/docs/resource names; `Thing` only when invoking AWS IoT APIs directly. Go code may retain `thing_name` for AWS-side identifiers; do not surface `thing` in public APIs, docs, or resource names. |

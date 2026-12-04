@@ -41,7 +41,6 @@ from gsi_infra import GsiInfraCore, GsiReadinessGate, ManagedTable
 from ..handlers.publish_discovery.stack import PublishDiscovery
 from .base_res_constants import (
     HOME_APP_CLIENT_ID,
-    SEEDED_CLIENT_SECRET_ATTRIBUTES,
     SEEDED_OAUTH_CLIENTS,
     USER_COGNITO_DOMAIN_PREFIXES,
     USER_INDEX_NAMES,
@@ -222,7 +221,6 @@ class CreateUserTables(Construct):
             name="espuser-oauth-clients-seed",
             table_name=USER_TABLE_NAMES['OAUTH_CLIENTS'],
             clients=SEEDED_OAUTH_CLIENTS,
-            secret_attributes=SEEDED_CLIENT_SECRET_ATTRIBUTES,
         )
         self.seed_oauth_clients_cr.node.add_dependency(self.oauth_clients_table)
 
@@ -553,16 +551,6 @@ class EspUserBaseStack(Stack):
             description="RainMaker Home app client ID: its browser sign-in uses it and the password API issues to it"
         )
 
-        CfnOutput(self, "EspMcpClientId",
-            value="mcp-oauth-client",
-            description="ESP User MCP OAuth Client ID"
-        )
-
-        CfnOutput(self, "EspMcpClientSecret",
-            value=self.common_base_resources.user_tables.seed_oauth_clients_cr.get_att_string("McpClientSecret"),
-            description="ESP User MCP OAuth Client Secret [visibility:private]"
-        )
-
         CfnOutput(self, "EspAdminCognitoAuthorizerId",
             value=self.admin_base_resources.admin_cognito_authorizer.ref,
             description="ESP Admin Cognito Authorizer ID"
@@ -664,20 +652,6 @@ class EspUserBaseStack(Stack):
             parameter_name=USER_SSM_PARAMETERS['HOME_APP_CLIENT_ID'],
             string_value=HOME_APP_CLIENT_ID,
             description="RainMaker Home app client ID"
-        )
-
-        create_ssm_string_parameter(
-            self, "EspMcpClientIdParameter",
-            parameter_name=USER_SSM_PARAMETERS['ESP_MCP_CLIENT_ID'],
-            string_value="mcp-oauth-client",
-            description="ESP User MCP OAuth Client ID"
-        )
-
-        create_ssm_string_parameter(
-            self, "EspMcpClientSecretParameter",
-            parameter_name=USER_SSM_PARAMETERS['ESP_MCP_CLIENT_SECRET'],
-            string_value=self.common_base_resources.user_tables.seed_oauth_clients_cr.get_att_string("McpClientSecret"),
-            description="ESP User MCP OAuth Client Secret"
         )
 
         create_ssm_string_parameter(

@@ -6,6 +6,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -86,6 +87,38 @@ var _ = Describe("MCP OIDC authenticator", func() {
 		Expect(resolved).To(Equal("user-abc"))
 	})
 
+	Describe("with a required scope", func() {
+		var scoped Authenticator
+		BeforeEach(func() {
+			scoped = NewOIDCAuthenticator(backend.Issuer, []string{mcpDomain}, test_utils.EspUserJWKSParam, func(ctx context.Context, userID string) (UserContext, error) {
+				return stubUser{id: userID, ctx: ctx}, nil
+			}, "smarthome")
+		})
+
+		It("accepts a token whose scope holds it", func() {
+			claims := validAccessClaims()
+			claims["scope"] = "openid email offline_access smarthome"
+			_, err := scoped(context.Background(), requestWith(signToken(oidc.SigningKeyID, claims)))
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		DescribeTable("refuses a token without it, naming the scope to ask for (negative)",
+			func(scope any) {
+				claims := validAccessClaims()
+				if scope != nil {
+					claims["scope"] = scope
+				}
+				_, err := scoped(context.Background(), requestWith(signToken(oidc.SigningKeyID, claims)))
+				var insufficient *InsufficientScopeError
+				Expect(errors.As(err, &insufficient)).To(BeTrue(), "got %v", err)
+				Expect(insufficient.Scopes).To(Equal([]string{"smarthome"}))
+			},
+			Entry("other scopes only", "openid email offline_access"),
+			Entry("a scope that only contains the word", "openid smarthomes"),
+			Entry("no scope claim", nil),
+		)
+	})
+
 	It("rejects a missing Authorization header (negative)", func() {
 		_, err := auth(context.Background(), events.APIGatewayV2HTTPRequest{Headers: map[string]string{}})
 		Expect(err).To(HaveOccurred())
@@ -117,7 +150,7 @@ var _ = Describe("MCP OIDC authenticator", func() {
 			_, err := auth(context.Background(), requestWith(signToken(oidc.SigningKeyID, claims)))
 			Expect(err).To(HaveOccurred())
 		},
-		Entry("the proxy's client id", "mcp-oauth-client"),
+		Entry("a client id", "https://app.example.com/oauth/client.json"),
 		Entry("another of our APIs", "https://api.example.com"),
 	)
 

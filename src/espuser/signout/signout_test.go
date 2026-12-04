@@ -39,7 +39,7 @@ const (
 	appB       = "app-b-client"
 	webApp     = "example-web-app"
 	alexa      = "rainmaker-neo-alexa-client"
-	mcp        = "mcp-oauth-client"
+	mcp        = "https://app.example.com/oauth/client.json"
 	offline    = "openid offline_access"
 	sessionful = "openid"
 )

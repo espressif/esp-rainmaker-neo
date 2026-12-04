@@ -8,7 +8,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
+
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 
 	"github.com/aws/aws-lambda-go/events"
 )
@@ -23,18 +26,20 @@ type registeredTool struct {
 
 // Server is a reusable MCP protocol server.
 type Server struct {
-	Name    string
-	Version string
-	tools   []registeredTool
-	auth    Authenticator
+	Name     string
+	Version  string
+	tools    []registeredTool
+	auth     Authenticator
+	resource ProtectedResource
 }
 
-// NewServer creates a new MCP server with the given name, version, and authenticator.
-func NewServer(name, version string, auth Authenticator) *Server {
+// NewServer creates an MCP server that authenticates with auth and describes itself to clients as resource.
+func NewServer(name, version string, auth Authenticator, resource ProtectedResource) *Server {
 	return &Server{
-		Name:    name,
-		Version: version,
-		auth:    auth,
+		Name:     name,
+		Version:  version,
+		auth:     auth,
+		resource: resource,
 	}
 }
 
@@ -58,6 +63,9 @@ func (s *Server) Tools() []Tool {
 func (s *Server) HandleRequest(ctx context.Context, request events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
 	switch request.RequestContext.HTTP.Method {
 	case http.MethodGet:
+		if s.resource.isMetadataPath(request.RawPath) {
+			return s.resource.metadataResponse(request.RequestContext.DomainName), nil
+		}
 		return JSONRPCUnauthorizedResponse(request, nil, "Unauthorized: authentication required"), nil
 	case http.MethodPost:
 		return s.handleMCPPost(ctx, request)
@@ -120,7 +128,7 @@ func (s *Server) handleMCPPost(ctx context.Context, request events.APIGatewayV2H
 	case "tools/list":
 		user, err := s.auth(ctx, request)
 		if err != nil {
-			return JSONRPCUnauthorizedResponse(request, rpcReq.ID, "Unauthorized: "+err.Error()), nil
+			return authFailure(ctx, request, rpcReq.ID, err), nil
 		}
 		_ = user
 		return s.handleToolsList(rpcReq.ID), nil
@@ -128,12 +136,28 @@ func (s *Server) handleMCPPost(ctx context.Context, request events.APIGatewayV2H
 	case "tools/call":
 		user, err := s.auth(ctx, request)
 		if err != nil {
-			return JSONRPCUnauthorizedResponse(request, rpcReq.ID, "Unauthorized: "+err.Error()), nil
+			return authFailure(ctx, request, rpcReq.ID, err), nil
 		}
 		return s.handleToolsCall(user, rpcReq.ID, rpcReq.Params)
 
 	default:
 		return JSONRPCErrorResponse(rpcReq.ID, -32601, "Method not found: "+rpcReq.Method, nil), nil
+	}
+}
+
+// authFailure answers a token the authenticator refused: 403 naming the scopes when it lacks one, 500 when we could not verify it, otherwise 401 invalid_token. The body never carries the cause, which is logged instead.
+func authFailure(ctx context.Context, request events.APIGatewayV2HTTPRequest, id json.RawMessage, err error) events.APIGatewayV2HTTPResponse {
+	var insufficient *InsufficientScopeError
+	switch {
+	case errors.As(err, &insufficient):
+		rlog.Warn(ctx).Err(err).Msg("mcp: token lacks a required scope")
+		return JSONRPCInsufficientScopeResponse(request, id, insufficient.Scopes)
+	case errors.Is(err, ErrVerifierUnavailable):
+		rlog.Error(ctx).Err(err).Msg("mcp: cannot verify tokens")
+		return JSONRPCInternalErrorResponse(id)
+	default:
+		rlog.Warn(ctx).Err(err).Msg("mcp: token refused")
+		return JSONRPCInvalidTokenResponse(request, id, "Unauthorized: invalid token")
 	}
 }
 

@@ -265,7 +265,7 @@ var _ = Describe("GET /oauth2/authorize", func() {
 			loc, err := url.Parse(resp.Headers["Location"])
 			Expect(err).NotTo(HaveOccurred())
 			Expect(loc.Scheme + "://" + loc.Host + loc.Path).To(Equal(redirectURI))
-			Expect(loc.Query()).To(Equal(url.Values{"error": {code}, "state": {"xyz"}}), "no code is issued")
+			Expect(loc.Query()).To(Equal(url.Values{"error": {code}, "iss": {test_utils.EspUserIssuer}, "state": {"xyz"}}), "no code is issued")
 		},
 		Entry("an unregistered resource", map[string]string{"resource": "https://api.someone-else.example.com"}, oidc.OAuthErrInvalidTarget),
 		Entry("a scope outside the client's allowed set", map[string]string{"scope": "openid admin"}, oidc.OAuthErrInvalidScope),
@@ -769,7 +769,7 @@ var _ = Describe("GET /oauth2/authorize with a session (SSO)", func() {
 		resp, err := handleAuthorizeRequest(context.Background(), getRequest(pathAuthorize, validQuery(map[string]string{"prompt": "none"})))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.StatusCode).To(Equal(http.StatusFound))
-		Expect(resp.Headers["Location"]).To(Equal(redirectURI + "?error=login_required&state=xyz"))
+		Expect(resp.Headers["Location"]).To(Equal(redirectURI + "?error=login_required&iss=https%3A%2F%2Fissuer.test&state=xyz"))
 
 		// prompt=none is what a client can send on every page load, so its cost is pinned: the registry read and the flow write, and no sessions read or providers Scan.
 		profile := backend.DBMock.ProfileGet()
@@ -838,7 +838,7 @@ var _ = Describe("GET /oauth2/authorize with a session (SSO)", func() {
 			Expect(resp.Headers["Location"]).To(location)
 		},
 		Entry("the session's own subject", "user-sso-8", ContainSubstring("code=")),
-		Entry("someone else, which drops the session rather than switching users (negative)", "someone-else", Equal(redirectURI+"?error=login_required&state=xyz")),
+		Entry("someone else, which drops the session rather than switching users (negative)", "someone-else", Equal(redirectURI+"?error=login_required&iss=https%3A%2F%2Fissuer.test&state=xyz")),
 	)
 })
 
@@ -1006,7 +1006,7 @@ var _ = Describe("GET /oauth2/federation/callback establishes the session", func
 				prepare()
 				resp := cancel(upstreamErr)
 				Expect(resp.StatusCode).To(Equal(http.StatusFound))
-				Expect(resp.Headers["Location"]).To(Equal(redirectURI + "?error=access_denied&state=xyz"))
+				Expect(resp.Headers["Location"]).To(Equal(redirectURI + "?error=access_denied&iss=https%3A%2F%2Fissuer.test&state=xyz"))
 				Expect(flowLive()).To(BeFalse())
 			},
 			Entry("the only enabled provider", oidc.OAuthErrAccessDenied, func() { addProvider("up", identity_providers_db.TypeOIDC, ""); addClient(nil) }),
@@ -1100,7 +1100,7 @@ var _ = Describe("GET /oauth2/federation/callback establishes the session", func
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(resp.StatusCode).To(Equal(http.StatusFound))
-		Expect(resp.Headers["Location"]).To(MatchRegexp(`^com\.example://callback\?code=[^&]+&state=xyz$`))
+		Expect(resp.Headers["Location"]).To(MatchRegexp(`^com\.example://callback\?code=[^&]+&iss=https%3A%2F%2Fissuer\.test&state=xyz$`))
 		Expect(resp.Headers["Referrer-Policy"]).To(Equal("no-referrer"), "the code in Location must not leak to the client's page as a Referer")
 		Expect(resp.Headers["Cache-Control"]).To(Equal("no-store"))
 		cookieValue := strings.SplitN(strings.SplitN(resp.Headers["Set-Cookie"], ";", 2)[0], "=", 2)[1]
@@ -1368,7 +1368,7 @@ var _ = Describe("allowed_providers is enforced, not decorative", func() {
 			})), sessionVia("personal"))
 			resp, err := handleAuthorizeRequest(context.Background(), req)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(resp.Headers["Location"]).To(Equal(redirectURI + "?error=login_required&state=xyz"))
+			Expect(resp.Headers["Location"]).To(Equal(redirectURI + "?error=login_required&iss=https%3A%2F%2Fissuer.test&state=xyz"))
 		})
 
 		It("shortcuts normally on a session from a provider the client allows, and rolls the cookie", func() {
@@ -1515,10 +1515,10 @@ var _ = Describe("consent for a client we do not ship", func() {
 		Entry("a client we ship", validQuery(nil), HavePrefix(redirectURI+"?code=")),
 		Entry("a client we ship that sent prompt=consent", validQuery(map[string]string{"prompt": "consent"}), Equal(pathConsent)),
 		Entry("prompt=none for a client we do not ship, which cannot show a screen (negative)",
-			thirdPartyQuery(map[string]string{"prompt": "none"}), Equal(thirdPartyCB+"?error=consent_required&state=xyz")),
+			thirdPartyQuery(map[string]string{"prompt": "none"}), Equal(thirdPartyCB+"?error=consent_required&iss=https%3A%2F%2Fissuer.test&state=xyz")),
 		Entry("a client we ship asking for offline_access", validQuery(map[string]string{"scope": "openid email offline_access"}), Equal(pathConsent)),
 		Entry("prompt=none from a client we ship asking for offline_access (negative)",
-			validQuery(map[string]string{"scope": "openid email offline_access", "prompt": "none"}), Equal(redirectURI+"?error=consent_required&state=xyz")),
+			validQuery(map[string]string{"scope": "openid email offline_access", "prompt": "none"}), Equal(redirectURI+"?error=consent_required&iss=https%3A%2F%2Fissuer.test&state=xyz")),
 	)
 
 	It("describes the app, the account and what is asked for on the consent screen", func() {
@@ -1532,7 +1532,7 @@ var _ = Describe("consent for a client we do not ship", func() {
 		data := pageDataFrom(resp.Body)
 		Expect(data.FlowID).To(Equal(flowID), "the page sends it back with the answer")
 		Expect(data.Client).To(Equal(clientData{Name: "Third Party App", LogoURI: "data:image/png;base64,iVBORw0KGgo="}))
-		Expect(data.Consent).To(Equal(&consentData{Username: "person@example.com", Scopes: []string{"openid", "email"}}))
+		Expect(data.Consent).To(Equal(&consentData{Username: "person@example.com", Scopes: []string{"openid", "email"}, RedirectURI: "https://third.example/cb"}), "consent shows where Allow sends the browser")
 	})
 
 	DescribeTable("gives the consent screen the restart link, stage prefix included, so the page never guesses one",
@@ -1553,21 +1553,21 @@ var _ = Describe("consent for a client we do not ship", func() {
 			ctx := context.Background()
 			svc, err := auth.NewOAuthUserAuthService(ctx)
 			Expect(err).NotTo(HaveOccurred())
-			flowID, client, skipConsent, err := svc.StartAuthFlow(ctx, auth.AuthorizeRequest{
+			started, err := svc.StartAuthFlow(ctx, auth.AuthorizeRequest{
 				ClientID: query["client_id"], RedirectURI: query["redirect_uri"], Scope: query["scope"], State: query["state"],
 				CodeChallenge: query["code_challenge"], CodeChallengeMethod: query["code_challenge_method"],
 			})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skipConsent).To(Equal(stored))
-			flow, err := flowsDB.GetFlow(flowID)
+			Expect(started.SkipConsent).To(Equal(stored))
+			flow, err := flowsDB.GetFlow(started.ID)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(flow.SkipConsent).To(Equal(skipConsent))
+			Expect(flow.SkipConsent).To(Equal(started.SkipConsent))
 
 			// The opposite of what the client implies: only a value the shortcut recomputed from the client would ignore it.
 			cookie := establishSession("user-consent", time.Now().Unix())
 			resp, done := sessionShortCircuit(ctx, AuthorizeSessionRequest{
 				Request: withCookie(getRequest(pathAuthorize, query), cookie), Svc: svc, Query: query,
-				FlowID: flowID, Client: client, SkipConsent: !skipConsent,
+				Flow: &auth.StartedFlow{ID: started.ID, Client: started.Client, Scope: started.Scope, SkipConsent: !started.SkipConsent},
 			})
 			Expect(done).To(BeTrue())
 			Expect(resp.Headers["Location"]).To(location)
@@ -1615,7 +1615,7 @@ var _ = Describe("consent for a client we do not ship", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
 		Expect(resp.Headers["Cache-Control"]).To(Equal("no-store"))
-		Expect(resp.Body).To(MatchJSON(`{"redirect_to":"` + thirdPartyCB + `?error=access_denied&state=xyz"}`))
+		Expect(resp.Body).To(MatchJSON(`{"redirect_to":"` + thirdPartyCB + `?error=access_denied&iss=https%3A%2F%2Fissuer.test&state=xyz"}`))
 
 		_, err = flowsDB.GetFlow(flowID)
 		Expect(err).To(MatchError(auth_flows_db.ErrFlowNotFound))

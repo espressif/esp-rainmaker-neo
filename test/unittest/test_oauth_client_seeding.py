@@ -17,6 +17,10 @@ from botocore.exceptions import ClientError
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../cdk/apps"))
 import _bootstrap  # noqa: E402,F401  puts the repo root and cdk/utils on the path
 
+from src.espuser.stacks.base_res_constants import (
+    CIMD_CLIENT_SETTINGS_ID,  # noqa: E402
+)
+
 NEO = "https://neo.example.com/prod"
 NEO_EXECUTE_API = "https://abc123.execute-api.us-east-1.amazonaws.com/prod"
 ESPUSER = "https://user.example.com/prod"
@@ -122,21 +126,17 @@ def seed(monkeypatch):
     """Runs the client seed handler against a fake registry; returns the CloudFormation status. Seeds what espuser-base declares unless given a stack's own clients."""
     sent = []
     from app_common import _SEED_OAUTH_CLIENTS_CODE
-    from src.espuser.stacks.base_res_constants import (
-        SEEDED_CLIENT_SECRET_ATTRIBUTES,
-        SEEDED_OAUTH_CLIENTS,
-    )
+    from src.espuser.stacks.base_res_constants import SEEDED_OAUTH_CLIENTS
     monkeypatch.setenv("TABLE_NAME", "espuser-oauth-clients")
 
-    def run(table, ssm=None, clients=SEEDED_OAUTH_CLIENTS, secret_params=None, secret_attributes=SEEDED_CLIENT_SECRET_ATTRIBUTES):
+    def run(table, ssm=None, clients=SEEDED_OAUTH_CLIENTS, secret_params=None):
         monkeypatch.setenv("SEEDED_CLIENTS", json.dumps(clients))
         monkeypatch.setenv("SECRET_PARAMS", json.dumps(secret_params or {}))
-        monkeypatch.setenv("SECRET_ATTRIBUTES", json.dumps(secret_attributes))
         namespace = {}
         exec(_SEED_OAUTH_CLIENTS_CODE, namespace)
         namespace["_table"] = lambda: table
         namespace["_ssm"] = lambda: ssm or FakeSSM()
-        namespace["send"] = lambda event, ctx, status, data=None: sent.append(status)
+        namespace["send"] = lambda event, ctx, status: sent.append(status)
         namespace["handler"]({"RequestType": "Update"}, None)
         return sent[-1]
 
@@ -196,11 +196,11 @@ def test_a_row_changed_by_someone_else_is_reread_and_both_changes_kept(grant):
 def test_a_client_an_operator_deleted_is_skipped_and_the_rest_granted(grant):
     """Negative: a missing row is reported, never re-created without its secret."""
     table = FakeClientsTable({"client_id": "va-client"})
-    status, data = grant(table, [_grant("mcp-oauth-client", NEO, True), _grant("va-client", NEO, True)])
+    status, data = grant(table, [_grant("deleted-client", NEO, True), _grant("va-client", NEO, True)])
     assert status == "SUCCESS"
-    assert "mcp-oauth-client" not in table.rows
+    assert "deleted-client" not in table.rows
     assert table.rows["va-client"]["allowed_resources"] == [NEO]
-    assert data["Skipped"] == "mcp-oauth-client"
+    assert data["Skipped"] == "deleted-client"
 
 
 def test_an_unresolved_resource_fails_the_deploy_without_writing(grant):
@@ -224,7 +224,7 @@ def test_the_seed_leaves_an_existing_user_pool_client_and_va_client_row_as_it_is
                         "allowed_resources": [NEO, ESPUSER], "default_resource": NEO}
     va_client = {"client_id": "va-client", "client_type": "confidential", "secret": "s1",
                  "redirect_uris": {"https://layla.amazon.com/api/skill/link/X"}, "allowed_resources": [NEO], "default_resource": NEO}
-    table = FakeClientsTable(user_pool_client, va_client, {"client_id": "mcp-oauth-client", "secret": "s2"})
+    table = FakeClientsTable(user_pool_client, va_client, {"client_id": SETTINGS})
     assert seed(table) == "SUCCESS"
     assert (table.rows["user-pool-client"], table.rows["va-client"]) == (user_pool_client, va_client)
 
@@ -232,7 +232,7 @@ def test_the_seed_leaves_an_existing_user_pool_client_and_va_client_row_as_it_is
 def test_the_seed_fills_a_field_an_existing_client_lacks(seed):
     table = FakeClientsTable(
         {"client_id": "rainmaker-neo-home-app-client", "client_type": "public", "client_name": "RainMaker Home"},
-        {"client_id": "mcp-oauth-client", "secret": "s2"})
+        {"client_id": SETTINGS})
     assert seed(table) == "SUCCESS"
     assert table.rows["rainmaker-neo-home-app-client"]["first_party"] is True
 
@@ -240,16 +240,16 @@ def test_the_seed_fills_a_field_an_existing_client_lacks(seed):
 def test_a_home_app_deployed_before_application_type_becomes_native(seed):
     table = FakeClientsTable(
         {"client_id": "rainmaker-neo-home-app-client", "client_type": "public", "client_name": "RainMaker Home"},
-        {"client_id": "mcp-oauth-client", "secret": "s2"})
+        {"client_id": SETTINGS})
     assert seed(table) == "SUCCESS"
-    assert (table.rows["rainmaker-neo-home-app-client"]["application_type"], table.rows["mcp-oauth-client"]["application_type"]) == ("native", "web")
+    assert (table.rows["rainmaker-neo-home-app-client"]["application_type"], table.rows[SETTINGS]["application_type"]) == ("native", "web")
 
 
 def test_a_home_app_row_without_a_logo_gets_the_app_icon(seed):
     from src.espuser.stacks.base_res_constants import HOME_APP_LOGO_URI
     table = FakeClientsTable(
         {"client_id": "rainmaker-neo-home-app-client", "client_type": "public", "client_name": "RainMaker Home"},
-        {"client_id": "mcp-oauth-client", "secret": "s2"})
+        {"client_id": SETTINGS})
     assert seed(table) == "SUCCESS"
     assert table.rows["rainmaker-neo-home-app-client"]["logo_uri"] == HOME_APP_LOGO_URI
 
@@ -258,7 +258,7 @@ def test_a_logo_an_operator_set_on_the_home_app_is_kept(seed):
     own = "data:image/png;base64,iVBORw0KGgo="
     table = FakeClientsTable(
         {"client_id": "rainmaker-neo-home-app-client", "client_type": "public", "client_name": "RainMaker Home", "logo_uri": own},
-        {"client_id": "mcp-oauth-client", "secret": "s2"})
+        {"client_id": SETTINGS})
     assert seed(table) == "SUCCESS"
     assert table.rows["rainmaker-neo-home-app-client"]["logo_uri"] == own
 
@@ -281,13 +281,10 @@ def test_the_seed_lambda_environment_stays_under_lambdas_4_kb_limit():
     from aws_cdk.assertions import Template
 
     from app_common import seed_oauth_clients
-    from src.espuser.stacks.base_res_constants import (
-        SEEDED_CLIENT_SECRET_ATTRIBUTES,
-        SEEDED_OAUTH_CLIENTS,
-    )
+    from src.espuser.stacks.base_res_constants import SEEDED_OAUTH_CLIENTS
     stack = Stack(App(), "Seed", env=Environment(account="123456789012", region="us-east-1"))
     seed_oauth_clients(stack, "SeedOAuthClients", name="espuser-oauth-clients-seed", table_name="espuser-oauth-clients",
-                       clients=SEEDED_OAUTH_CLIENTS, secret_attributes=SEEDED_CLIENT_SECRET_ATTRIBUTES)
+                       clients=SEEDED_OAUTH_CLIENTS)
     (function,) = Template.from_stack(stack).find_resources("AWS::Lambda::Function").values()
     variables = function["Properties"]["Environment"]["Variables"]
     assert sum(len(k) + len(v) for k, v in variables.items()) <= 4 * 1024
@@ -323,57 +320,57 @@ def test_only_the_home_app_is_declared_native():
 
 
 def test_the_seed_never_overwrites_what_an_operator_set(seed):
-    edited = {"client_id": "mcp-oauth-client", "client_name": "MCP only", "client_type": "confidential", "secret": "kept",
-              "redirect_uris": {"https://mcp.example.com/oauth2/callback"},
+    edited = {"client_id": SETTINGS, "client_name": "Connectors", "client_type": "public", "allowed_providers": ["google"],
               "allowed_resources": [NEO], "default_resource": NEO}
     table = FakeClientsTable(dict(edited))
     assert seed(table) == "SUCCESS"
-    assert {k: table.rows["mcp-oauth-client"][k] for k in edited} == edited
+    assert {k: table.rows[SETTINGS][k] for k in edited} == edited
 
 
 def test_the_seed_never_puts_back_scopes_an_operator_removed_from_a_client_that_declares_none(seed):
     """Negative: the Home app declares no scopes, so its narrowed list and updated_at stay as the operator left them."""
     edited = {"client_id": "rainmaker-neo-home-app-client", "client_type": "public", "client_name": "RainMaker Home", "scopes": ["openid"], "updated_at": 1}
-    table = FakeClientsTable(dict(edited), {"client_id": "mcp-oauth-client", "secret": "s2"})
+    table = FakeClientsTable(dict(edited), {"client_id": SETTINGS})
     assert seed(table) == "SUCCESS"
     row = table.rows["rainmaker-neo-home-app-client"]
     assert (row["scopes"], row["updated_at"]) == (["openid"], 1)
 
 
-MCP_SCOPES = ["openid", "email", "phone", "profile", "offline_access"]
+SETTINGS = CIMD_CLIENT_SETTINGS_ID
+SETTINGS_SCOPES = ["openid", "email", "phone", "profile", "offline_access", "smarthome"]
 
 
 def test_an_existing_client_gains_the_declared_scopes_it_lacks(seed):
-    table = FakeClientsTable({"client_id": "mcp-oauth-client", "secret": "s2", "scopes": ["openid", "email", "phone", "profile"], "updated_at": 1})
+    table = FakeClientsTable({"client_id": SETTINGS, "scopes": ["openid", "email", "phone", "profile"], "updated_at": 1})
     assert seed(table) == "SUCCESS"
-    row = table.rows["mcp-oauth-client"]
-    assert row["scopes"] == MCP_SCOPES
+    row = table.rows[SETTINGS]
+    assert row["scopes"] == SETTINGS_SCOPES
     assert row["updated_at"] > 1
 
 
 def test_an_operators_extra_scope_is_never_removed(seed):
     """Negative: the seed only adds, keeping the stored order."""
-    table = FakeClientsTable({"client_id": "mcp-oauth-client", "secret": "s2", "scopes": ["account:sessions", "openid"], "updated_at": 1})
+    table = FakeClientsTable({"client_id": SETTINGS, "scopes": ["account:sessions", "openid"], "updated_at": 1})
     assert seed(table) == "SUCCESS"
-    assert table.rows["mcp-oauth-client"]["scopes"] == ["account:sessions", "openid", "email", "phone", "profile", "offline_access"]
+    assert table.rows[SETTINGS]["scopes"] == ["account:sessions", "openid", "email", "phone", "profile", "offline_access", "smarthome"]
 
 
 def test_a_row_without_scopes_gets_the_declared_list(seed):
-    table = FakeClientsTable({"client_id": "mcp-oauth-client", "secret": "s2"})
+    table = FakeClientsTable({"client_id": SETTINGS})
     assert seed(table) == "SUCCESS"
-    assert table.rows["mcp-oauth-client"]["scopes"] == MCP_SCOPES
+    assert table.rows[SETTINGS]["scopes"] == SETTINGS_SCOPES
 
 
 def test_a_row_with_an_empty_scope_list_gets_the_declared_list(seed):
-    table = FakeClientsTable({"client_id": "mcp-oauth-client", "secret": "s2", "scopes": [], "updated_at": 1})
+    table = FakeClientsTable({"client_id": SETTINGS, "scopes": [], "updated_at": 1})
     assert seed(table) == "SUCCESS"
-    assert table.rows["mcp-oauth-client"]["scopes"] == MCP_SCOPES
+    assert table.rows[SETTINGS]["scopes"] == SETTINGS_SCOPES
 
 
 def test_a_row_holding_every_declared_scope_is_not_rewritten(seed):
-    table = FakeClientsTable({"client_id": "mcp-oauth-client", "secret": "s2", "scopes": MCP_SCOPES + ["account:sessions"], "updated_at": 1})
+    table = FakeClientsTable({"client_id": SETTINGS, "scopes": SETTINGS_SCOPES + ["account:sessions"], "updated_at": 1})
     assert seed(table) == "SUCCESS"
-    assert (table.rows["mcp-oauth-client"]["scopes"], table.rows["mcp-oauth-client"]["updated_at"]) == (MCP_SCOPES + ["account:sessions"], 1)
+    assert (table.rows[SETTINGS]["scopes"], table.rows[SETTINGS]["updated_at"]) == (SETTINGS_SCOPES + ["account:sessions"], 1)
 
 
 def test_scopes_changed_while_the_seed_runs_fail_the_deploy_rather_than_dropping_the_change(seed):
@@ -381,13 +378,13 @@ def test_scopes_changed_while_the_seed_runs_fail_the_deploy_rather_than_dropping
     def edit(row):
         row["scopes"].append("account:sessions")
         row["updated_at"] += 1
-    table = FakeClientsTable({"client_id": "mcp-oauth-client", "secret": "s2", "scopes": ["openid"], "updated_at": 1}, before_update=edit)
+    table = FakeClientsTable({"client_id": SETTINGS, "scopes": ["openid"], "updated_at": 1}, before_update=edit)
     assert seed(table) == "FAILED"
-    assert table.rows["mcp-oauth-client"]["scopes"] == ["openid", "account:sessions"]
+    assert table.rows[SETTINGS]["scopes"] == ["openid", "account:sessions"]
 
 
 def test_only_the_assistants_close_sign_up_and_a_closed_sign_up_reaches_an_existing_row(seed):
-    """Negative: the Home app and MCP declare nothing, so their sign-in pages keep account creation; an assistant row made before the field gains false, and an admin's own choice is kept."""
+    """Negative: the Home app and the metadata-document shared settings declare nothing, so their sign-in pages keep account creation; an assistant row made before the field gains false, and an admin's own choice is kept."""
     from src.espuser.stacks.base_res_constants import SEEDED_OAUTH_CLIENTS
     from src.rmneo.stacks import base_res_constants as rmng
     assistants = [rmng.ALEXA_OAUTH_CLIENT, rmng.GVA_OAUTH_CLIENT, rmng.SMART_THINGS_OAUTH_CLIENT]
@@ -401,20 +398,23 @@ def test_only_the_assistants_close_sign_up_and_a_closed_sign_up_reaches_an_exist
         if stored is not None:
             row["allow_sign_up"] = stored
         table = FakeClientsTable(row)
-        assert seed(table, FakeSSM(), clients=[alexa], secret_params={alexa["client_id"]: param}, secret_attributes={}) == "SUCCESS"
+        assert seed(table, FakeSSM(), clients=[alexa], secret_params={alexa["client_id"]: param}) == "SUCCESS"
         assert table.rows[alexa["client_id"]]["allow_sign_up"] is expected
 
 
-def test_only_the_smart_home_assistants_are_declared_with_smarthome():
-    """Negative: the Home app and the MCP connector control no devices through an assistant link, so neither asks for smarthome."""
-    from src.espuser.stacks.base_res_constants import SEEDED_OAUTH_CLIENTS
+def test_only_the_assistants_and_the_metadata_document_settings_are_declared_with_smarthome():
+    """Negative: the Home app is the person's own app, so its consent never asks; the assistants and MCP agents control devices and say so."""
+    from src.espuser.stacks.base_res_constants import (
+        CIMD_CLIENT_SETTINGS_ID,
+        SEEDED_OAUTH_CLIENTS,
+    )
     from src.rmneo.stacks import base_res_constants as rmng
     assistants = [rmng.ALEXA_OAUTH_CLIENT, rmng.GVA_OAUTH_CLIENT, rmng.SMART_THINGS_OAUTH_CLIENT]
     declared = {c["client_id"]: c.get("scopes", []) for c in SEEDED_OAUTH_CLIENTS + assistants}
-    assert {cid for cid, scopes in declared.items() if "smarthome" in scopes} == {c["client_id"] for c in assistants}
+    assert {cid for cid, scopes in declared.items() if "smarthome" in scopes} == {c["client_id"] for c in assistants} | {CIMD_CLIENT_SETTINGS_ID}
 
 
-def test_only_the_assistants_and_mcp_are_declared_with_offline_access():
+def test_only_the_assistants_and_the_metadata_document_settings_are_declared_with_offline_access():
     """Negative: the Home app signs in through a browser session, so its grants end with that session."""
     from src.espuser.stacks.base_res_constants import (
         HOME_APP_CLIENT_ID,
@@ -426,9 +426,12 @@ def test_only_the_assistants_and_mcp_are_declared_with_offline_access():
 
 
 def test_the_seed_fails_on_a_confidential_client_with_no_secret(seed):
-    """Negative: a stale row would otherwise surface an empty secret to the MCP proxy."""
-    table = FakeClientsTable({"client_id": "mcp-oauth-client", "client_type": "confidential"})
-    assert seed(table) == "FAILED"
+    """Negative: a stale row would otherwise hand an empty secret to the assistant's SSM parameter."""
+    from src.rmneo.stacks import base_res_constants as rmng
+    alexa = rmng.ALEXA_OAUTH_CLIENT
+    table, ssm = FakeClientsTable({"client_id": alexa["client_id"], "client_type": "confidential"}), FakeSSM()
+    assert seed(table, ssm, clients=[alexa], secret_params={alexa["client_id"]: rmng.VOICE_ASSISTANT_CLIENT_SECRET_PARAMS[alexa["client_id"]]}) == "FAILED"
+    assert ssm.params == {}
 
 
 def test_the_seed_creates_the_home_app_as_a_public_first_party_client(seed):
@@ -455,7 +458,7 @@ def test_an_assistant_stack_creates_its_own_confidential_client_and_hands_over_o
     client = getattr(rmng, client_name)
     client_id, param = client["client_id"], rmng.VOICE_ASSISTANT_CLIENT_SECRET_PARAMS[client["client_id"]]
     table, ssm = FakeClientsTable(), FakeSSM()
-    assert seed(table, ssm, clients=[client], secret_params={client_id: param}, secret_attributes={}) == "SUCCESS"
+    assert seed(table, ssm, clients=[client], secret_params={client_id: param}) == "SUCCESS"
     assert set(table.rows) == {client_id}
     row = table.rows[client_id]
     assert (row["client_type"], row["application_type"], bool(row["secret"]), row.get("first_party")) == ("confidential", "web", True, None)
@@ -522,10 +525,9 @@ def test_espuser_seeds_neither_user_pool_client_nor_va_client():
     """Negative: the password API issues to the Home app and each assistant has its own client, so neither is declared, granted or handed a secret."""
     from src.espuser.stacks.base_res_constants import (
         SEEDED_CLIENT_APIS,
-        SEEDED_CLIENT_SECRET_ATTRIBUTES,
         SEEDED_OAUTH_CLIENTS,
     )
-    declared = {c["client_id"] for c in SEEDED_OAUTH_CLIENTS} | set(SEEDED_CLIENT_APIS) | set(SEEDED_CLIENT_SECRET_ATTRIBUTES)
+    declared = {c["client_id"] for c in SEEDED_OAUTH_CLIENTS} | set(SEEDED_CLIENT_APIS)
     assert not declared & {"user-pool-client", "va-client"}
 
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,15 +69,14 @@ const (
 
 var (
 	SupportedResponseTypes = []string{ResponseTypeCode}
-	// What this authorization server implements, advertised in discovery and enforced at
-	// client registration. Not every OAuth surface in the tree supports all of them -- the
-	// MCP proxy is its own authorization server and publishes its own, narrower list.
+	// What this authorization server implements, advertised in discovery and enforced at client registration.
 	SupportedGrantTypes  = []string{GrantAuthorizationCode, GrantRefreshToken, GrantClientCredentials}
 	SupportedPKCEMethods = []string{PKCEMethodS256}
 
-	SupportedTokenEndpointAuthMethods = []string{TokenAuthBasic, TokenAuthPost}
+	// A public client, a metadata-document client among them, authenticates with none (RFC 6749 s2.1); a client that finds none advertised assumes it needs a secret.
+	SupportedTokenEndpointAuthMethods = []string{TokenAuthBasic, TokenAuthPost, TokenAuthNone}
 
-	SupportedRevocationEndpointAuthMethods = []string{TokenAuthBasic}
+	SupportedRevocationEndpointAuthMethods = []string{TokenAuthBasic, TokenAuthNone}
 
 	SupportedScopes = []string{scopeOpenID, scopeEmail, scopeProfile, scopePhone, scopeSessions, scopeOfflineAccess}
 
@@ -141,6 +141,10 @@ type OIDCProviderMetadata struct {
 	CodeChallengeMethodsSupported          []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethodsSupported      []string `json:"token_endpoint_auth_methods_supported"`
 	RevocationEndpointAuthMethodsSupported []string `json:"revocation_endpoint_auth_methods_supported"`
+	// ClientIDMetadataDocumentSupported tells a client it may use its metadata document URL as its client_id (draft-ietf-oauth-client-id-metadata-document s8).
+	ClientIDMetadataDocumentSupported bool `json:"client_id_metadata_document_supported"`
+	// AuthorizationResponseIssParameterSupported is RFC 9207 s3: every authorization response carries iss.
+	AuthorizationResponseIssParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
 }
 
 type AuthServerMetadata struct {
@@ -163,29 +167,35 @@ type AuthServerMetadata struct {
 	CodeChallengeMethodsSupported          []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethodsSupported      []string `json:"token_endpoint_auth_methods_supported"`
 	RevocationEndpointAuthMethodsSupported []string `json:"revocation_endpoint_auth_methods_supported"`
+	// ClientIDMetadataDocumentSupported tells a client it may use its metadata document URL as its client_id (draft-ietf-oauth-client-id-metadata-document s8).
+	ClientIDMetadataDocumentSupported bool `json:"client_id_metadata_document_supported"`
+	// AuthorizationResponseIssParameterSupported is RFC 9207 s3: every authorization response carries iss.
+	AuthorizationResponseIssParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
 }
 
 func BuildOIDCMetadata(issuer, apiBase string) OIDCProviderMetadata {
 	issuer = strings.TrimRight(issuer, "/")
 	apiBase = strings.TrimRight(apiBase, "/")
 	return OIDCProviderMetadata{
-		Issuer:                                 issuer,
-		AuthorizationEndpoint:                  apiBase + authorizePath,
-		TokenEndpoint:                          apiBase + tokenPath,
-		UserinfoEndpoint:                       apiBase + userinfoPath,
-		RevocationEndpoint:                     apiBase + revokePath,
-		EndSessionEndpoint:                     apiBase + logoutPath,
-		JWKSURI:                                issuer + JWKSPath,
-		ResponseTypesSupported:                 SupportedResponseTypes,
-		GrantTypesSupported:                    SupportedGrantTypes,
-		ResourceIndicatorsSupported:            true,
-		SubjectTypesSupported:                  []string{"public"},
-		IDTokenSigningAlgValuesSupported:       []string{jwtutil.SigningAlg},
-		ScopesSupported:                        SupportedScopes,
-		ClaimsSupported:                        SupportedClaims,
-		CodeChallengeMethodsSupported:          SupportedPKCEMethods,
-		TokenEndpointAuthMethodsSupported:      SupportedTokenEndpointAuthMethods,
-		RevocationEndpointAuthMethodsSupported: SupportedRevocationEndpointAuthMethods,
+		Issuer:                                     issuer,
+		AuthorizationEndpoint:                      apiBase + authorizePath,
+		TokenEndpoint:                              apiBase + tokenPath,
+		UserinfoEndpoint:                           apiBase + userinfoPath,
+		RevocationEndpoint:                         apiBase + revokePath,
+		EndSessionEndpoint:                         apiBase + logoutPath,
+		JWKSURI:                                    issuer + JWKSPath,
+		ResponseTypesSupported:                     SupportedResponseTypes,
+		GrantTypesSupported:                        SupportedGrantTypes,
+		ResourceIndicatorsSupported:                true,
+		SubjectTypesSupported:                      []string{"public"},
+		IDTokenSigningAlgValuesSupported:           []string{jwtutil.SigningAlg},
+		ScopesSupported:                            SupportedScopes,
+		ClaimsSupported:                            SupportedClaims,
+		CodeChallengeMethodsSupported:              SupportedPKCEMethods,
+		TokenEndpointAuthMethodsSupported:          SupportedTokenEndpointAuthMethods,
+		RevocationEndpointAuthMethodsSupported:     SupportedRevocationEndpointAuthMethods,
+		ClientIDMetadataDocumentSupported:          true,
+		AuthorizationResponseIssParameterSupported: true,
 	}
 }
 
@@ -193,19 +203,21 @@ func BuildAuthServerMetadata(issuer, apiBase string) AuthServerMetadata {
 	issuer = strings.TrimRight(issuer, "/")
 	apiBase = strings.TrimRight(apiBase, "/")
 	return AuthServerMetadata{
-		Issuer:                                 issuer,
-		AuthorizationEndpoint:                  apiBase + authorizePath,
-		TokenEndpoint:                          apiBase + tokenPath,
-		RevocationEndpoint:                     apiBase + revokePath,
-		EndSessionEndpoint:                     apiBase + logoutPath,
-		JWKSURI:                                issuer + JWKSPath,
-		ResponseTypesSupported:                 SupportedResponseTypes,
-		GrantTypesSupported:                    SupportedGrantTypes,
-		ResourceIndicatorsSupported:            true,
-		ScopesSupported:                        SupportedScopes,
-		CodeChallengeMethodsSupported:          SupportedPKCEMethods,
-		TokenEndpointAuthMethodsSupported:      SupportedTokenEndpointAuthMethods,
-		RevocationEndpointAuthMethodsSupported: SupportedRevocationEndpointAuthMethods,
+		Issuer:                                     issuer,
+		AuthorizationEndpoint:                      apiBase + authorizePath,
+		TokenEndpoint:                              apiBase + tokenPath,
+		RevocationEndpoint:                         apiBase + revokePath,
+		EndSessionEndpoint:                         apiBase + logoutPath,
+		JWKSURI:                                    issuer + JWKSPath,
+		ResponseTypesSupported:                     SupportedResponseTypes,
+		GrantTypesSupported:                        SupportedGrantTypes,
+		ResourceIndicatorsSupported:                true,
+		ScopesSupported:                            SupportedScopes,
+		CodeChallengeMethodsSupported:              SupportedPKCEMethods,
+		TokenEndpointAuthMethodsSupported:          SupportedTokenEndpointAuthMethods,
+		RevocationEndpointAuthMethodsSupported:     SupportedRevocationEndpointAuthMethods,
+		ClientIDMetadataDocumentSupported:          true,
+		AuthorizationResponseIssParameterSupported: true,
 	}
 }
 
@@ -277,20 +289,25 @@ func OAuthUnauthorizedResp() events.APIGatewayProxyResponse {
 	return resp
 }
 
-// ErrorRedirectURL is the client's redirect carrying an RFC 6749 s4.1.2.1 error and its state.
-func ErrorRedirectURL(redirectURI, errCode, state string) string {
-	q := url.Values{}
-	q.Set("error", errCode)
+// AuthorizationResponseURL is the client's redirect carrying an authorization response, its state and the issuer that sent it, so a client that talks to several servers can tell whose code or error it holds (RFC 9207 s2): ("https://app.example.com/cb", "https://sso.example.com", {code: c}, "s") -> "https://app.example.com/cb?code=c&iss=https%3A%2F%2Fsso.example.com&state=s".
+func AuthorizationResponseURL(redirectURI, issuer string, params url.Values, state string) string {
+	response := maps.Clone(params)
 	if state != "" {
-		q.Set("state", state)
+		response.Set("state", state)
 	}
-	return AppendQuery(redirectURI, q)
+	response.Set("iss", strings.TrimRight(issuer, "/"))
+	return AppendQuery(redirectURI, response)
 }
 
-func OAuthErrorRedirect(redirectURI, errCode, state string) events.APIGatewayProxyResponse {
+// ErrorRedirectURL is the client's redirect carrying an RFC 6749 s4.1.2.1 error.
+func ErrorRedirectURL(redirectURI, issuer, errCode, state string) string {
+	return AuthorizationResponseURL(redirectURI, issuer, url.Values{"error": {errCode}}, state)
+}
+
+func OAuthErrorRedirect(redirectURI, issuer, errCode, state string) events.APIGatewayProxyResponse {
 	return events.APIGatewayProxyResponse{
 		StatusCode: http.StatusFound,
-		Headers:    map[string]string{"Location": ErrorRedirectURL(redirectURI, errCode, state), "Cache-Control": "no-store"},
+		Headers:    map[string]string{"Location": ErrorRedirectURL(redirectURI, issuer, errCode, state), "Cache-Control": "no-store"},
 	}
 }
 

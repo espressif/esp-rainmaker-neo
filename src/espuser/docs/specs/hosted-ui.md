@@ -59,7 +59,7 @@ block needs no CSP nonce.
 | `flow_id` | The sign-in the page was drawn for, sent back with every answer so one a newer sign-in replaced is refused (`flow_replaced`) |
 | `login_hint`, `idp` | Prefill the username, preselect a provider. Suggestions from the relying party, never decisions — nothing is authorized on them |
 | `restart_url` | Where "start again" points; present only when there is a flow to restart |
-| `consent` | `username` and the requested `scopes`, for the consent screen: one row per scope, `openid` (Identity) always, and `offline_access` as one line under them, "Stays signed in until you disconnect"; `smarthome` is no row: the line under the heading says "By signing in, you are authorizing ‹client› to control your devices", as an assistant link must |
+| `consent` | `username`, the requested `scopes` and the flow's `redirect_uri`, for the consent screen. Under the grants, an App details box prints `redirect_uri` as "Redirects to", and for a metadata-document client its full `client_id` first, so the person sees which app it is and where Allow sends the browser. The grants are one row per scope, `openid` (Identity) always, and `offline_access` as one line under them, "Stays signed in until you disconnect"; `smarthome` is no row: the line under the heading says "By signing in, you are authorizing ‹client› to control your devices", as an assistant link must |
 | `logout` | `username` and the `csrf_token` the sign-out answer must carry |
 | `signed_out` | Draw the signed-out page |
 | `error` | `code` and `message` of the terminal error; never a client name or a redirect URI |

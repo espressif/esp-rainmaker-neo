@@ -78,8 +78,7 @@ NEO_RESOURCE = rmng_base_outputs['RmngApiResource']
 ESPUSER_RESOURCE = esp_user_base_outputs['EspUserApiResource']
 
 
-# pkce_pair and cognito_hosted_login now live in py_sdk.espuser_oauth (imported above) and are
-# re-exported here, so test_mcp / test_oauth_proxy keep importing them from conftest unchanged.
+# pkce_pair and cognito_hosted_login live in py_sdk.espuser_oauth (imported above) and are re-exported here for the suites that import them from conftest.
 
 
 def flow_id_from_cookie(response):
@@ -122,8 +121,9 @@ def alexa_region_arn(request):
     return request.param
 
 
-# HTTP API Gateway URL for MCP + OAuth endpoints (no /prod stage prefix)
+# The MCP server's HTTP API (no /prod stage prefix), and the RFC 8707 resource a token for it names.
 MCP_API_URL = rmng_core_outputs.get('McpHttpApiUrl', API_GATEWAY_URL).rstrip('/')
+MCP_RESOURCE = rmng_core_outputs.get('McpResource') or f"{MCP_API_URL}/v1/mcp"
 
 # End users are passwordless (OIDC + email OTP) and have no Cognito pool, so there is
 # End users are passwordless OIDC (no Cognito pool/client). Admin auth still uses the admin Cognito pool.
@@ -1043,43 +1043,6 @@ def verified_email_sender():
             table.put_item(Item=prior)
         else:
             table.delete_item(Key=_EMAIL_SENDER_CONFIG)
-
-
-# ENABLE_TEST_CIMD is never baked into a deployment, so tests needing the test CIMD document turn
-# it on for their duration and restore after. Mutates shared lambda config → callers must also
-# carry @pytest.mark.xdist_group("env_mut").
-MCP_OAUTH_PROXY_FN = "rmng-mcp-oauth-proxy"
-
-
-def _wait_for_lambda_update(lambda_client, function_name):
-    for _ in range(30):
-        if lambda_client.get_function_configuration(
-                FunctionName=function_name).get("LastUpdateStatus") == "Successful":
-            return
-        time.sleep(2)
-    raise TimeoutError(f"Lambda {function_name} update did not complete in time")
-
-
-@pytest.fixture(scope="module")
-def enable_test_cimd():
-    lambda_client = boto3.client("lambda", region_name=REGION)
-    original_env = lambda_client.get_function_configuration(
-        FunctionName=MCP_OAUTH_PROXY_FN).get("Environment", {}).get("Variables", {})
-
-    lambda_client.update_function_configuration(
-        FunctionName=MCP_OAUTH_PROXY_FN,
-        Environment={"Variables": {**original_env, "ENABLE_TEST_CIMD": "true"}},
-    )
-    _wait_for_lambda_update(lambda_client, MCP_OAUTH_PROXY_FN)
-    try:
-        yield
-    finally:
-        # original_env carries no ENABLE_TEST_CIMD, so restoring it turns the endpoint back off.
-        lambda_client.update_function_configuration(
-            FunctionName=MCP_OAUTH_PROXY_FN,
-            Environment={"Variables": original_env},
-        )
-        _wait_for_lambda_update(lambda_client, MCP_OAUTH_PROXY_FN)
 
 
 @pytest.fixture

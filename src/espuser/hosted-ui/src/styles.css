@@ -223,6 +223,16 @@ body {
   background: var(--tonal); color: var(--text-3);
 }
 .client-tile svg { width: 14px; height: 14px; }
+/* A maker's mark fills its tile edge to edge on the card's own ground; the Blossom carries its own margin, and .brand-inset gives one to a mark that has none. */
+.client-tile--brand { background: var(--card); border: 1px solid var(--border); }
+.client-tile--brand svg { width: 100%; height: 100%; }
+.client-tile--brand .brand-inset { padding: 4px; }
+/* A maker's mark in the only fills its brand kit offers: pure white on the dark theme, pure black on the light one. */
+.brand-mono { display: block; fill: #FFFFFF; }
+@media (prefers-color-scheme: light) { .brand-mono { fill: #000000; } }
+.brand-claude { display: block; width: 100%; height: 100%; background: url("./brands/claude-spark-clay.png") center / 62% no-repeat; }
+.brand-openai { display: block; width: 100%; height: 100%; background: url("./brands/openai-blossom-white.png") center / contain no-repeat; }
+@media (prefers-color-scheme: light) { .brand-openai { background-image: url("./brands/openai-blossom-black.png"); } }
 .client-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .visually-hidden {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -381,6 +391,9 @@ input:-webkit-autofill:focus {
   background: var(--tonal); color: var(--text-2); border: 1px solid var(--border);
 }
 .app-logo { width: 100%; height: 100%; object-fit: contain; background: #FFFFFF; }
+.consent-tile--brand { background: var(--card); }
+.consent-tile--brand svg { width: 100%; height: 100%; }
+.consent-tile--brand .brand-inset { padding: 13px; }
 .consent-link { color: var(--text-3); }
 .consent-title { font-size: 20px; font-weight: 600; margin: 0 0 8px; letter-spacing: -0.01em; }
 .consent-lede { margin: 0 0 14px; font-size: 15px; color: var(--text-2); }
@@ -409,6 +422,12 @@ input:-webkit-autofill:focus {
 .grant-detail { font-size: 13px; color: var(--text-2); }
 /* offline_access is how long access lasts, not more data the app reads, so it is one quiet line under the list. */
 .grant-stay { margin: -8px 0 20px; font-size: 13px; font-weight: 500; color: var(--text-2); }
+/* Who the app is and where Allow sends the browser, apart from what it gets: quieter than the grants, every value printed whole. */
+.app-details { margin: -4px 0 20px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); text-align: left; }
+.app-details-title { margin: 0 0 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
+.app-details dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; }
+.app-details dt { font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.app-details dd { margin: 0; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
 /* Cancel first and Allow last, so the button that grants access sits where a reader finishes. */
 .consent-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 

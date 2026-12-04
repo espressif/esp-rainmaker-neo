@@ -40,7 +40,7 @@ A first-party client skips consent, so its flow goes sign-in → code; any other
 4. **The authorization code is single-use.** Redemption deletes the flow record under an item-exists condition, so a concurrent or replayed second exchange fails atomically and is denied with `invalid_grant` (RFC 6749 §4.1.2 / §10.5).
 5. **The redeeming client must match the issuing client.** `/oauth2/token` checks that `client_id` and `redirect_uri` on the exchange equal those stamped on the code's flow record; a mismatch is `invalid_grant`.
 6. **Codes are short-lived.** A sign-in must reach a code within 15 minutes of `/oauth2/authorize`; the code then lives 10 minutes (RFC 6749 §4.1.2), enforced on read and by the flow record's `expires_on` TTL.
-7. **`state` is echoed to the client's redirect** for CSRF protection. `nonce` is ignored: the ID token carries none.
+7. **`state` is echoed to the client's redirect** for CSRF protection, beside `iss`, the issuer that sent the response, so a client that talks to several servers can tell whose code or error it holds (RFC 9207). `nonce` is ignored: the ID token carries none.
 8. **No tokens in URLs** beyond the spec-mandated `code` on the authorization redirect.
 9. **A client we do not ship gets no code until the person allows it.** See [Consent](#consent--clients-we-do-not-ship).
 
@@ -115,7 +115,7 @@ Starts the flow. Validates the request, writes a `LOGIN` flow record, and redire
 6. Write the flow record to [espuser-auth-flows](#espuser-auth-flows): fresh `flow_id`, `client_id`, `requested_scope`, `code_challenge`, `code_challenge_method`, `redirect_uri`, `state`, `resources`, `prompt`, `max_age`, `skip_consent`, and `expires_on` 15 minutes ahead.
 7. Set the `flow_id` in the `__Host-esp_flow_id` cookie (`HttpOnly` `Secure` `SameSite=Lax`, no `Max-Age`) and `302` to `/user/login`, which carries only `login_hint` and `idp`; or, when the only enabled provider is an `oidc` row, straight to `/user/login/federation/start` for it ([federation.md](federation.md#provider-selection-at-oauth2authorize)).
 
-**Errors** — failures in steps 1–3 (unknown client, unregistered `redirect_uri`, missing parameters, PKCE) render the error page with an RFC 6749 §5.2 error body; `invalid_scope` and `invalid_target` (steps 4–5) redirect to `redirect_uri?error=<code>&state=<state>`.
+**Errors** — failures in steps 1–3 (unknown client, unregistered `redirect_uri`, missing parameters, PKCE) render the error page with an RFC 6749 §5.2 error body; `invalid_scope` and `invalid_target` (steps 4–5) redirect to `redirect_uri?error=<code>&state=<state>&iss=<issuer>`.
 
 After validation and the flow write, the browser's session is consulted before choosing the login surface — see the next section. A live session that satisfies `prompt`/`max_age`/`id_token_hint` issues the code immediately; otherwise the login redirect proceeds exactly as above.
 

@@ -23,7 +23,7 @@ esp-rainmaker-neo/
 │   ├── espuser/              user management: auth, OAuth, IdP, scopes
 │   ├── alexa/                Alexa integration (deploys to Alexa regions)
 │   ├── claim/                assisted claiming (its own CDK app)
-│   ├── mcp/                  MCP server + OAuth proxy (proxy is its own Go module)
+│   ├── mcp/                  MCP server (mcpserver is its own Go module)
 │   ├── utils/                cross-domain primitives (rlog, jwtutil, validation, …)
 │   ├── awsutils/             AWS SDK wrappers (kmsutil, sesutil, dynamodbutil, …)
 │   ├── test/                 Go test support (mock/, testutil/)

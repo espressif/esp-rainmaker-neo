@@ -8,17 +8,14 @@ Claude, or any other client — connects to one endpoint, authenticates the end 
 an OAuth flow, and can then find that user's devices, read their state, change it, and
 manage their schedules, entirely within the permissions that user already has.
 
-Two Lambdas sit behind a single HTTP API:
+One Lambda, **`mcp-server`**, sits behind its own HTTP API. It answers JSON-RPC 2.0 on
+`POST /v1/mcp` (`initialize`, `notifications/initialized`, `tools/list` and `tools/call`, and
+nothing else) and serves its own protected-resource metadata, which names ESP User as the
+authorization server. Clients sign in at ESP User directly.
 
-- **`mcp-server`** answers JSON-RPC 2.0 on `POST /v1/mcp`. It implements `initialize`,
-  `notifications/initialized`, `tools/list` and `tools/call`, and nothing else.
-- **`mcp-oauth-proxy`** serves the discovery and OAuth endpoints (`/.well-known/*`,
-  `/oauth2/authorize`, `/oauth2/callback`, `/oauth2/token`, `/oauth2/revoke`), brokering end-user
-  authentication to the ESP User OIDC issuer as the `mcp-oauth-client` registry client.
-
-Both are deployed by the reusable `McpOAuthConstruct`
+It is deployed by `McpServerConstruct`
 ([src/mcp/handlers/core.py](../../../src/mcp/handlers/core.py)), wired up in
-`rmng_core_stack.py`.
+`rmng_core_stack.py`, on the reusable module in `src/mcp/mcpserver`.
 
 The server calls rmng's own Go packages in-process — the same `group`, `node` and service
 code the REST API uses. It is not a client of the REST API, and it has no data of its own.
@@ -227,43 +224,35 @@ request returns `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` 
 
 Validation requires `aud` to be one of the server's own RFC 8707 names (`McpAudiences`: its
 `/v1/mcp` URL on the execute-api host and, once mapped, on its custom domain), so a token for
-another API must not authorize MCP calls (RFC 9068 §4, RFC 9700 audience restriction). The OAuth
-proxy asks ESP User for exactly that resource, the name its protected-resource metadata
-advertises (`McpResource`). ID tokens are rejected; only access tokens are accepted. The JWKS is
-read from SSM and cached in-process.
+another API must not authorize MCP calls (RFC 9068 §4, RFC 9700 audience restriction). ID tokens
+are rejected; only access tokens are accepted. The JWKS is read from SSM and cached in-process.
 
 The authenticated subject becomes an ordinary `rmngctx.RmngContext`, so every RBAC check in
 the DB layer applies exactly as it does for the REST API. Authorization is not re-implemented
 here: `authorizeNodeForUser` is the single chokepoint that checks both group access and node
 membership, and every node-scoped tool goes through it.
 
-The `mcp-oauth-client` registry client is seeded with `offline_access` (OIDC Core 1.0 §11), so
-a connector's grant is not tied to the browser session the person signed in with: a connector
-acts while the person is away, and signing out of that browser leaves it working until it is
-revoked or expires.
+### Signing in
 
-### Offline access and revocation in the OAuth proxy
+1. `GET /.well-known/oauth-protected-resource` (or its path-inserted form,
+   `/.well-known/oauth-protected-resource/v1/mcp`) names ESP User's issuer in
+   `authorization_servers`, and as `resource` the server's name on the host the client used.
+2. The client reads ESP User's authorization server metadata, which advertises
+   `client_id_metadata_document_supported`.
+3. It signs in at ESP User with the authorization code flow and PKCE, using the URL of its
+   metadata document as its `client_id` and the `resource` from step 1. No registration is
+   needed: every such client gets the `cimd-client-settings` row, which allows the
+   MCP server's names ([Metadata-Document Clients](espuser/metadata-document-clients.md)).
+4. ESP User grants `offline_access` and `smarthome` with whatever else the client asked for and the
+   shared settings allow, and always shows its consent screen, which says the agent will control
+   the person's devices. The MCP server refuses a token without `smarthome` with `403`
+   `insufficient_scope`, since every tool reads or changes devices. The grant is not tied to the browser session the
+   person signed in with (OIDC Core 1.0 §11): a connector acts while the person is away, so
+   signing out of that browser leaves it working until it is revoked or expires.
 
-The proxy always adds `offline_access` to the scope it sends ESP User, once, after whatever the
-client asked for (`openid email` becomes `openid email offline_access`). A connector acts while
-the person is away, so its grant must not end when they sign out of a browser (OIDC Core 1.0 §11);
-ESP User therefore always shows its consent screen for this client. Both metadata documents list
-`offline_access` in `scopes_supported`.
-
-The refresh token the proxy hands a client is ESP User's refresh token wrapped and bound to that
-client. `POST /oauth2/revoke` (RFC 7009, advertised as `revocation_endpoint` with
-`revocation_endpoint_auth_methods_supported: ["none"]`, since CIMD clients are public) takes
-`token` and `client_id`:
-
-| Request | Answer |
-|---|---|
-| `token` or `client_id` missing | `400 invalid_request` |
-| a token the proxy did not issue (an access token, a forged or unknown one) | `200`, nothing forwarded (§2.2) |
-| a wrapped refresh token issued to another client | `400 invalid_grant`, nothing forwarded (§2.1) |
-| a wrapped refresh token issued to `client_id` | forwarded to ESP User's revocation endpoint (read from its discovery document) as `mcp-oauth-client`, then `200`; ESP User ends the whole refresh family |
-| ESP User unreachable or not answering `200` | `503`, so the client keeps the token and retries (§2.2.1) |
-
-Access tokens are short-lived JWTs and are not revocable; they expire on their own.
+A connector refreshes and revokes at ESP User's own `/oauth2/token` and `/oauth2/revoke` as a
+public client. Each connector is its own entry in the person's connected apps, named by the host
+that serves its document. Access tokens are short-lived JWTs and expire on their own.
 
 ## 6. Tool catalogue
 
@@ -288,8 +277,8 @@ make update-mcp-schema
 The resulting diff is the review artifact for a tool change. Because the descriptions decide
 how models behave, rewording one is a behaviour change and should be evaluated as such.
 
-The HTTP surface in front of these tools — the `/v1/mcp` endpoint and the OAuth 2.0 proxy that
-authorizes it — is specified separately as OpenAPI in
+The HTTP surface in front of these tools, the `/v1/mcp` endpoint and the protected-resource
+metadata, is specified separately as OpenAPI in
 [docs/api/MCP_Api_Swagger.yaml](../../api/MCP_Api_Swagger.yaml), rendered as the **MCP API**
 tab of the API reference site.
 

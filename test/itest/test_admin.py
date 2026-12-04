@@ -12,6 +12,7 @@ from botocore.exceptions import ClientError
 from py_sdk.test_group import Group
 from py_sdk.test_user import user_log
 from src.espuser.stacks.base_res_constants import (
+    CIMD_CLIENT_SETTINGS_ID,
     HOME_APP_CLIENT_ID,
     SEEDED_CLIENT_APIS,
     SEEDED_OAUTH_CLIENTS,
@@ -25,6 +26,7 @@ from src.rmneo.stacks.base_res_constants import (
 from test.itest.conftest import (
     ESPUSER_RESOURCE,
     IOT_USER_ROLE_ARN,
+    MCP_RESOURCE,
     NEO_RESOURCE,
     REGION,
     USER_API_GATEWAY_URL,
@@ -482,6 +484,17 @@ def test_each_assistant_stack_creates_its_own_client_on_neo(admin_user, stack, d
     handed_over = boto3.client("ssm", region_name=REGION).get_parameter(
         Name=VOICE_ASSISTANT_CLIENT_SECRET_PARAMS[client_id], WithDecryption=True)["Parameter"]
     assert handed_over["Type"] == "SecureString" and handed_over["Value"] == client["client_secret"]
+
+
+def test_the_deploy_seeds_the_shared_settings_every_agent_gets(admin_user):
+    """The row every metadata-document client gets its settings from: public, PKCE, offline_access and smarthome, and the MCP server as its API."""
+    if not USER_API_GATEWAY_URL:
+        pytest.skip("USER_API_GATEWAY_URL not configured")
+    settings = _find_client(admin_user, CIMD_CLIENT_SETTINGS_ID)
+    assert settings, f"{CIMD_CLIENT_SETTINGS_ID} is not seeded"
+    assert (settings["client_type"], settings["require_pkce"], settings["first_party"]) == ("public", True, False)
+    assert {"offline_access", "smarthome"} <= set(settings["scopes"])
+    assert MCP_RESOURCE in settings["allowed_resources"], "rmng-core grants the MCP server to every agent"
 
 
 def test_the_deploy_seeds_the_home_app_as_a_first_party_client_of_both_apis(admin_user):

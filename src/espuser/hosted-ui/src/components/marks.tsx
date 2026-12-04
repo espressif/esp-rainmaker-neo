@@ -5,6 +5,7 @@
  */
 
 import type { JSX } from 'preact'
+import type { ClientIdentity } from '../lib/known-clients.ts'
 import type { GrantIcon } from '../lib/scopes.ts'
 import { inlineLogo } from '../lib/select-screen.ts'
 
@@ -131,6 +132,45 @@ export const AppMark = () => (
     <rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="3.5"/>
   </svg>
 )
+
+/** OpenAI's Blossom, for ChatGPT and Codex: the PNGs from OpenAI's logo kit (openai.com/brand), unchanged, black on the light theme and white on the dark one; their own margin is the clear space the guidelines ask for. */
+export const OpenAIMark = () => <span class="brand-openai" aria-hidden="true" />
+
+/** Claude's spark, for Claude and Claude Code: the Clay PNG from Anthropic's press kit, unchanged, which reads on both themes. */
+export const ClaudeMark = () => <span class="brand-claude" aria-hidden="true" />
+
+/** Zed's logomark, the path copied unchanged from the SVG on zed.dev/brand; .brand-mono fills it pure black or white, two of the three colours Zed allows. */
+export const ZedMark = () => (
+  <svg class="brand-mono brand-inset" viewBox="0 0 90 90" aria-hidden="true">
+    <path fillRule="evenodd" clipRule="evenodd" d="M8.4375 5.625C6.8842 5.625 5.625 6.8842 5.625 8.4375V70.3125H0V8.4375C0 3.7776 3.7776 0 8.4375 0H83.7925C87.551 0 89.4333 4.5442 86.7756 7.20186L40.3642 53.6133H53.4375V47.8125H59.0625V55.0195C59.0625 57.3495 57.1737 59.2383 54.8438 59.2383H34.7392L25.0712 68.9062H68.9062V33.75H74.5312V68.9062C74.5312 72.0128 72.0128 74.5312 68.9062 74.5312H19.4462L9.60248 84.375H81.5625C83.1158 84.375 84.375 83.1158 84.375 81.5625V19.6875H90V81.5625C90 86.2224 86.2224 90 81.5625 90H6.20749C2.44898 90 0.566723 85.4558 3.22438 82.7981L49.46 36.5625H36.5625V42.1875H30.9375V35.1562C30.9375 32.8263 32.8263 30.9375 35.1562 30.9375H55.085L64.9288 21.0938H21.0938V56.25H15.4688V21.0938C15.4688 17.9871 17.9871 15.4688 21.0938 15.4688H70.5538L80.3975 5.625H8.4375Z"/>
+  </svg>
+)
+
+/** Drawn for an AI agent or other app that signs in by its metadata document and has no mark of its own: a spark, the common sign of an AI assistant. */
+export const AgentMark = () => (
+  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.6"
+       strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+    <path d="M10 3.5c.6 3.9 2.6 5.9 6.5 6.5-3.9.6-5.9 2.6-6.5 6.5-.6-3.9-2.6-5.9-6.5-6.5 3.9-.6 5.9-2.6 6.5-6.5z"/>
+    <path d="M18 14.5c.3 1.8 1.2 2.7 3 3-1.8.3-2.7 1.2-3 3-.3-1.8-1.2-2.7-3-3 1.8-.3 2.7-1.2 3-3z"/>
+  </svg>
+)
+
+/** A client's mark: its maker's, the agent spark for any other metadata-document client, else its registered logo or the generic app icon. */
+export const ClientMark = ({ client }: { client: ClientIdentity }) => {
+  if (client.brand === 'claude') return <ClaudeMark />
+  if (client.brand === 'openai') return <OpenAIMark />
+  if (client.brand === 'zed') return <ZedMark />
+  if (client.agent) return <AgentMark />
+  return <AppLogo logoURI={client.logoURI} />
+}
+
+/** Who owns the mark on a client's tile, for its tooltip: OpenAI's guidelines ask that its logo be acknowledged as OpenAI's. */
+export function markOwner(client: ClientIdentity): string | undefined {
+  if (client.brand === 'claude') return 'The Claude logo is a trademark of Anthropic, PBC.'
+  if (client.brand === 'openai') return 'The OpenAI logo is a trademark of OpenAI.'
+  if (client.brand === 'zed') return 'The Zed logo is a trademark of Zed Industries, Inc.'
+  return undefined
+}
 
 /** An app's registered logo, fitted whole inside its tile on a white ground so a dark logo stays visible in dark mode; the generic icon when it has none. */
 export const AppLogo = ({ logoURI }: { logoURI?: string }) => {

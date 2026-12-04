@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
@@ -279,7 +280,12 @@ func handleAccountRequest(ctx context.Context, request events.APIGatewayProxyReq
 		}
 	case pathConnectedApp:
 		if request.HTTPMethod == http.MethodDelete {
-			return handleDisconnectApp(ctx, rmngCtx, identity, request.PathParameters["clientId"])
+			// A metadata-document client's id is a URL, which the caller percent-encodes into the path; a plain id decodes to itself.
+			clientID, err := url.PathUnescape(request.PathParameters["clientId"])
+			if err != nil {
+				return oidc.OAuthErrorResp(http.StatusNotFound, oidc.OAuthErrInvalidRequest, "No such connected app.")
+			}
+			return handleDisconnectApp(ctx, rmngCtx, identity, clientID)
 		}
 	}
 	return oidc.OAuthErrorResp(http.StatusMethodNotAllowed, oidc.OAuthErrInvalidRequest, "Method not allowed.")

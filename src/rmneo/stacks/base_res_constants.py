@@ -10,7 +10,11 @@ This file contains constants for resources defined in the base stack
 that need to be referenced in the core stack.
 """
 
-from src.espuser.stacks.base_res_constants import OFFLINE_CLIENT_SCOPES, asset_data_uri
+from src.espuser.stacks.base_res_constants import (
+    OFFLINE_CLIENT_SCOPES,
+    SMART_HOME_SCOPE,
+    asset_data_uri,
+)
 
 # DynamoDB Table Names
 TABLE_NAMES = {
@@ -127,8 +131,6 @@ SSM_PARAMETERS = {
     'RMNG_API_RESOURCE': '/rmng/base/api-resource',
     'ESP_USER_ISSUER': '/rmng/base/esp-user-issuer',
     'HOME_APP_CLIENT_ID': '/rmng/base/home-app-client-id',
-    'ESP_MCP_CLIENT_ID': '/rmng/base/esp-mcp-client-id',
-    'ESP_MCP_CLIENT_SECRET': '/rmng/base/esp-mcp-client-secret',
     'ESP_ADMIN_USER_POOL_ID': '/rmng/base/esp-admin-user-pool-id',
     'ESP_ADMIN_USER_POOL_CLIENT_ID': '/rmng/base/esp-admin-user-pool-client-id',
     'ESP_USER_JWKS': '/rmng/base/esp-user-jwks',
@@ -163,8 +165,7 @@ FUNCTION_NAMES = {
 ALEXA_CLIENT_ID = 'rainmaker-neo-alexa-client'
 GVA_CLIENT_ID = 'rainmaker-neo-gva-client'
 SMART_THINGS_CLIENT_ID = 'rainmaker-neo-smartthings-client'
-# An assistant views and controls the person's devices, so it asks for smarthome on top of an offline client's scopes; the consent screen shows it as Smart Home.
-SMART_HOME_SCOPE = 'smarthome'
+# An assistant views and controls the person's devices, so it asks for smarthome on top of an offline client's scopes.
 VOICE_ASSISTANT_SCOPES = OFFLINE_CLIENT_SCOPES + [SMART_HOME_SCOPE]
 # A person links an assistant to the account they already use in the Home app, so an assistant's sign-in page offers no account creation.
 _VOICE_ASSISTANT_CLIENT = {'client_type': 'confidential', 'application_type': 'web', 'grant_types': ['authorization_code', 'refresh_token'],
