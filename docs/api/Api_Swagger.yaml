@@ -6873,6 +6873,36 @@ components:
           type: string
           description:
             "UI hint (e.g., esp.ui.slider, esp.ui.toggle, esp.ui.hidden)."
+        valid_strs:
+          type: array
+          items:
+            type: string
+          description: |
+            Optional. The compact spelling of an enumeration whose value is its own
+            label, for string parameters. Equivalent to a `valid_values` list in which
+            every `value` equals its `label`; a client may normalise it into one.
+          example: ["Off", "Auto", "Cool"]
+        unit:
+          type: string
+          description: |
+            Optional. The canonical unit the parameter's value is reported in, as a
+            machine token — never a display symbol such as "°C"; the client owns the
+            symbol and its localisation. Absent when the parameter is unitless, which
+            includes ordinal parameters such as a 0-5 `esp.param.speed` level. The set
+            of tokens is open, so treat an unrecognised one as unitless rather than
+            guessing at it; it is deliberately not an `enum` here for that reason.
+            Defined so far: `celsius`, `fahrenheit`, `kelvin`, `percent`, `lux`,
+            `kpa`, `degrees`, `minutes`, `cubic_meters_per_hour`.
+          example: "celsius"
+        valid_values:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeConfigParamValueLabel"
+          description: |
+            Optional. Labels for the specific values this parameter accepts or reports.
+            Absent when the value set is not enumerable. `bounds` describes only a
+            numeric domain, so both may appear on one parameter (a 0-5 speed that is
+            sliderable and still wants Off/Low/Medium/High).
         message:
           type: string
 
@@ -6885,6 +6915,22 @@ components:
           type: integer
         step:
           type: integer
+        message:
+          type: string
+
+    NodeConfigParamValueLabel:
+      type: object
+      required: [value, label]
+      description: |
+        One enumerated choice. `value` is the parameter's own value — of whatever JSON
+        type the parameter's `data_type` declares, never a bridged protocol's internal
+        numbering — and `label` is the text to display for it.
+      properties:
+        value:
+          description: "The parameter value this label applies to (int, string or bool)."
+        label:
+          type: string
+          description: "Display text for the value."
         message:
           type: string
 

@@ -29,6 +29,41 @@ const (
 	ParamTypeSetpointTemperature = "esp.param.setpoint-temperature"
 )
 
+// stTemperatureUnits spells the unit tokens that st.thermostatHeatingSetpoint is able to
+// express. SmartThings validates a state attribute's unit against the capability that declares
+// it and fails the entire response with BAD-RESPONSE on a mismatch, so the translation is per
+// capability rather than global: this attribute takes C or F and nothing else, however the
+// param spells its unit.
+var stTemperatureUnits = map[string]string{
+	config.UnitCelsius:    "C",
+	config.UnitFahrenheit: "F",
+}
+
+// STTemperatureUnit resolves the unit to report on a temperature state.
+//
+// declared is the param's own `unit` token — optional, and absent from every config written
+// before the field existed. fallback is the unit this adapter asserted on the device's behalf
+// back when the config had no way to say; an undeclared token keeps it, so nothing regresses.
+//
+// A declared token this capability cannot express (kelvin, say) sends no unit at all. The
+// token set is open, so a param may name a unit newer than this build, and both other answers
+// are worse: the fallback would assert celsius over a reading that explicitly said otherwise,
+// which is the mistake the field exists to end, and an invented spelling would cost the whole
+// response.
+//
+// An empty fallback likewise stays empty, never filled in from the param: st.colorControl
+// declares no unit for hue or saturation, and sending one there is also a BAD-RESPONSE.
+func STTemperatureUnit(declared, fallback string) string {
+	if fallback == "" {
+		return ""
+	}
+	token := strings.ToLower(strings.TrimSpace(declared))
+	if token == "" {
+		return fallback
+	}
+	return stTemperatureUnits[token]
+}
+
 // GetUserIDFromToken validates the access token and returns the user ID. Account linking
 // runs against the ESP User OIDC provider, so user.GetUserIDFromToken resolves it there
 // when ESPUSER_ISSUER is configured, falling back to the Cognito admin service otherwise.

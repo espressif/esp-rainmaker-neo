@@ -255,6 +255,7 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]strin
 	var allTraits []string
 	traitParamMap := make(map[string]string)
 
+	temperatureUnit := ""
 	for _, param := range device.Params {
 		traits := GetGVATraits(&param.Type, &device.Type)
 		for _, trait := range traits {
@@ -295,6 +296,7 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]strin
 				traitParamMap["FanSpeed"] = param.ID
 			case TraitTemperatureSetting:
 				traitParamMap["TemperatureSetting"] = param.ID
+				temperatureUnit = param.Unit
 			}
 		}
 	}
@@ -306,6 +308,12 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]strin
 
 	// Get attributes based on traits
 	attributes := GetGVAAttributes(allTraits, device.Type)
+
+	// The device is the authority on the unit it reports in, so a declared `unit` overrides
+	// the trait default. Only C is mapped until F↔C conversion lands; anything else keeps the default.
+	if _, hasTemperature := traitParamMap["TemperatureSetting"]; hasTemperature {
+		attributes["thermostatTemperatureUnit"] = GVATemperatureUnit(temperatureUnit)
+	}
 
 	// Build ColorSetting attributes based on actual params present
 	_, hasHue := traitParamMap["ColorSetting_Hue"]

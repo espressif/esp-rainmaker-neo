@@ -373,8 +373,10 @@ func executeFanSpeedCommand(rmngCtx *rmngctx.RmngContext, n *node.Node, deviceNa
 // executeThermostatSetpointCommand handles st.thermostatHeatingSetpoint setHeatingSetpoint commands.
 func executeThermostatSetpointCommand(rmngCtx *rmngctx.RmngContext, n *node.Node, deviceName string, params map[string]string, cmd STCommand) ([]STState, error) {
 	paramName := params[ParamTypeTemperature]
+	unit := params[unitCookieKey(ParamTypeTemperature)]
 	if paramName == "" {
 		paramName = params[ParamTypeSetpointTemperature]
+		unit = params[unitCookieKey(ParamTypeSetpointTemperature)]
 	}
 	if paramName == "" {
 		return nil, fmt.Errorf("device has no temperature parameter")
@@ -400,18 +402,29 @@ func executeThermostatSetpointCommand(rmngCtx *rmngctx.RmngContext, n *node.Node
 		Capability: CapabilityThermostatHeatingSetpoint,
 		Attribute:  AttributeHeatingSetpoint,
 		Value:      temp,
-		Unit:       "C",
+		Unit:       STTemperatureUnit(unit, "C"),
 	}}, nil
 }
 
+// unitCookieKey names the cookie entry holding a param type's declared unit. The prefix cannot
+// collide with a param type, which is always an esp.param.* string.
+func unitCookieKey(paramType string) string { return "unit:" + paramType }
+
 // paramsByType maps each supported RainMaker param type to the device's param
-// name. It is what the deviceCookie carries, so a command can resolve the param
-// to publish without re-reading the node config.
+// name, and to the unit that param declares when it declares one. It is what the
+// deviceCookie carries, so a command can resolve the param to publish — and report
+// it in the device's own unit — without re-reading the node config.
+//
+// A device discovered before the unit key existed simply carries no unit entry, and the
+// command then reports the unit the capability has always asserted.
 func paramsByType(deviceCfg *config.NodeCfgDevice) map[string]string {
 	params := make(map[string]string, len(deviceCfg.Params))
 	for _, param := range deviceCfg.Params {
 		if _, seen := params[param.Type]; !seen {
 			params[param.Type] = param.ID
+			if param.Unit != "" {
+				params[unitCookieKey(param.Type)] = param.Unit
+			}
 		}
 	}
 	return params

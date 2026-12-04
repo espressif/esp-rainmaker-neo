@@ -558,4 +558,86 @@ var _ = Describe("ConfigService", func() {
 			Expect(err.Error()).To(ContainSubstring("only nodes can delete their own config"))
 		})
 	})
+
+	Describe("Param metadata (unit, valid_values, valid_strs)", func() {
+		// Optional, additive param fields (generic data model section 1a). The typed view must
+		// carry them, and the storage path must stay opaque to them.
+		paramDoc := map[string]interface{}{
+			"id":         "Lock State",
+			"type":       "esp.param.lockstate",
+			"data_type":  "int",
+			"properties": []interface{}{"read"},
+			"bounds":     map[string]interface{}{"min": float64(0), "max": float64(2), "step": float64(1)},
+			"valid_values": []interface{}{
+				map[string]interface{}{"value": float64(0), "label": "Locked"},
+				map[string]interface{}{"value": float64(1), "label": "Unlocked"},
+				map[string]interface{}{"value": float64(2), "label": "Jammed"},
+			},
+		}
+		modeDoc := map[string]interface{}{
+			"id":         "AC Mode",
+			"type":       "esp.param.ac-mode",
+			"data_type":  "string",
+			"properties": []interface{}{"read", "write"},
+			"valid_strs": []interface{}{"Off", "Auto", "Cool"},
+		}
+		tempDoc := map[string]interface{}{
+			"id":         "Temperature",
+			"type":       "esp.param.temperature",
+			"data_type":  "float",
+			"properties": []interface{}{"read"},
+			"unit":       "celsius",
+		}
+		cfgDoc := func() map[string]interface{} {
+			return map[string]interface{}{
+				"data_model": "default",
+				"info":       map[string]interface{}{"fw_version": "1.0"},
+				"devices": []interface{}{
+					map[string]interface{}{
+						"id":     "Thermostat",
+						"type":   "esp.device.thermostat",
+						"params": []interface{}{tempDoc, modeDoc, paramDoc},
+					},
+				},
+			}
+		}
+
+		It("should decode unit, valid_values and valid_strs into the typed view", func() {
+			nodeCfg, err := config.ToNodeCfg(cfgDoc())
+			Expect(err).To(BeNil())
+			params := nodeCfg.Devices[0].Params
+			Expect(params).To(HaveLen(3))
+
+			Expect(params[0].Unit).To(Equal("celsius"))
+			Expect(params[1].ValidStrs).To(Equal([]string{"Off", "Auto", "Cool"}))
+			Expect(params[2].ValidValues).To(Equal([]config.NodeCfgParamValueLabel{
+				{Value: float64(0), Label: "Locked"},
+				{Value: float64(1), Label: "Unlocked"},
+				{Value: float64(2), Label: "Jammed"},
+			}))
+			// bounds declares the numeric domain, valid_values labels the members: both stand.
+			Expect(params[2].Bounds).NotTo(BeNil())
+			Expect(*params[2].Bounds.Max).To(Equal(2))
+			// A param declaring neither field is unchanged.
+			Expect(params[1].Unit).To(BeEmpty())
+			Expect(params[0].ValidValues).To(BeNil())
+		})
+
+		It("should round-trip the typed view without dropping the fields", func() {
+			nodeCfg, err := config.ToNodeCfg(cfgDoc())
+			Expect(err).To(BeNil())
+			Expect(nodeCfg.ToMap()).To(Equal(cfgDoc()))
+		})
+
+		It("should store and serve the document opaquely", func() {
+			nodeCtx := rmngctx.NewRmngContext(node.NewNode(testNodeID))
+			configService := config.NewConfigService()
+
+			Expect(configService.SetNodeConfig(nodeCtx, cfgDoc())).To(BeNil())
+
+			data, err := configService.Get(rmngCtx, testNodeID)
+			Expect(err).To(BeNil())
+			Expect(data).To(Equal(cfgDoc()))
+		})
+	})
 })

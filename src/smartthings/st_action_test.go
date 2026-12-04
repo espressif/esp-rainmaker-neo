@@ -287,3 +287,94 @@ var _ = Describe("Friendly-name resolution (resolveSTDeviceName)", func() {
 		Expect(resolveSTDeviceName(dev, shadow)).To(Equal("Light"))
 	})
 })
+
+var _ = Describe("Declared param units (STTemperatureUnit, paramsByType)", func() {
+	// A config may now declare a param's canonical unit (generic data model section 1a). The
+	// adapter reports that unit instead of asserting one on the device's behalf, keeps the
+	// historical assertion for every config that declares nothing, and sends no unit at all
+	// for a token st.thermostatHeatingSetpoint cannot express.
+
+	tempParam := func(unit string) config.NodeCfgDeviceParam {
+		return config.NodeCfgDeviceParam{
+			ID: "Temperature", Type: ParamTypeTemperature, DataType: "float", Unit: unit,
+		}
+	}
+
+	DescribeTable("resolves a temperature state's unit",
+		func(declared, fallback, expected string) {
+			Expect(STTemperatureUnit(declared, fallback)).To(Equal(expected))
+		},
+		Entry("celsius is spelled C", config.UnitCelsius, "C", "C"),
+		Entry("tokens are matched case- and space-insensitively", "  Celsius ", "C", "C"),
+		Entry("an undeclared unit keeps the historical assertion", "", "C", "C"),
+		// The capability takes C or F only, so every other token has to degrade. Asserting
+		// the fallback would claim celsius over a param that explicitly said otherwise, and
+		// an invented spelling costs the whole response with BAD-RESPONSE.
+		Entry("kelvin cannot be expressed here", config.UnitKelvin, "C", ""),
+		Entry("percent cannot be expressed here", config.UnitPercent, "C", ""),
+		Entry("a token newer than this build degrades to no unit", "seconds", "C", ""),
+		Entry("so does one from another dimension entirely", config.UnitCubicMetersPerHour, "C", ""),
+	)
+
+	It("never sends a unit where the capability declares none", func() {
+		// st.colorControl carries no unit; SmartThings fails the whole response if one is sent.
+		Expect(STTemperatureUnit(config.UnitCelsius, "")).To(BeEmpty())
+	})
+
+	It("reports a declared celsius rather than merely assuming it", func() {
+		dev := &config.NodeCfgDevice{
+			ID:     "Thermostat",
+			Params: []config.NodeCfgDeviceParam{tempParam(config.UnitCelsius)},
+		}
+		states := mapShadowToSTStates(dev, map[string]interface{}{"Temperature": float64(22.5)})
+		Expect(states).To(HaveLen(1))
+		Expect(states[0].Unit).To(Equal("C"))
+	})
+
+	It("still reports celsius for a param that declares no unit", func() {
+		dev := &config.NodeCfgDevice{
+			ID:     "Thermostat",
+			Params: []config.NodeCfgDeviceParam{tempParam("")},
+		}
+		states := mapShadowToSTStates(dev, map[string]interface{}{"Temperature": float64(22.5)})
+		Expect(states).To(HaveLen(1))
+		Expect(states[0].Unit).To(Equal("C"))
+	})
+
+	It("omits the unit rather than claiming celsius for an inexpressible token", func() {
+		dev := &config.NodeCfgDevice{
+			ID:     "Thermostat",
+			Params: []config.NodeCfgDeviceParam{tempParam(config.UnitKelvin)},
+		}
+		states := mapShadowToSTStates(dev, map[string]interface{}{"Temperature": float64(295)})
+		Expect(states).To(HaveLen(1))
+		Expect(states[0].Unit).To(BeEmpty())
+	})
+
+	It("leaves an ordinal param unitless", func() {
+		// esp.param.speed is a 0-5 level, not a percentage: the linear 0..5 -> 0..100 is the
+		// Matter side of the transform, and a unit here would render full speed as "5%".
+		dev := &config.NodeCfgDevice{
+			ID:     "Fan",
+			Params: []config.NodeCfgDeviceParam{param("Speed", ParamTypeSpeed)},
+		}
+		states := mapShadowToSTStates(dev, map[string]interface{}{"Speed": float64(5)})
+		Expect(states).To(HaveLen(1))
+		Expect(states[0].Value).To(Equal(5))
+		Expect(states[0].Unit).To(BeEmpty())
+	})
+
+	It("carries the declared unit into the deviceCookie beside the param name", func() {
+		cookie := paramsByType(&config.NodeCfgDevice{
+			ID: "Thermostat",
+			Params: []config.NodeCfgDeviceParam{
+				tempParam(config.UnitCelsius),
+				param("Power", ParamTypePower),
+			},
+		})
+		Expect(cookie[ParamTypeTemperature]).To(Equal("Temperature"))
+		Expect(cookie[unitCookieKey(ParamTypeTemperature)]).To(Equal(config.UnitCelsius))
+		// A param with no unit adds no entry, so an old cookie and a new one agree.
+		Expect(cookie).NotTo(HaveKey(unitCookieKey(ParamTypePower)))
+	})
+})
