@@ -60,7 +60,10 @@ export function useOtaImages() {
 
   const rows: OtaImageRow[] = baseRows.map((row, index) => {
     const tags = tagQueries[index]?.data;
-    return tags ? { ...row, ...tags } : row;
+    if (!tags) {
+      return { ...row, tagsLoaded: false };
+    }
+    return { ...row, ...tags, tagsLoaded: true };
   });
 
   const hasNextPage = !!data?.nextToken;

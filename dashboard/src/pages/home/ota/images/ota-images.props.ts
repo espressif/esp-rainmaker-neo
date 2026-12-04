@@ -7,9 +7,11 @@
 import type { FirmwareFileRow } from "@/aws/services/firmware-upload.service";
 
 /**
- * Row model for the OTA Images table. Identical in shape to the S3 service's
- * {@link FirmwareFileRow}: `key/name/size/md5/lastModified` arrive from the
- * List call, while `version/type/model/platform` are filled in progressively
+ * Row model for the OTA Images table: `key/name/size/md5/lastModified` arrive from the
+ * List call, while `version/type/model/platform/filetype` are filled in progressively
  * from the per-object tagging call.
  */
-export type OtaImageRow = FirmwareFileRow;
+export type OtaImageRow = FirmwareFileRow & {
+  /** True once the tagging call returns, so an absent tag means "not set" rather than "not loaded". */
+  tagsLoaded: boolean;
+};

@@ -224,6 +224,8 @@ export interface CreateOtaJobParams {
    * check. Omit to disable both.
    */
   fileMd5?: string;
+  /** Device OTA handler key (`rmng_ota.filetype`); omit for the default firmware handler. */
+  filetype?: string;
 }
 
 export async function createOTAJob(params: CreateOtaJobParams) {
@@ -317,6 +319,7 @@ export async function createOTAJob(params: CreateOtaJobParams) {
       ],
     },
     rmng_ota: {
+      ...(params.filetype ? { filetype: params.filetype } : {}),
       fw_version: params.fwVersion ?? "",
       ...(fileMd5 ? { file_md5: fileMd5 } : {}),
     },

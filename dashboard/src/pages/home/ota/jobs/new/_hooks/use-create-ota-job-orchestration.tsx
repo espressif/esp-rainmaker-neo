@@ -80,9 +80,13 @@ export function useCreateOtaJobOrchestration() {
       // never block job creation, so fall back to an undefined version.
       const tags = await queryClient
         .fetchQuery(otaImagesQueries.firmwareTags(values.firmwareKey))
-        .catch(() => ({ version: undefined }));
+        .catch(() => ({ version: undefined, filetype: undefined }));
 
-      const payload = buildCreateOtaJobPayload(values, tags.version);
+      const payload = buildCreateOtaJobPayload(
+        values,
+        tags.version,
+        tags.filetype,
+      );
 
       try {
         const [{ jobId }] = await Promise.all([

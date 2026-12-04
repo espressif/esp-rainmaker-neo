@@ -21,6 +21,7 @@
     "fwVersion": "固件版本",
     "typeModel": "类型 / 型号",
     "platform": "平台",
+    "filetype": "文件类型",
     "lastModified": "最后修改时间",
     "startOta": "开始 OTA"
   },
@@ -57,6 +58,20 @@
     "platform": {
       "label": "平台",
       "placeholder": "例如 esp32, esp32c3, esp32s3"
+    },
+    "filetype": {
+      "label": "OTA 文件类型",
+      "options": {
+        "firmware": "固件（默认）",
+        "host": "主机 MCU",
+        "other": "其他"
+      }
+    },
+    "customFiletype": {
+      "label": "自定义文件类型",
+      "placeholder": "例如 my_config",
+      "tooltip": "必须与设备上自定义文件类型查找处理程序接受的文件类型一致。",
+      "warning": "请确保运行 ESP RainMaker Neo 的固件支持此文件类型。参见 <docs>OTA 自定义任务和文件类型</docs>。"
     }
   },
   "errors": {
@@ -64,7 +79,9 @@
     "firmwareFileInvalidType": "支持的文件类型：.bin、.elf、.img、.hex、.ota。",
     "nameRequired": "固件名称为必填项。",
     "nameInvalid": "仅允许字母、数字、点、下划线和连字符。",
-    "versionRequired": "固件版本为必填项。"
+    "versionRequired": "固件版本为必填项。",
+    "customFiletypeRequired": "自定义文件类型为必填项。",
+    "customFiletypeInvalid": "仅允许字母、数字、点、下划线和连字符。"
   },
   "form": {
     "submit": "上传 OTA 镜像",

@@ -22,6 +22,16 @@ export interface FirmwareUploadParams {
   type?: string;
   model?: string;
   platform?: string;
+  /** Sent as the job's `rmng_ota.filetype`; omit for the default firmware handler. */
+  filetype?: string;
+}
+
+export interface FirmwareFileTags {
+  version?: string;
+  type?: string;
+  model?: string;
+  platform?: string;
+  filetype?: string;
 }
 
 export interface FirmwareUploadResult {
@@ -41,6 +51,7 @@ export interface FirmwareFileRow {
   type?: string;
   model?: string;
   platform?: string;
+  filetype?: string;
 }
 
 /** Every firmware object lives under this key prefix in the OTA bucket. */
@@ -93,6 +104,7 @@ export async function uploadFirmware(
   if (params.type) {tags["fw-type"] = params.type;}
   if (params.model) {tags["fw-model"] = params.model;}
   if (params.platform) {tags["fw-platform"] = params.platform;}
+  if (params.filetype) {tags["fw-filetype"] = params.filetype;}
 
   const tagging = buildTaggingString(tags);
 
@@ -116,7 +128,7 @@ async function fetchTagsForKey(
   client: ReturnType<typeof getS3Client>,
   bucket: string,
   key: string
-): Promise<{ version?: string; type?: string; model?: string; platform?: string }> {
+): Promise<FirmwareFileTags> {
   try {
     const response = await client.send(
       new GetObjectTaggingCommand({ Bucket: bucket, Key: key })
@@ -130,6 +142,7 @@ async function fetchTagsForKey(
       type: tagMap["fw-type"],
       model: tagMap["fw-model"],
       platform: tagMap["fw-platform"],
+      filetype: tagMap["fw-filetype"],
     };
   } catch {
     return {};
@@ -215,10 +228,10 @@ export async function listAllFirmwareFiles(): Promise<FirmwareFileRow[]> {
   return all;
 }
 
-/** Fetch metadata tags (version/type/model/platform) for a single firmware key. */
+/** Fetch metadata tags (version/type/model/platform/filetype) for a single firmware key. */
 export async function getFirmwareFileTags(
   key: string
-): Promise<{ version?: string; type?: string; model?: string; platform?: string }> {
+): Promise<FirmwareFileTags> {
   const bucket = getOtaS3Bucket();
   if (!bucket) {throw new Error("OTA S3 bucket not configured");}
 

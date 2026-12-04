@@ -33,6 +33,7 @@ function buildQueryFromRules(rules: CreateOtaJobQueryRule[]): string {
 export function buildCreateOtaJobPayload(
   values: CreateOtaJobFormValues,
   fwVersion?: string,
+  filetype?: string,
 ): CreateOtaJobParams {
   const useRules =
     values.targetType === TARGET_TYPE_GROUP &&
@@ -54,6 +55,7 @@ export function buildCreateOtaJobPayload(
     roleArn: getOtaServiceRoleArn(),
     bucket: getOtaS3Bucket(),
     fwVersion,
+    filetype,
     fileMd5: values.fileMd5 || undefined,
   };
 }

@@ -22,12 +22,19 @@ export const OTA_IMAGE_ACCEPT_ATTR = OTA_IMAGE_ACCEPTED_EXTENSIONS.join(",");
 /** Firmware name may contain letters, numbers, dots, underscores and hyphens. */
 const FIRMWARE_NAME_REGEX = /^[a-zA-Z0-9._-]+$/;
 
+/** OTA file type choices; `firmware` sends no `filetype`, so the device uses its default handler. */
+export const OTA_FILETYPE_OPTIONS = ["firmware", "host", "other"] as const;
+
+export type OtaFiletypeOption = (typeof OTA_FILETYPE_OPTIONS)[number];
+
 interface UploadOtaImageFormSchemaMessages {
   firmwareFileRequired: string;
   firmwareFileInvalidType: string;
   nameRequired: string;
   nameInvalid: string;
   versionRequired: string;
+  customFiletypeRequired: string;
+  customFiletypeInvalid: string;
 }
 
 export function getUploadOtaImageFormSchemaMessages(
@@ -53,6 +60,14 @@ export function getUploadOtaImageFormSchemaMessages(
     versionRequired: t(
       "errors.versionRequired",
       "Firmware version is required.",
+    ),
+    customFiletypeRequired: t(
+      "errors.customFiletypeRequired",
+      "Custom file type is required.",
+    ),
+    customFiletypeInvalid: t(
+      "errors.customFiletypeInvalid",
+      "Only letters, numbers, dots, underscores and hyphens are allowed.",
     ),
   };
 }
@@ -87,6 +102,27 @@ export function buildUploadOtaImageFormSchema(
     type: z.string().optional(),
     model: z.string().optional(),
     platform: z.string().optional(),
+    filetypeOption: z.enum(OTA_FILETYPE_OPTIONS),
+    customFiletype: z.string(),
+  }).superRefine((values, ctx) => {
+    if (values.filetypeOption !== "other") {
+      return;
+    }
+    if (!values.customFiletype) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["customFiletype"],
+        message: messages.customFiletypeRequired,
+      });
+      return;
+    }
+    if (!FIRMWARE_NAME_REGEX.test(values.customFiletype)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["customFiletype"],
+        message: messages.customFiletypeInvalid,
+      });
+    }
   });
 }
 

@@ -10,7 +10,8 @@ export type OtaImageTextFieldName =
   | "version"
   | "type"
   | "model"
-  | "platform";
+  | "platform"
+  | "customFiletype";
 
 export interface OtaImageTextFieldProps {
   name: OtaImageTextFieldName;
