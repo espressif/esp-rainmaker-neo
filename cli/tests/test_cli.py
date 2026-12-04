@@ -1095,6 +1095,101 @@ def test_app_sim_prov_focuses_on_nothing_until_it_knows_the_node(app_sim, monkey
     assert app_sim.shadow_focus is None
 
 
+def test_use_group_reads_no_shadow(app_sim, monkeypatch):
+    groups = {'groups': [{'group_id': 'g1', 'node_ids': ['n1', 'n2']}, {'group_id': 'g2', 'node_ids': []}]}
+    response = type('Response', (), {'json': lambda self: groups, '__bool__': lambda self: True})()
+    monkeypatch.setattr(app_sim.user, 'make_api_request', lambda method, path: response)
+    monkeypatch.setattr(app_sim.user, 'read_shadow', lambda *args: pytest.fail('read a shadow'))
+    monkeypatch.setattr(app_sim.user, 'subscribe_to_named_shadows', lambda *args: pytest.fail('subscribed'))
+
+    assert app_sim.use_group('g1') is True
+    assert app_sim.selected_group['node_ids'] == ['n1', 'n2']
+    assert app_sim.use_group() is False   # two groups: no default
+    assert app_sim.use_group('g9') is False
+
+
+def test_prov_refreshes_the_selected_group_with_the_new_node(app_sim, monkeypatch):
+    from esp_morpheus.sims import prov_ble
+
+    async def claimed(*args):
+        return 'n1'
+
+    after = {'groups': [{'group_id': 'g1', 'node_ids': ['n1']}]}
+    response = type('Response', (), {'json': lambda self: after, '__bool__': lambda self: True})()
+    app_sim.selected_group = {'group_id': 'g1', 'node_ids': []}
+    monkeypatch.setattr(prov_ble, 'ensure_esp_prov', lambda: None)
+    monkeypatch.setattr(app_sim, '_prov_ble_phase', claimed)
+    monkeypatch.setattr(app_sim.user, 'make_api_request', lambda method, path: response)
+    monkeypatch.setattr(app_sim, '_wait_node_online', lambda *args: True)
+    monkeypatch.setattr(app_sim, '_set_node_timezone', lambda *args: True)
+
+    assert app_sim.handle_prov_command([]) is True
+    assert app_sim.selected_group['node_ids'] == ['n1']
+
+
+class _FakeAppSim:
+    """Records what a one-shot app-sim run asks of the simulator."""
+
+    def __init__(self, selected=None):
+        self.selected_group = {'group_id': selected} if selected else None
+        self.calls = []
+
+    def start(self, auto_select=True):
+        self.calls.append(('start', auto_select))
+        return True
+
+    def stop(self):
+        self.calls.append(('stop',))
+
+    def use_group(self, group_id=None):
+        self.calls.append(('use_group', group_id))
+        self.selected_group = {'group_id': group_id or 'only'}
+        return True
+
+    def handle_prov_command(self, args, **kwargs):
+        self.calls.append(('prov', self.selected_group['group_id']))
+        return True
+
+    def _print_stats(self):
+        pass
+
+
+def test_a_one_shot_prov_does_not_select_the_whole_group():
+    from esp_morpheus.cli import sims
+
+    sim = _FakeAppSim()
+    sims.run_once(sim, sims.app_shell, ['prov', '--group', 'g1', '--device', 'PROV_1', '--pop', 'p',
+                                        '--ssid', 's', '--passphrase', 'pw'])
+    assert sim.calls == [('start', False), ('use_group', 'g1'), ('prov', 'g1'), ('stop',)]
+
+
+def test_a_one_shot_prov_without_a_group_takes_the_only_one():
+    from esp_morpheus.cli import sims
+
+    sim = _FakeAppSim()
+    sims.run_once(sim, sims.app_shell, ['prov', '--device', 'PROV_1', '--pop', 'p', '--ssid', 's',
+                                        '--passphrase', 'pw'])
+    assert ('use_group', None) in sim.calls and ('prov', 'only') in sim.calls
+
+
+@pytest.mark.parametrize('flag, expected', [([], []), (['--group', 'g1'], []), (['--group', 'g2'], [('use_group', 'g2')])])
+def test_prov_selects_a_group_only_when_it_is_not_the_selected_one(flag, expected):
+    from esp_morpheus.cli import sims
+
+    sim = _FakeAppSim(selected='g1')
+    sims.run_once(sim, sims.app_shell, ['prov', *flag, '--device', 'PROV_1', '--pop', 'p', '--ssid', 's',
+                                        '--passphrase', 'pw'])
+    assert [call for call in sim.calls if call[0] == 'use_group'] == expected
+
+
+def test_other_one_shot_commands_still_select_the_only_group():
+    from esp_morpheus.cli import sims
+
+    sim = _FakeAppSim()
+    sims.run_once(sim, sims.app_shell, ['stats'])
+    assert sim.calls[0] == ('start', True)
+
+
 def test_neither_user_nor_app_sim_authenticates_against_the_admin_pool(run):
     """Both trees are the end-user API. The admin pool is reached under `esp-morpheus admin` alone."""
     for listing in (run('user', '--help').output, run('app-sim', '--help').output):
