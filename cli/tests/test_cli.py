@@ -1856,6 +1856,79 @@ def test_stream_views_the_nodes_channel_with_its_kvs_credentials(run, stream_use
     assert kwargs == {'save_path': None, 'duration': 5, 'stats_only': True}
 
 
+@pytest.fixture
+def local_stream(monkeypatch):
+    """Local streaming with the cloud PoP lookup, mDNS and the viewer faked; records what each was asked."""
+    from esp_morpheus.sdk import kvs_viewer, local_ctrl, local_viewer
+
+    calls = types.SimpleNamespace(info=[], local=[], kvs=[], fail=None)
+
+    def fake_info(user, node_id, group_id):
+        calls.info.append((node_id, group_id))
+        return local_ctrl.LocalControlInfo(pop='p0p', username='wifiprov', sec_type=2)
+
+    async def fake_local(host, port, **kwargs):
+        calls.local.append((host, port, kwargs))
+        if calls.fail:
+            raise local_ctrl.LocalControlError(calls.fail)
+
+    async def fake_kvs(credentials, channel, **kwargs):
+        calls.kvs.append(channel)
+
+    monkeypatch.setattr(local_ctrl, 'fetch_local_control_info', fake_info)
+    monkeypatch.setattr(local_ctrl, 'mdns_lookup', lambda node_id: ('10.0.0.9', 62080))
+    monkeypatch.setattr(local_viewer, 'start_local_streaming', fake_local)
+    monkeypatch.setattr(kvs_viewer, 'start_kvs_streaming', fake_kvs)
+    return calls
+
+
+def test_local_stream_uses_the_reported_pop_and_the_mdns_endpoint(run, stream_user, local_stream):
+    result = run('user', 'someone', 'node', 'camera-stream', 'n-1', '--local', '--stats-only')
+    assert result.exit_code == 0, result.output
+    assert local_stream.info == [('n-1', None)]
+    assert local_stream.local == [('10.0.0.9', 62080, {'pop': 'p0p', 'username': 'wifiprov', 'save_path': None,
+                                                       'duration': None, 'stats_only': True})]
+    assert local_stream.kvs == [] and stream_user.requests == []
+    assert 'p0p' not in result.output
+
+
+def test_local_stream_with_host_and_pop_reads_nothing_from_the_cloud(run, stream_user, local_stream):
+    result = run('user', 'someone', 'node', 'camera-stream', 'n-1', '--local', '--host', '192.0.2.7', '--pop', 'given')
+    assert result.exit_code == 0, result.output
+    assert local_stream.info == []
+    assert local_stream.local[0][:2] == ('192.0.2.7', 8080)
+    assert local_stream.local[0][2]['pop'] == 'given'
+
+
+def test_a_failed_local_stream_fails_with_local_and_falls_back_with_auto(run, stream_user, local_stream):
+    local_stream.fail = 'no answer'
+    result = run('user', 'someone', 'node', 'camera-stream', 'n-1', '--local')
+    assert result.exit_code != 0
+    assert 'no answer' in result.output and local_stream.kvs == []
+
+    result = run('user', 'someone', 'node', 'camera-stream', 'n-1', '--auto')
+    assert result.exit_code == 0, result.output
+    assert local_stream.kvs == ['rmng-v1-n-1']
+
+
+def test_auto_falls_back_when_the_pop_lookup_breaks(run, stream_user, local_stream, monkeypatch):
+    from esp_morpheus.sdk import local_ctrl
+
+    def broken_info(user, node_id, group_id):
+        raise RuntimeError('mqtt down')
+    monkeypatch.setattr(local_ctrl, 'fetch_local_control_info', broken_info)
+    result = run('user', 'someone', 'node', 'camera-stream', 'n-1', '--auto')
+    assert result.exit_code == 0, result.output
+    assert 'mqtt down' in result.output and local_stream.kvs == ['rmng-v1-n-1']
+
+
+def test_local_options_without_local_or_auto_are_refused(run, stream_user, local_stream):
+    result = run('user', 'someone', 'node', 'camera-stream', 'n-1', '--host', '192.0.2.7')
+    assert result.exit_code != 0
+    assert '--local or --auto' in result.output
+    assert local_stream.local == [] and local_stream.kvs == []
+
+
 def test_a_failed_cv2_import_leaves_sys_path_unchanged(tmp_path, monkeypatch):
     """The cv2 loader puts cv2/ on sys.path before its native import, which fails without libGL."""
     from esp_morpheus.sdk import kvs_viewer

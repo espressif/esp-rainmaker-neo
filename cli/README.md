@@ -205,6 +205,7 @@ group create My Home                       # create a group
 group create --matter My Home              # create it as a Matter fabric
 node assoc node_rsa <group_id>             # associate a device into a group
 node camera-stream <node_id> --stats-only  # view a camera's live video over KVS WebRTC
+node camera-stream <node_id> --local       # the same, signaled over the node's Local Control on the LAN
 api get v1/user/nodes                      # raw GET against the user API
 connect                                    # assume role, then connect to MQTT
 subscribe node_rsa params local            # subscribe to a node's named shadows
@@ -213,6 +214,13 @@ sharing received                           # shares sent to me
 sharing sent <group_id> --sent-by me       # shares my group sent that I sent
 group users <group_id>                     # a group's users and their access
 ```
+
+`node camera-stream --local` signals over the camera's Local Control service instead of KVS, so signaling stays on the LAN:
+
+- The PoP and the Security 2 username come from the node's reported params, so the command does not ask for them. `--pop` overrides the PoP.
+- The node is found by mDNS (`_esp_rmaker_ctrl._tcp`), else as `<node_id>.local:8080`. `--host` and `--port` override it; a split-mode camera listens on 62080.
+- `--auto` tries the local path first and falls back to KVS signaling.
+- The session uses esp_prov's Security 0, 1 or 2, fetched on first use like `app-sim prov`; set `ESP_PROV_PATH` to use a local copy.
 
 `api <get|post|put|patch|delete> <path> ['<json>']` calls any end-user endpoint in the [REST API reference](https://api.docs.neo.rainmaker.espressif.com/http/), signed with the user's credentials: take the method and the path from the endpoint, without the leading `/`. Admin-only endpoints answer 403, because `user` signs in as an end user.
 

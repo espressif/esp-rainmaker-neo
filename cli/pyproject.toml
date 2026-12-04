@@ -57,9 +57,9 @@ Changelog = "https://github.com/espressif/esp-rainmaker-neo/blob/main/cli/CHANGE
 esp-morpheus = "esp_morpheus.cli.main:main"
 
 [project.optional-dependencies]
-# `user <id> node camera-stream`: the KVS WebRTC viewer. An extra because opencv-python alone adds
-# ~100 MB and kvs_viewer degrades gracefully without these.
-camera = ["aiortc>=1.15", "websockets>=11.0", "opencv-python>=4.8"]
+# `user <id> node camera-stream`: the WebRTC viewer. An extra because opencv-python alone adds
+# ~100 MB and kvs_viewer degrades gracefully without these. zeroconf finds a node for --local.
+camera = ["aiortc>=1.15", "websockets>=11.0", "opencv-python>=4.8", "zeroconf>=0.131"]
 test = ["pytest>=8.0"]
 
 [tool.setuptools.dynamic]
@@ -71,4 +71,4 @@ version = { attr = "esp_morpheus.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-esp_morpheus = ["data/**/*.json", "sims/chal_resp_proto/*", "sims/idf_protocomm/**/*"]
+esp_morpheus = ["data/**/*.json", "sims/chal_resp_proto/*", "sims/idf_protocomm/**/*", "sdk/local_signaling_proto/*.proto"]
