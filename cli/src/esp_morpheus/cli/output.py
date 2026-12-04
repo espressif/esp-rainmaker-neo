@@ -9,6 +9,7 @@ puts the payload on stdout and every other word on stderr, so a shell script can
 jq without filtering out progress lines. Both modes report failure through the exit code.
 """
 
+import base64
 import json as _json
 import sys
 import threading
@@ -348,6 +349,36 @@ def missing_credentials(settings=None):
         f"This command reaches AWS directly and found no credentials{where}. Configure them "
         "(AWS_PROFILE, aws sso login, ~/.aws/credentials, or environment variables). Commands "
         "that only use the deployment's API, such as `user` and `device`, need none.")
+
+
+def read_text_file(path, what='file'):
+    """Read a file a command was pointed at, reporting an unreadable one as a command failure."""
+    try:
+        with open(path) as handle:
+            return handle.read()
+    except OSError as e:
+        fail(f"Could not read the {what}: {e}")
+
+
+# ESP User's logo rule for a client's logo_uri and a provider's logo (clients.ValidateLogoURI): an inline PNG, JPEG or WebP of at most 4 KiB.
+MAX_LOGO_BYTES = 4 * 1024
+_LOGO_SIGNATURES = ((b'\x89PNG\r\n\x1a\n', 'png'), (b'\xff\xd8\xff', 'jpeg'))
+
+
+def logo_data_uri(ctx, param, value):
+    """A --logo FILE as the data URI ESP User stores: a 1 KiB PNG -> "data:image/png;base64,iVBORw0...". SVG is refused: it is a document that can carry script."""
+    if value is None:
+        return None
+    with open(value, 'rb') as f:
+        data = f.read()
+    kind = next((name for signature, name in _LOGO_SIGNATURES if data.startswith(signature)), None)
+    if kind is None and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        kind = 'webp'
+    if kind is None:
+        raise click.BadParameter(f"{value!r} must be a PNG, JPEG or WebP image")
+    if len(data) > MAX_LOGO_BYTES:
+        raise click.BadParameter(f"{value!r} is {len(data)} bytes; a logo may be at most {MAX_LOGO_BYTES // 1024} KiB")
+    return f"data:image/{kind};base64,{base64.b64encode(data).decode()}"
 
 
 def read_json_file(path, what='file'):

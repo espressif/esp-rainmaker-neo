@@ -9,7 +9,7 @@ sits outside it: `user` and `device` go through the deployment's own API and bro
 account, while everything here either signs in against the admin pool or calls AWS directly.
 
 The identity is optional, because half of these commands need no identity at all — `ses`, `sns`,
-`bot-user` and `test-data` reach AWS, not the admin API.
+`bot-user`, `providers` and `test-data` reach AWS, not the admin API.
 """
 
 import os
@@ -24,11 +24,13 @@ from ..guide import guide
 from ..shell import ContextGroup
 from . import (
     botuser,
+    clients,
     gendevice,
     integrations,
     messaging,
     nodes,
     platforms,
+    providers,
     runtime,
     testdata,
 )
@@ -164,9 +166,9 @@ def admin(ctx, password):
 
 
 # `guide` needs nothing itself: it prints the console half of a setup whose other half is here.
-for command in (botuser.bot_user, guide, integrations.integrations, messaging.ses, messaging.sns,
-                nodes.nodes, platforms.platforms, runtime.claiming, runtime.iot_event_mode,
-                testdata.test_data):
+for command in (botuser.bot_user, clients.clients, guide, integrations.integrations, messaging.ses,
+                messaging.sns, nodes.nodes, platforms.platforms, providers.providers,
+                runtime.claiming, runtime.iot_event_mode, testdata.test_data):
     admin.add_command(command)
 
 # Same reason, one level down: the node it writes is inert until `test-data setup` registers it.

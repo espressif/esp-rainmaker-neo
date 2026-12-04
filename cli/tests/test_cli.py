@@ -8,11 +8,13 @@ Nothing here reaches AWS or a deployment: the point is that the surface — comm
 codes, and the shell's error containment — holds without one.
 """
 
+import base64
 import json
 import os
 import sys
 import tomllib
 import types
+from decimal import Decimal
 from pathlib import Path
 
 import click
@@ -62,6 +64,8 @@ def isolated_config(tmp_path, monkeypatch):
     ['admin', 'test-data', '--help'],
     ['admin', 'bot-user', '--help'],
     ['admin', 'platforms', '--help'],
+    ['admin', 'clients', '--help'],
+    ['admin', 'providers', '--help'],
     ['admin', 'integrations', 'alexa', '--help'],
     ['admin', 'test-data', 'gen-device', '--help'],
     ['user', 'someone', 'api', '--help'],
@@ -1486,7 +1490,8 @@ def test_admin_completion_tree():
     ctx = click.Context(admin, obj=Session())
     with ctx:
         tree = shell._completion_tree(admin, ctx)
-    assert {'test-data', 'bot-user', 'platforms', 'ses', 'sns', 'guide'} <= set(tree)
+    assert {'test-data', 'bot-user', 'platforms', 'clients', 'providers', 'ses', 'sns',
+            'guide'} <= set(tree)
     assert 'setup' in tree['test-data']
 
 
@@ -2086,3 +2091,916 @@ def test_each_assistant_guide_names_its_own_client(capsys, printer, client_id, s
     printed = capsys.readouterr().out
     assert f'Client Id: {client_id}' in printed or f'Client ID: {client_id}' in printed
     assert secret_param in printed
+
+
+# --- admin clients ------------------------------------------------------------
+
+class ClientsAdmin:
+    """An admin whose /v1/admin/clients calls land in a dict, answered as the API answers them."""
+
+    username = 'boss@example.com'
+    token = 'a-token'
+
+    def __init__(self, *rows):
+        self.rows = {row['client_id']: dict(row) for row in rows}
+        self.sent = []
+
+    def list_oauth_clients(self, get_secret=False):
+        self.sent.append(('list', get_secret))
+        return FakeResponse(200, {'clients': list(self.rows.values())})
+
+    def create_oauth_client(self, client):
+        self.sent.append(('create', client))
+        return FakeResponse(201, {'client_id': client['client_id'], 'client_type': client['client_type']})
+
+    def put_oauth_client(self, client_id, body):
+        self.sent.append(('put', client_id, body))
+        return FakeResponse(200, {'client_id': client_id, **body})
+
+    def delete_oauth_client(self, client_id):
+        self.sent.append(('delete', client_id))
+        return FakeResponse(200, {'status': 'success'})
+
+
+SEEDED_CLIENT = {
+    'client_id': 'secvuln-web', 'client_name': 'SecVuln', 'client_type': 'public', 'application_type': 'web',
+    'token_endpoint_auth_method': 'none', 'response_types': ['code'],
+    'redirect_uris': ['http://localhost:5173/callback'], 'grant_types': ['authorization_code'],
+    'scopes': ['openid'], 'require_pkce': True, 'first_party': True,
+    'logo_uri': 'data:image/png;base64,iVBORw0KGgo=', 'allow_sign_up': False,
+    'created_at': 1, 'updated_at': 2,
+}
+
+
+@pytest.fixture
+def clients_cli(outputs_file, tmp_path, monkeypatch):
+    """`admin clients <args>` signed in as an admin whose API is ClientsAdmin."""
+    monkeypatch.setenv('MORPHEUS_CONFIG_DIR', str(tmp_path))
+    admin_user = ClientsAdmin(SEEDED_CLIENT)
+    monkeypatch.setattr(Session, 'authenticated_user', lambda self, on_failure='raise': admin_user)
+    runner = CliRunner()
+
+    def invoke(*args):
+        return runner.invoke(cli, ['--client-outputs', outputs_file, 'admin', 'boss@example.com',
+                                   'clients', *args])
+
+    invoke.admin = admin_user
+    return invoke
+
+
+def test_clients_update_keeps_every_field_it_was_not_given(clients_cli):
+    """PUT replaces the whole client, so a field left off the body is wiped: first_party would
+    silently vanish on an unrelated edit."""
+    result = clients_cli('update', 'secvuln-web', '--redirect-uri', 'https://secvuln.example.com/cb')
+    assert result.exit_code == 0, result.output
+    _, client_id, body = clients_cli.admin.sent[-1]
+    assert client_id == 'secvuln-web'
+    assert body == {
+        'client_name': 'SecVuln', 'application_type': 'web', 'redirect_uris': ['https://secvuln.example.com/cb'],
+        'grant_types': ['authorization_code'], 'scopes': ['openid'], 'require_pkce': True,
+        'first_party': True, 'logo_uri': 'data:image/png;base64,iVBORw0KGgo=', 'allow_sign_up': False,
+    }
+
+
+def test_clients_update_never_sends_what_the_api_refuses(clients_cli):
+    """client_id and client_type in a PUT body are a 400, and the rest are response-only."""
+    clients_cli('update', 'secvuln-web', '--name', 'SecVuln Web')
+    body = clients_cli.admin.sent[-1][2]
+    for key in ('client_id', 'client_type', 'token_endpoint_auth_method', 'response_types',
+                'client_secret', 'created_at', 'updated_at'):
+        assert key not in body
+    assert body['client_name'] == 'SecVuln Web'
+
+
+def test_clients_update_can_clear_first_party(clients_cli):
+    assert clients_cli('update', 'secvuln-web', '--third-party').exit_code == 0
+    assert clients_cli.admin.sent[-1][2]['first_party'] is False
+
+
+def test_clients_update_clear_empties_the_named_lists_and_keeps_the_rest(clients_cli):
+    result = clients_cli('update', 'secvuln-web', '--clear', 'redirect-uri', '--clear', 'post-logout-redirect-uri',
+                         '--clear', 'grant', '--clear', 'scope', '--clear', 'resource', '--clear', 'provider')
+    assert result.exit_code == 0, result.output
+    body = clients_cli.admin.sent[-1][2]
+    for field in ('redirect_uris', 'post_logout_redirect_uris', 'grant_types', 'scopes', 'allowed_resources',
+                  'allowed_providers'):
+        assert body[field] == []
+    assert body['client_name'] == 'SecVuln' and body['first_party'] is True and body['require_pkce'] is True
+
+
+def test_clients_update_clear_default_resource_drops_it_from_the_body(clients_cli):
+    clients_cli.admin.rows['secvuln-web'].update(allowed_resources=['https://api.example.com'],
+                                                 default_resource='https://api.example.com')
+    assert clients_cli('update', 'secvuln-web', '--clear', 'default-resource').exit_code == 0
+    body = clients_cli.admin.sent[-1][2]
+    assert 'default_resource' not in body and body['allowed_resources'] == ['https://api.example.com']
+
+
+def test_clients_update_clear_logo_drops_it_from_the_body(clients_cli):
+    assert clients_cli('update', 'secvuln-web', '--clear', 'logo').exit_code == 0
+    body = clients_cli.admin.sent[-1][2]
+    assert 'logo_uri' not in body and body['allow_sign_up'] is False
+
+
+def test_clients_create_sends_the_application_type_logo_and_sign_up(clients_cli, tmp_path):
+    logo = tmp_path / 'logo.png'
+    logo.write_bytes(PNG_HEADER + b'rest')
+    result = clients_cli('create', 'home', '--type', 'public', '--name', 'Home', '--application-type', 'native',
+                         '--logo', str(logo), '--no-sign-up')
+    assert result.exit_code == 0, result.output
+    body = clients_cli.admin.sent[-1][1]
+    assert body['application_type'] == 'native' and body['allow_sign_up'] is False
+    assert body['logo_uri'] == f"data:image/png;base64,{base64.b64encode(PNG_HEADER + b'rest').decode()}"
+
+
+@pytest.mark.parametrize('flags', [
+    ('--application-type', 'desktop'),
+    ('--logo', '/no/such/logo.png'),
+])
+def test_clients_update_refuses_a_bad_value_before_any_call(clients_cli, flags):
+    assert clients_cli('update', 'secvuln-web', *flags).exit_code == output.EXIT_USAGE
+    assert clients_cli.admin.sent == []
+
+
+def test_clients_update_refuses_an_svg_logo_before_any_call(clients_cli, tmp_path):
+    svg = tmp_path / 'logo.svg'
+    svg.write_text('<svg/>')
+    assert clients_cli('update', 'secvuln-web', '--logo', str(svg)).exit_code == output.EXIT_USAGE
+    assert clients_cli.admin.sent == []
+
+
+def test_clients_update_refuses_to_set_and_clear_one_field_before_any_call(clients_cli):
+    result = clients_cli('update', 'secvuln-web', '--scope', 'email', '--clear', 'scope')
+    assert result.exit_code == output.EXIT_USAGE
+    assert clients_cli.admin.sent == []
+
+
+def test_clients_update_clear_never_offers_the_name_or_an_unknown_field(clients_cli):
+    for field in ('name', 'client-name', 'nothing'):
+        assert clients_cli('update', 'secvuln-web', '--clear', field).exit_code == output.EXIT_USAGE
+    assert clients_cli.admin.sent == []
+
+
+def test_clients_update_help_points_at_apply_for_a_whole_client(clients_cli):
+    assert 'clients apply' in ' '.join(clients_cli('update', '--help').output.split())
+
+
+def test_clients_update_of_an_unknown_client_fails_before_writing(clients_cli):
+    result = clients_cli('update', 'nobody', '--name', 'x')
+    assert result.exit_code == output.EXIT_FAILURE
+    assert 'nobody' in result.output
+    assert not [call for call in clients_cli.admin.sent if call[0] == 'put']
+
+
+def test_clients_create_sends_the_flags(clients_cli):
+    result = clients_cli('create', 'esp-test-1-web', '--name', 'ESP Test 1', '--type', 'public',
+                         '--redirect-uri', 'http://localhost:5183/callback', '--grant',
+                         'authorization_code', '--grant', 'refresh_token', '--scope', 'openid',
+                         '--scope', 'email', '--first-party')
+    assert result.exit_code == 0, result.output
+    assert clients_cli.admin.sent[-1] == ('create', {
+        'client_id': 'esp-test-1-web', 'client_name': 'ESP Test 1', 'client_type': 'public',
+        'redirect_uris': ['http://localhost:5183/callback'],
+        'grant_types': ['authorization_code', 'refresh_token'], 'scopes': ['openid', 'email'],
+        'first_party': True,
+    })
+
+
+def test_clients_require_pkce_is_set_and_cleared_by_flag(clients_cli):
+    assert clients_cli('create', 'svc', '--type', 'confidential', '--name', 'Svc',
+                       '--require-pkce').exit_code == 0
+    assert clients_cli.admin.sent[-1][1]['require_pkce'] is True
+    assert clients_cli('update', 'secvuln-web', '--no-require-pkce').exit_code == 0
+    assert clients_cli.admin.sent[-1][2]['require_pkce'] is False
+
+
+def test_clients_default_resource_is_sent_by_flag_and_by_file(clients_cli, tmp_path):
+    assert clients_cli('update', 'secvuln-web', '--default-resource', 'https://api.example.com').exit_code == 0
+    assert clients_cli.admin.sent[-1][2]['default_resource'] == 'https://api.example.com'
+    entry = {**AGENTS_CLIENT, 'allowed_resources': ['https://api.example.com'], 'default_resource': 'https://api.example.com'}
+    assert clients_cli('apply', _client_file(tmp_path, entry)).exit_code == 0
+    assert clients_cli.admin.sent[-1] == ('create', entry)
+
+
+def _client_file(tmp_path, payload):
+    path = tmp_path / 'clients.json'
+    path.write_text(json.dumps(payload))
+    return str(path)
+
+
+AGENTS_CLIENT = {
+    'client_id': 'agents-user', 'client_name': 'ESP Agents', 'client_type': 'public',
+    'redirect_uris': ['http://localhost:5175/try/'], 'grant_types': ['authorization_code', 'refresh_token'],
+    'scopes': ['openid', 'email'], 'first_party': True,
+}
+
+
+def test_clients_apply_creates_a_new_client_and_replaces_a_registered_one(clients_cli, tmp_path):
+    renamed = {'client_id': 'secvuln-web', 'client_type': 'public', 'client_name': 'SecVuln Web',
+               'redirect_uris': ['https://secvuln.example.com/cb'], 'scopes': ['openid']}
+    result = clients_cli('apply', _client_file(tmp_path, {'clients': [AGENTS_CLIENT, renamed]}))
+    assert result.exit_code == 0, result.output
+    writes = [call for call in clients_cli.admin.sent if call[0] != 'list']
+    assert writes == [
+        ('create', AGENTS_CLIENT),
+        ('put', 'secvuln-web', {'client_name': 'SecVuln Web',
+                                'redirect_uris': ['https://secvuln.example.com/cb'], 'scopes': ['openid']}),
+    ]
+
+
+def test_clients_apply_registers_the_shipped_example_as_written(clients_cli):
+    """The example file is what an operator copies, so it must apply exactly, with nothing the API refuses."""
+    import esp_morpheus
+    example = Path(esp_morpheus.__file__).parent / 'data' / 'examples' / 'oauth_clients.example.json'
+    result = clients_cli('apply', str(example))
+    assert result.exit_code == 0, result.output
+    writes = [call for call in clients_cli.admin.sent if call[0] != 'list']
+    assert writes == [('create', client) for client in json.loads(example.read_text())['clients']]
+
+
+def test_clients_apply_takes_a_single_client(clients_cli, tmp_path):
+    assert clients_cli('apply', _client_file(tmp_path, AGENTS_CLIENT)).exit_code == 0
+    assert clients_cli.admin.sent[-1] == ('create', AGENTS_CLIENT)
+
+
+@pytest.mark.parametrize('entry, named', [
+    ({**AGENTS_CLIENT, 'logo': 'agents.png'}, 'logo'),
+    ({k: v for k, v in AGENTS_CLIENT.items() if k != 'client_type'}, 'client_type'),
+    ({k: v for k, v in AGENTS_CLIENT.items() if k != 'client_id'}, 'client_id'),
+    ({**AGENTS_CLIENT, 'client_id': 'secvuln-web', 'client_type': 'confidential'}, 'client_type'),
+])
+def test_clients_apply_refuses_a_file_it_cannot_apply_whole_before_writing(clients_cli, tmp_path, entry, named):
+    """The API drops a field it does not know and cannot change a client's type, so either would be silently lost."""
+    result = clients_cli('apply', _client_file(tmp_path, {'clients': [AGENTS_CLIENT, entry]}))
+    assert result.exit_code == output.EXIT_FAILURE
+    assert named in result.output
+    assert not [call for call in clients_cli.admin.sent if call[0] != 'list']
+
+
+def test_clients_show_names_a_client_that_does_not_exist(clients_cli):
+    result = clients_cli('show', 'nobody')
+    assert result.exit_code == output.EXIT_FAILURE
+    assert 'nobody' in result.output
+
+
+def test_clients_secrets_are_fetched_only_when_asked(clients_cli):
+    assert clients_cli('list').exit_code == 0
+    assert clients_cli('show', 'secvuln-web', '--secrets').exit_code == 0
+    assert [call for call in clients_cli.admin.sent if call[0] == 'list'] == [
+        ('list', False), ('list', True)]
+
+
+def test_clients_delete(clients_cli):
+    assert clients_cli('delete', 'secvuln-web').exit_code == 0
+    assert clients_cli.admin.sent[-1] == ('delete', 'secvuln-web')
+
+
+# --- admin providers ----------------------------------------------------------
+
+def _conditional_failure(operation):
+    return ClientError({'Error': {'Code': 'ConditionalCheckFailedException', 'Message': 'no'}},
+                       operation)
+
+
+class ProvidersTable:
+    """espuser-identity-providers, holding rows by provider_name and honouring the two conditions
+    the commands use."""
+
+    def __init__(self, *rows):
+        self.rows = {row['provider_name']: dict(row) for row in rows}
+        self.calls = []
+        self.reads = []
+
+    def scan(self, **kwargs):
+        self.reads.append('scan')
+        return {'Items': list(self.rows.values())}
+
+    def get_item(self, Key, ConsistentRead=False):
+        self.reads.append(('get_item', ConsistentRead))
+        row = self.rows.get(Key['provider_name'])
+        return {'Item': dict(row)} if row else {}
+
+    def put_item(self, Item, ConditionExpression):
+        self.calls.append(('put', Item, ConditionExpression))
+        if Item['provider_name'] in self.rows:
+            raise _conditional_failure('PutItem')
+        self.rows[Item['provider_name']] = dict(Item)
+
+    def update_item(self, Key, UpdateExpression, ExpressionAttributeNames,
+                    ExpressionAttributeValues, ConditionExpression):
+        self.calls.append(('update', Key, UpdateExpression, ExpressionAttributeNames,
+                           ExpressionAttributeValues, ConditionExpression))
+        row = self.rows.get(Key['provider_name'])
+        if row is None:
+            raise _conditional_failure('UpdateItem')
+        for name, value in ExpressionAttributeValues.items():
+            row[ExpressionAttributeNames[name.replace(':', '#')]] = value
+        for name in UpdateExpression.partition(' REMOVE ')[2].split(', '):
+            if name:
+                row.pop(ExpressionAttributeNames[name], None)
+
+    def delete_item(self, Key, ConditionExpression):
+        self.calls.append(('delete', Key, ConditionExpression))
+        if self.rows.pop(Key['provider_name'], None) is None:
+            raise _conditional_failure('DeleteItem')
+
+
+COGNITO_ROW = {'provider_name': 'cognito', 'type': 'oidc', 'enabled': True,
+               'client_secret': 'broker-secret'}
+
+
+@pytest.fixture
+def providers_cli(outputs_file, tmp_path, monkeypatch):
+    """`admin providers <args>` against a fake registry table, with the account check passed."""
+    from esp_morpheus.cli.admin import providers
+
+    monkeypatch.setenv('MORPHEUS_CONFIG_DIR', str(tmp_path))
+    monkeypatch.setattr('esp_morpheus.cli.context.verify_aws_identity', lambda settings: None)
+    table = ProvidersTable(COGNITO_ROW)
+    tables = []
+
+    class Resource:
+        def Table(self, name):
+            tables.append(name)
+            return table
+
+    monkeypatch.setattr(providers.boto3, 'resource', lambda service, **kwargs: Resource())
+    runner = CliRunner()
+
+    def invoke(*args):
+        return runner.invoke(cli, ['--client-outputs', outputs_file, 'admin', 'providers', *args])
+
+    invoke.table = table
+    invoke.tables = tables
+    return invoke
+
+
+def test_providers_add_writes_an_oidc_row_without_replacing_one(providers_cli, tmp_path):
+    secret = tmp_path / 'secret'
+    secret.write_text('s3cret\n')
+    result = providers_cli('add', 'google', '--issuer', 'https://accounts.google.com',
+                           '--client-id', 'abc', '--client-secret-file', str(secret),
+                           '--display-name', 'Google')
+    assert result.exit_code == 0, result.output
+    assert providers_cli.tables == ['espuser-identity-providers']
+    _, item, condition = providers_cli.table.calls[-1]
+    assert condition == 'attribute_not_exists(provider_name)'
+    created = item.pop('created_at')
+    assert item == {'provider_name': 'google', 'type': 'oidc', 'enabled': True,
+                    'issuer': 'https://accounts.google.com', 'client_id': 'abc',
+                    'client_secret': 's3cret', 'scopes': 'openid email profile',
+                    'display_name': 'Google', 'updated_at': created}
+
+
+def test_providers_add_writes_an_otp_row_as_the_add_on_seeds_it(providers_cli):
+    result = providers_cli('add', 'otp2', '--type', 'otp', '--display-name', 'Email code')
+    assert result.exit_code == 0, result.output
+    _, item, condition = providers_cli.table.calls[-1]
+    assert condition == 'attribute_not_exists(provider_name)'
+    created = item.pop('created_at')
+    assert item == {'provider_name': 'otp2', 'type': 'otp', 'enabled': True, 'authorize_url': '/oauth2/login',
+                    'display_name': 'Email code', 'updated_at': created}
+
+
+def test_providers_add_writes_a_disabled_otp_row_with_no_label(providers_cli):
+    assert providers_cli('add', 'otp2', '--type', 'otp', '--disabled').exit_code == 0
+    _, item, _ = providers_cli.table.calls[-1]
+    assert item['enabled'] is False and 'display_name' not in item and 'scopes' not in item
+
+
+@pytest.mark.parametrize('flags', [
+    ('--issuer', 'https://idp.example.com'),
+    ('--client-id', 'abc'),
+    ('--scope', 'openid'),
+    ('--authorize-url', 'https://idp.example.com/authorize'),
+    ('--token-endpoint-auth', 'client_secret_post'),
+    ('--session-max-ttl', '600'),
+    ('--cognito-domain', 'https://auth.example.com'),
+    ('--password-verifier', 'cognito'),
+])
+def test_providers_add_otp_refuses_what_an_otp_row_ignores_before_any_call(providers_cli, flags):
+    result = providers_cli('add', 'otp2', '--type', 'otp', *flags)
+    assert result.exit_code == output.EXIT_USAGE, result.output
+    assert flags[0] in result.output
+    _assert_untouched(providers_cli)
+
+
+def test_providers_add_otp_refuses_a_logo_before_any_call(providers_cli, tmp_path):
+    logo = tmp_path / 'logo.png'
+    logo.write_bytes(PNG_HEADER + b'rest')
+    result = providers_cli('add', 'otp2', '--type', 'otp', '--logo', str(logo))
+    assert result.exit_code == output.EXIT_USAGE, result.output
+    assert '--logo' in result.output
+    _assert_untouched(providers_cli)
+
+
+@pytest.mark.parametrize('flags', [
+    ('--client-id', 'abc'),
+    ('--issuer', 'https://idp.example.com'),
+    (),
+])
+def test_providers_add_oidc_needs_an_issuer_and_a_client_id_before_any_call(providers_cli, flags):
+    result = providers_cli('add', 'pool', *flags)
+    assert result.exit_code == output.EXIT_USAGE, result.output
+    _assert_untouched(providers_cli)
+
+
+def test_providers_add_writes_the_password_verifier_on_an_oidc_row(providers_cli):
+    assert _added_item(providers_cli, '--password-verifier', 'cognito')['password_verifier'] == 'cognito'
+
+
+def test_providers_add_refuses_an_unknown_password_verifier_before_any_call(providers_cli):
+    result = providers_cli(*ADD_REQUIRED, '--password-verifier', 'ldap')
+    assert result.exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_update_writes_the_password_verifier(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'enabled': True, 'client_id': 'abc'}
+    result = providers_cli('update', 'pool', '--password-verifier', 'cognito')
+    assert result.exit_code == 0, result.output
+    assert providers_cli.table.rows['pool']['password_verifier'] == 'cognito'
+
+
+def test_providers_update_clears_the_password_verifier(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'enabled': True,
+                                        'password_verifier': 'cognito'}
+    result = providers_cli('update', 'pool', '--clear', 'password-verifier')
+    assert result.exit_code == 0, result.output
+    assert 'password_verifier' not in providers_cli.table.rows['pool']
+
+
+def test_providers_update_refuses_a_password_verifier_with_the_otp_type_before_any_call(providers_cli):
+    result = providers_cli('update', 'pool', '--type', 'otp', '--password-verifier', 'cognito')
+    assert result.exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_update_refuses_a_password_verifier_on_an_otp_row(providers_cli):
+    providers_cli.table.rows['otp'] = {'provider_name': 'otp', 'type': 'otp', 'enabled': True,
+                                       'authorize_url': '/oauth2/login'}
+    result = providers_cli('update', 'otp', '--password-verifier', 'cognito')
+    assert result.exit_code == output.EXIT_USAGE, result.output
+    assert 'password_verifier' not in providers_cli.table.rows['otp']
+    assert not [call for call in providers_cli.table.calls if call[0] == 'update']
+
+
+def test_providers_update_refuses_the_otp_type_on_a_row_with_a_password_verifier(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'enabled': True,
+                                        'password_verifier': 'cognito'}
+    result = providers_cli('update', 'pool', '--type', 'otp')
+    assert result.exit_code == output.EXIT_USAGE, result.output
+    assert providers_cli.table.rows['pool']['type'] == 'oidc'
+
+
+def test_providers_add_rejects_an_unknown_type(providers_cli):
+    result = providers_cli('add', 'pool', '--issuer', 'https://idp.example.com',
+                           '--client-id', 'abc', '--type', 'cognito')
+    assert result.exit_code == output.EXIT_USAGE
+    assert not providers_cli.table.calls
+
+
+def test_providers_update_sets_the_type(providers_cli):
+    providers_cli.table.rows['google'] = {'provider_name': 'google', 'type': 'oidc', 'enabled': True}
+    result = providers_cli('update', 'google', '--type', 'otp')
+    assert result.exit_code == 0, result.output
+    assert providers_cli.table.rows['google']['type'] == 'otp'
+
+
+def test_providers_update_refuses_the_cognito_type(providers_cli):
+    result = providers_cli('update', 'google', '--type', 'cognito')
+    assert result.exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_update_of_an_otp_row_changes_its_label_and_switch(providers_cli):
+    providers_cli.table.rows['otp'] = {'provider_name': 'otp', 'type': 'otp', 'enabled': True,
+                                       'authorize_url': '/oauth2/login'}
+    result = providers_cli('update', 'otp', '--display-name', 'Email code', '--disable')
+    assert result.exit_code == 0, result.output
+    row = providers_cli.table.rows['otp']
+    assert row['display_name'] == 'Email code' and row['enabled'] is False
+    assert row['authorize_url'] == '/oauth2/login'
+
+
+def test_providers_list_shows_the_type_and_no_password_grant(providers_cli):
+    result = providers_cli('list')
+    assert result.exit_code == 0, result.output
+    header = result.output.splitlines()[0].split()
+    assert header == ['provider_name', 'display_name', 'type', 'password_verifier', 'enabled']
+
+
+def test_providers_add_of_an_existing_name_fails(providers_cli):
+    result = providers_cli('add', 'cognito', '--issuer', 'https://idp.example.com',
+                           '--client-id', 'abc')
+    assert result.exit_code == output.EXIT_FAILURE
+    assert 'update' in result.output
+
+
+def test_providers_update_writes_only_what_it_was_given(providers_cli):
+    """A put would wipe the connection fields of a row it only meant to relabel."""
+    providers_cli.table.rows['google'] = {'provider_name': 'google', 'enabled': True}
+    result = providers_cli('update', 'google', '--display-name', 'Google', '--disable')
+    assert result.exit_code == 0, result.output
+    _, key, expression, names, values, condition = providers_cli.table.calls[-1]
+    assert key == {'provider_name': 'google'}
+    assert condition == 'attribute_exists(provider_name)'
+    assert set(names.values()) == {'display_name', 'enabled', 'updated_at'}
+    assert expression.startswith('SET ')
+    assert values[':display_name'] == 'Google' and values[':enabled'] is False
+
+
+def test_providers_update_needs_something_to_change(providers_cli):
+    assert providers_cli('update', 'cognito').exit_code == output.EXIT_USAGE
+
+
+def test_providers_update_of_an_unknown_row_fails(providers_cli):
+    result = providers_cli('update', 'nobody', '--enable')
+    assert result.exit_code == output.EXIT_FAILURE
+    assert 'nobody' in result.output
+
+
+def test_providers_relabelling_cognito_warns_that_the_deploy_reseeds_it(providers_cli):
+    """The deploy rewrites the cognito row and keeps only enabled, so the edit will not last."""
+    result = providers_cli('update', 'cognito', '--display-name', 'RainMaker')
+    assert result.exit_code == 0
+    assert 'redeploy' in result.output
+    assert 'redeploy' not in providers_cli('update', 'cognito', '--disable').output
+
+
+def test_providers_disabling_the_last_enabled_one_warns(providers_cli):
+    """With nothing enabled, the sign-in page has no way in."""
+    assert 'no way to sign in' in providers_cli('update', 'cognito', '--disable').output
+
+
+def test_providers_delete_refuses_the_seeded_rows(providers_cli):
+    for name in ('cognito', 'otp'):
+        assert providers_cli('delete', name).exit_code == output.EXIT_FAILURE
+    assert not providers_cli.table.calls
+
+
+def test_providers_show_masks_the_secret_unless_asked(providers_cli):
+    assert 'broker-secret' not in providers_cli('show', 'cognito').output
+    assert 'broker-secret' in providers_cli('show', 'cognito', '--secrets').output
+
+
+# Every optional field of a row, as the commands write it.
+ENDPOINT_FLAGS = ('--authorize-url', 'https://idp.example.com/authorize', '--token-url', 'https://idp.example.com/token',
+                  '--userinfo-url', 'https://idp.example.com/userinfo', '--jwks-url', 'https://idp.example.com/jwks')
+ENDPOINT_ROW = {'authorize_url': 'https://idp.example.com/authorize', 'token_url': 'https://idp.example.com/token',
+                'userinfo_url': 'https://idp.example.com/userinfo', 'jwks_url': 'https://idp.example.com/jwks'}
+
+
+def _assert_untouched(providers_cli):
+    """The command refused before it opened the registry table: no read, no write."""
+    assert not providers_cli.tables and not providers_cli.table.reads and not providers_cli.table.calls
+
+
+ADD_REQUIRED = ('add', 'pool', '--issuer', 'https://idp.example.com', '--client-id', 'abc')
+
+
+def _added_item(providers_cli, *extra):
+    result = providers_cli(*ADD_REQUIRED, *extra)
+    assert result.exit_code == 0, result.output
+    return providers_cli.table.calls[-1][1]
+
+
+def test_providers_add_writes_the_endpoint_urls(providers_cli):
+    item = _added_item(providers_cli, *ENDPOINT_FLAGS)
+    assert {key: item[key] for key in ENDPOINT_ROW} == ENDPOINT_ROW
+
+
+def test_providers_add_leaves_unset_optional_fields_off_the_row(providers_cli):
+    item = _added_item(providers_cli)
+    assert set(item) == {'provider_name', 'type', 'enabled', 'issuer', 'client_id', 'scopes',
+                         'created_at', 'updated_at'}
+
+
+def test_providers_add_writes_the_token_endpoint_auth(providers_cli):
+    assert _added_item(providers_cli, '--token-endpoint-auth', 'client_secret_post')['token_endpoint_auth'] == \
+        'client_secret_post'
+
+
+def test_providers_add_writes_the_attribute_map(providers_cli):
+    item = _added_item(providers_cli, '--attribute-map', 'sub=custom:user_id', '--attribute-map', 'email=mail')
+    assert item['attribute_mapping'] == {'sub': 'custom:user_id', 'email': 'mail'}
+
+
+def test_providers_add_writes_the_session_cap_as_a_number(providers_cli):
+    assert _added_item(providers_cli, '--session-max-ttl', '3600')['session_max_ttl_seconds'] == 3600
+
+
+def test_providers_add_writes_the_end_session_fields(providers_cli):
+    item = _added_item(providers_cli, '--end-session-url', 'https://idp.example.com/logout?x=1',
+                       '--end-session-redirect-param', 'logout_uri')
+    assert item['end_session_url'] == 'https://idp.example.com/logout?x=1'
+    assert item['end_session_redirect_param'] == 'logout_uri'
+
+
+PNG_HEADER = b'\x89PNG\r\n\x1a\n'
+
+
+@pytest.mark.parametrize('content, kind', [
+    (PNG_HEADER + b'rest', 'png'),
+    (b'\xff\xd8\xff\xe0rest', 'jpeg'),
+    (b'RIFF\x10\x00\x00\x00WEBPVP8 ', 'webp'),
+])
+def test_providers_add_stores_a_logo_file_as_the_data_uri_the_page_draws(providers_cli, tmp_path, content, kind):
+    logo = tmp_path / 'logo'
+    logo.write_bytes(content)
+    item = _added_item(providers_cli, '--logo', str(logo))
+    assert item['logo'] == f"data:image/{kind};base64,{base64.b64encode(content).decode()}"
+
+
+@pytest.mark.parametrize('content', [
+    b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+    PNG_HEADER + b'x' * 4096,
+])
+def test_providers_add_refuses_a_logo_the_page_would_not_draw_before_any_write(providers_cli, tmp_path, content):
+    logo = tmp_path / 'logo'
+    logo.write_bytes(content)
+    result = providers_cli(*ADD_REQUIRED, '--logo', str(logo))
+    assert result.exit_code == output.EXIT_USAGE, result.output
+    assert '--logo' in result.output
+    _assert_untouched(providers_cli)
+
+
+def test_providers_add_writes_a_replacement_scope_list(providers_cli):
+    assert _added_item(providers_cli, '--scope', 'openid', '--scope', 'email')['scopes'] == 'openid email'
+
+
+@pytest.mark.parametrize('flags', [
+    ('--issuer', 'http://idp.example.com'),
+    ('--authorize-url', 'http://idp.example.com/authorize'),
+    ('--token-url', '/token'),
+    ('--userinfo-url', 'idp.example.com/userinfo'),
+    ('--jwks-url', 'https://'),
+    ('--end-session-url', 'http://localhost/logout'),
+    ('--cognito-domain', 'http://auth.example.com'),
+    ('--token-endpoint-auth', 'none'),
+    ('--attribute-map', 'email'),
+    ('--attribute-map', 'email='),
+    ('--attribute-map', 'nickname=nick'),
+    ('--attribute-map', 'amr=amr'),
+    ('--attribute-map', 'email=a', '--attribute-map', 'email=b'),
+    ('--session-max-ttl', '0'),
+    ('--session-max-ttl', '-5'),
+    ('--session-max-ttl', 'soon'),
+    ('--end-session-redirect-param', 'a b'),
+    ('--end-session-redirect-param', 'a&b=c'),
+    ('--logo', '/no/such/logo.png'),
+    ('--scope', 'openid email'),
+    ('--client-id', ''),
+    ('--display-name', ''),
+    ('--session-max-ttl', '31536001'),
+    ('--authorize-url', 'https://idp.example.com/a b'),
+    ('--cognito-domain', 'https://auth.example.com/pool'),
+    ('--cognito-domain', 'https://auth.example.com?x=1'),
+    ('--cognito-domain', 'https://auth.example.com#top'),
+    ('--end-session-redirect-param', 'logout_uri'),
+])
+def test_providers_add_refuses_a_bad_value_before_any_write(providers_cli, flags):
+    result = providers_cli(*ADD_REQUIRED, *flags)
+    assert result.exit_code == output.EXIT_USAGE, result.output
+    _assert_untouched(providers_cli)
+
+
+def test_providers_add_refuses_an_empty_secret_file(providers_cli, tmp_path):
+    secret = tmp_path / 'secret'
+    secret.write_text('\n')
+    result = providers_cli(*ADD_REQUIRED, '--client-secret-file', str(secret))
+    assert result.exit_code == output.EXIT_FAILURE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_add_cognito_domain_fills_the_logout_fields(providers_cli):
+    item = _added_item(providers_cli, '--cognito-domain', 'https://auth.example.com/')
+    assert item['end_session_url'] == 'https://auth.example.com/logout?client_id=abc'
+    assert item['end_session_redirect_param'] == 'logout_uri'
+
+
+def test_providers_add_explicit_end_session_fields_beat_the_cognito_domain(providers_cli):
+    item = _added_item(providers_cli, '--cognito-domain', 'https://auth.example.com',
+                       '--end-session-url', 'https://other.example.com/out')
+    assert item['end_session_url'] == 'https://other.example.com/out'
+    assert item['end_session_redirect_param'] == 'logout_uri'
+
+
+def test_providers_update_writes_each_new_option(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'enabled': True}
+    result = providers_cli('update', 'pool', *ENDPOINT_FLAGS, '--token-endpoint-auth', 'client_secret_post',
+                           '--attribute-map', 'sub=custom:user_id', '--session-max-ttl', '600',
+                           '--end-session-url', 'https://idp.example.com/logout',
+                           '--end-session-redirect-param', 'logout_uri',
+                           '--issuer', 'https://idp2.example.com', '--client-id', 'new-id',
+                           '--scope', 'openid', '--scope', 'email')
+    assert result.exit_code == 0, result.output
+    assert providers_cli.table.rows['pool'] == {
+        'provider_name': 'pool', 'type': 'oidc', 'enabled': True, **ENDPOINT_ROW,
+        'token_endpoint_auth': 'client_secret_post', 'attribute_mapping': {'sub': 'custom:user_id'},
+        'session_max_ttl_seconds': 600, 'end_session_url': 'https://idp.example.com/logout',
+        'end_session_redirect_param': 'logout_uri', 'issuer': 'https://idp2.example.com',
+        'client_id': 'new-id', 'scopes': 'openid email',
+        'updated_at': providers_cli.table.rows['pool']['updated_at']}
+
+
+def test_providers_update_reads_the_new_secret_from_a_file(providers_cli, tmp_path):
+    secret = tmp_path / 'secret'
+    secret.write_text('rotated\n')
+    assert providers_cli('update', 'cognito', '--client-secret-file', str(secret)).exit_code == 0
+    assert providers_cli.table.rows['cognito']['client_secret'] == 'rotated'
+
+
+def test_providers_update_replaces_the_whole_attribute_map(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'attribute_mapping': {'email': 'mail'}}
+    assert providers_cli('update', 'pool', '--attribute-map', 'name=nick').exit_code == 0
+    assert providers_cli.table.rows['pool']['attribute_mapping'] == {'name': 'nick'}
+
+
+@pytest.mark.parametrize('flags', [
+    ('--issuer', 'http://idp.example.com'),
+    ('--authorize-url', 'ftp://idp.example.com'),
+    ('--session-max-ttl', '0'),
+    ('--token-endpoint-auth', 'private_key_jwt'),
+    ('--attribute-map', 'nickname=nick'),
+    ('--logo', '/no/such/logo.png'),
+    ('--clear', 'issuer'),
+    ('--scope', 'a b'),
+    ('--client-id', ''),
+    ('--display-name', ''),
+    ('--session-max-ttl', '31536001'),
+    ('--cognito-domain', 'https://auth.example.com/pool'),
+    ('--clear', 'nothing'),
+])
+def test_providers_update_refuses_a_bad_value_before_any_write(providers_cli, flags):
+    result = providers_cli('update', 'cognito', *flags)
+    assert result.exit_code == output.EXIT_USAGE, result.output
+    _assert_untouched(providers_cli)
+
+
+def test_providers_update_clear_removes_only_the_named_fields(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'enabled': True, **ENDPOINT_ROW,
+                                        'session_max_ttl_seconds': 60, 'attribute_mapping': {'email': 'mail'}}
+    result = providers_cli('update', 'pool', '--clear', 'token-url', '--clear', 'session-max-ttl',
+                           '--clear', 'attribute-map')
+    assert result.exit_code == 0, result.output
+    _, _, expression, names, values, condition = providers_cli.table.calls[-1]
+    assert expression == 'SET #updated_at = :updated_at REMOVE #attribute_mapping, #session_max_ttl_seconds, #token_url'
+    assert set(values) == {':updated_at'} and condition == 'attribute_exists(provider_name)'
+    row = providers_cli.table.rows['pool']
+    assert 'token_url' not in row and 'session_max_ttl_seconds' not in row and 'attribute_mapping' not in row
+    assert row['authorize_url'] == ENDPOINT_ROW['authorize_url'] and row['enabled'] is True
+
+
+def test_providers_update_clear_alone_is_a_change(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'display_name': 'Pool'}
+    assert providers_cli('update', 'pool', '--clear', 'display-name').exit_code == 0
+    assert 'display_name' not in providers_cli.table.rows['pool']
+
+
+def test_providers_update_refuses_to_set_and_clear_one_field(providers_cli):
+    result = providers_cli('update', 'cognito', '--display-name', 'Pool', '--clear', 'display-name')
+    assert result.exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_update_cognito_domain_uses_the_stored_client_id(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'client_id': 'stored id'}
+    result = providers_cli('update', 'pool', '--cognito-domain', 'https://auth.example.com')
+    assert result.exit_code == 0, result.output
+    row = providers_cli.table.rows['pool']
+    assert row['end_session_url'] == 'https://auth.example.com/logout?client_id=stored%20id'
+    assert row['end_session_redirect_param'] == 'logout_uri'
+
+
+def test_providers_update_cognito_domain_prefers_the_client_id_given_with_it(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'client_id': 'old'}
+    providers_cli('update', 'pool', '--client-id', 'new', '--cognito-domain', 'https://auth.example.com')
+    assert providers_cli.table.rows['pool']['end_session_url'] == 'https://auth.example.com/logout?client_id=new'
+
+
+def test_providers_update_explicit_end_session_param_beats_the_cognito_domain(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'client_id': 'abc'}
+    providers_cli('update', 'pool', '--cognito-domain', 'https://auth.example.com',
+                  '--end-session-redirect-param', 'back_to')
+    assert providers_cli.table.rows['pool']['end_session_redirect_param'] == 'back_to'
+
+
+def test_providers_update_cognito_domain_refuses_a_row_that_is_not_oidc(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'otp', 'client_id': 'abc'}
+    result = providers_cli('update', 'pool', '--cognito-domain', 'https://auth.example.com')
+    assert result.exit_code == output.EXIT_USAGE
+    assert not providers_cli.table.calls
+
+
+def test_providers_update_cognito_domain_needs_a_client_id(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc'}
+    result = providers_cli('update', 'pool', '--cognito-domain', 'https://auth.example.com')
+    assert result.exit_code == output.EXIT_FAILURE
+    assert not providers_cli.table.calls
+
+
+def test_providers_update_cognito_domain_of_an_unknown_row_fails(providers_cli):
+    result = providers_cli('update', 'nobody', '--cognito-domain', 'https://auth.example.com')
+    assert result.exit_code == output.EXIT_FAILURE
+    assert not providers_cli.table.calls
+
+
+def test_providers_update_cognito_domain_refuses_a_clear_of_what_it_fills(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'client_id': 'abc'}
+    result = providers_cli('update', 'pool', '--cognito-domain', 'https://auth.example.com',
+                           '--clear', 'end-session-url')
+    assert result.exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_clearing_a_field_on_the_cognito_row_warns_about_the_reseed(providers_cli):
+    assert 'redeploy' in providers_cli('update', 'cognito', '--clear', 'logo').output
+
+
+def test_providers_show_prints_every_stored_field_with_numbers_as_numbers(providers_cli):
+    providers_cli.table.rows['pool'] = {
+        'provider_name': 'pool', 'type': 'oidc', 'enabled': True, 'issuer': 'https://idp.example.com',
+        'client_id': 'abc', 'client_secret': 's3cret', 'scopes': 'openid', 'logo': 'data:image/png;base64,iVBORw0KGgo=', **ENDPOINT_ROW,
+        'token_endpoint_auth': 'client_secret_post', 'attribute_mapping': {'sub': 'custom:user_id'},
+        'session_max_ttl_seconds': Decimal(3600), 'end_session_url': 'https://idp.example.com/logout',
+        'end_session_redirect_param': 'logout_uri'}
+    result = providers_cli('show', 'pool')
+    assert result.exit_code == 0, result.output
+    for text in ('"logo": "data:image/png;base64,iVBORw0KGgo="', '"attribute_mapping"', '"custom:user_id"', '"session_max_ttl_seconds": 3600',
+                 '"end_session_redirect_param": "logout_uri"', '"jwks_url"', '"userinfo_url"',
+                 '"token_endpoint_auth": "client_secret_post"', '"client_secret": "********"'):
+        assert text in result.output
+    assert 's3cret' not in result.output
+
+
+def test_providers_session_cap_of_a_year_is_accepted(providers_cli):
+    assert _added_item(providers_cli, '--session-max-ttl', '31536000')['session_max_ttl_seconds'] == 31536000
+
+
+def test_providers_add_redirect_param_is_accepted_with_a_cognito_domain(providers_cli):
+    item = _added_item(providers_cli, '--cognito-domain', 'https://auth.example.com',
+                       '--end-session-redirect-param', 'back_to')
+    assert item['end_session_redirect_param'] == 'back_to'
+
+
+def test_providers_update_refuses_a_cognito_domain_with_a_non_oidc_type_before_any_call(providers_cli):
+    result = providers_cli('update', 'cognito', '--type', 'otp', '--cognito-domain', 'https://auth.example.com')
+    assert result.exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_update_reads_the_row_consistently_for_a_cognito_domain(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc', 'client_id': 'abc'}
+    assert providers_cli('update', 'pool', '--cognito-domain', 'https://auth.example.com').exit_code == 0
+    assert providers_cli.table.reads[0] == ('get_item', True)
+
+
+def test_providers_update_clear_of_a_required_field_never_reaches_the_table(providers_cli):
+    for field in ('issuer', 'client-id', 'type', 'scope', 'enabled'):
+        assert providers_cli('update', 'cognito', '--clear', field).exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_update_clear_removes_the_client_secret(providers_cli):
+    providers_cli('update', 'cognito', '--clear', 'client-secret')
+    assert 'client_secret' not in providers_cli.table.rows['cognito']
+    assert providers_cli.table.calls[-1][2].endswith('REMOVE #client_secret')
+
+
+def test_providers_update_refuses_a_cognito_domain_clear_before_any_call(providers_cli):
+    result = providers_cli('update', 'cognito', '--cognito-domain', 'https://auth.example.com',
+                           '--clear', 'end-session-redirect-param')
+    assert result.exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)
+
+
+def test_providers_update_refuses_a_redirect_param_on_a_row_with_no_end_session_url(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'type': 'oidc'}
+    result = providers_cli('update', 'pool', '--end-session-redirect-param', 'logout_uri')
+    assert result.exit_code == output.EXIT_USAGE
+    assert not providers_cli.table.calls
+
+
+def test_providers_update_takes_a_redirect_param_for_a_row_that_has_an_end_session_url(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'end_session_url': 'https://idp.example.com/out'}
+    assert providers_cli('update', 'pool', '--end-session-redirect-param', 'logout_uri').exit_code == 0
+    assert providers_cli.table.rows['pool']['end_session_redirect_param'] == 'logout_uri'
+
+
+def test_providers_update_refuses_to_clear_the_end_session_url_and_keep_its_param(providers_cli):
+    providers_cli.table.rows['pool'] = {'provider_name': 'pool', 'end_session_url': 'https://idp.example.com/out',
+                                        'end_session_redirect_param': 'logout_uri'}
+    result = providers_cli('update', 'pool', '--clear', 'end-session-url')
+    assert result.exit_code == output.EXIT_USAGE
+    assert not providers_cli.table.calls
+    assert providers_cli('update', 'pool', '--clear', 'end-session-url',
+                         '--clear', 'end-session-redirect-param').exit_code == 0
+    assert 'end_session_url' not in providers_cli.table.rows['pool']
+
+
+def test_providers_update_refuses_a_redirect_param_with_a_clear_of_the_url_before_any_call(providers_cli):
+    result = providers_cli('update', 'pool', '--end-session-redirect-param', 'logout_uri',
+                           '--clear', 'end-session-url')
+    assert result.exit_code == output.EXIT_USAGE
+    _assert_untouched(providers_cli)

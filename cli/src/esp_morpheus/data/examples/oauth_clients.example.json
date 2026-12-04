@@ -1,0 +1,56 @@
+{
+  "clients": [
+    {
+      "client_id": "example-web-app",
+      "client_type": "public",
+      "application_type": "web",
+      "client_name": "Example Web App",
+      "redirect_uris": [
+        "https://app.example.com/callback"
+      ],
+      "post_logout_redirect_uris": [
+        "https://app.example.com/"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "scopes": [
+        "openid",
+        "email",
+        "phone"
+      ],
+      "allowed_resources": [
+        "https://api.example.com"
+      ],
+      "default_resource": "https://api.example.com",
+      "require_pkce": true,
+      "first_party": true,
+      "allow_sign_up": true
+    },
+    {
+      "client_id": "example-partner-service",
+      "client_type": "confidential",
+      "application_type": "web",
+      "client_name": "Example Partner Service",
+      "redirect_uris": [
+        "https://partner.example.com/oauth/callback"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "scopes": [
+        "openid",
+        "email"
+      ],
+      "allowed_resources": [
+        "https://api.example.com"
+      ],
+      "default_resource": "https://api.example.com",
+      "require_pkce": false,
+      "first_party": false,
+      "allow_sign_up": false
+    }
+  ]
+}
