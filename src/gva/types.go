@@ -129,6 +129,7 @@ const (
 	TraitFanSpeed           = "action.devices.traits.FanSpeed"
 	TraitTemperatureSetting = "action.devices.traits.TemperatureSetting"
 	TraitModes              = "action.devices.traits.Modes"
+	TraitToggles            = "action.devices.traits.Toggles"
 )
 
 // Google Assistant commands
@@ -139,6 +140,7 @@ const (
 	CommandSetFanSpeed                   = "action.devices.commands.SetFanSpeed"
 	CommandThermostatTemperatureSetpoint = "action.devices.commands.ThermostatTemperatureSetpoint"
 	CommandSetModes                      = "action.devices.commands.SetModes"
+	CommandSetToggles                    = "action.devices.commands.SetToggles"
 )
 
 // Intent types

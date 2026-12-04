@@ -59,6 +59,7 @@ const (
 	RMParamGaragePosition          = "esp.param.garage-position"
 	RMParamMode                    = "esp.param.mode"
 	RMParamSpeed                   = "esp.param.speed"
+	RMParamDirection               = "esp.param.direction"
 	RMParamLightMode               = "esp.param.light-mode"
 	RMParamAppSelector             = "esp.param.app-selector"
 	RMParamInputSelector           = "esp.param.input-selector"
@@ -225,13 +226,6 @@ func GetAVSDeviceType(rainmakerDeviceType *string) string {
 	}
 
 	return DeviceTypeMapping[deviceType]
-}
-
-func GetAVSCapabilities(rainmakerParam, deviceType *string) []Capabilities {
-	if rainmakerParam == nil {
-		return []Capabilities{}
-	}
-	return GetCapabilitiesForParam(*rainmakerParam)
 }
 
 const (

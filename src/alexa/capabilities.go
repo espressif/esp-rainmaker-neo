@@ -13,6 +13,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	rmngctx "github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
@@ -113,7 +114,7 @@ func publishDeviceParams(n *node.Node, userCtx *rmngctx.RmngContext, deviceName 
 type CapabilityHandler interface {
 	HandleReport(deviceData map[string]interface{}, paramName string, cookie map[string]interface{}, properties *ContextPropertyList) error
 	HandleDirective(directive *Directive, node *node.Node, userCtx *rmngctx.RmngContext, deviceName string, response *AlexaResponse) error
-	GetCapabilities(paramName string) []Capabilities
+	GetCapabilities(param config.NodeCfgDeviceParam) []Capabilities
 }
 
 // PowerControllerHandler handles Alexa.PowerController capability
@@ -182,7 +183,7 @@ func (h *PowerControllerHandler) HandleDirective(directive *Directive, node *nod
 	return publishDeviceParams(node, userCtx, deviceName, deviceParams)
 }
 
-func (h *PowerControllerHandler) GetCapabilities(paramName string) []Capabilities {
+func (h *PowerControllerHandler) GetCapabilities(param config.NodeCfgDeviceParam) []Capabilities {
 	return []Capabilities{
 		{
 			Type:      "AlexaInterface",
@@ -261,7 +262,7 @@ func (h *BrightnessControllerHandler) HandleDirective(directive *Directive, node
 	return publishDeviceParams(node, userCtx, deviceName, deviceParams)
 }
 
-func (h *BrightnessControllerHandler) GetCapabilities(paramName string) []Capabilities {
+func (h *BrightnessControllerHandler) GetCapabilities(param config.NodeCfgDeviceParam) []Capabilities {
 	return []Capabilities{
 		{
 			Type:      "AlexaInterface",
@@ -369,7 +370,7 @@ func (h *ColorControllerHandler) HandleDirective(directive *Directive, node *nod
 	}
 }
 
-func (h *ColorControllerHandler) GetCapabilities(paramName string) []Capabilities {
+func (h *ColorControllerHandler) GetCapabilities(param config.NodeCfgDeviceParam) []Capabilities {
 	return []Capabilities{
 		{
 			Type:      "AlexaInterface",
@@ -440,7 +441,7 @@ func (h *ColorTemperatureControllerHandler) HandleDirective(directive *Directive
 	return publishDeviceParams(node, userCtx, deviceName, deviceParams)
 }
 
-func (h *ColorTemperatureControllerHandler) GetCapabilities(paramName string) []Capabilities {
+func (h *ColorTemperatureControllerHandler) GetCapabilities(param config.NodeCfgDeviceParam) []Capabilities {
 	return []Capabilities{
 		{
 			Type:      "AlexaInterface",
@@ -460,8 +461,8 @@ func (h *ColorTemperatureControllerHandler) GetCapabilities(paramName string) []
 // ToggleControllerHandler handles Alexa.ToggleController capability
 type ToggleControllerHandler struct{}
 
-func (r *ContextPropertyList) AddPropToggleState(toggleState string) {
-	r.AddCtxProperty("Alexa.ToggleController", "toggleState", toggleState)
+func (r *ContextPropertyList) AddPropToggleState(instance, toggleState string) {
+	r.AddInstanceCtxProperty("Alexa.ToggleController", instance, "toggleState", toggleState)
 }
 
 func (h *ToggleControllerHandler) HandleReport(deviceData map[string]interface{}, paramName string, cookie map[string]interface{}, properties *ContextPropertyList) error {
@@ -470,7 +471,7 @@ func (h *ToggleControllerHandler) HandleReport(deviceData map[string]interface{}
 		if boolVal, ok := value.(bool); ok && boolVal {
 			toggleState = "ON"
 		}
-		properties.AddPropToggleState(toggleState)
+		properties.AddPropToggleState(paramName, toggleState)
 	}
 	return nil
 }
@@ -494,15 +495,20 @@ func (h *ToggleControllerHandler) HandleDirective(directive *Directive, node *no
 		return rmerror.NewRMError(fmt.Errorf("unsupported directive: %s", directive.Header.Name), "")
 	}
 
-	response.Context.Properties.AddPropToggleState(reportState)
+	response.Context.Properties.AddPropToggleState(toggleParam, reportState)
 	return publishDeviceParams(node, userCtx, deviceName, map[string]interface{}{toggleParam: toggleValue})
 }
 
-func (h *ToggleControllerHandler) GetCapabilities(paramName string) []Capabilities {
+func (h *ToggleControllerHandler) GetCapabilities(param config.NodeCfgDeviceParam) []Capabilities {
+	// The SDK's standard esp.param.direction is an int (forward/reverse); only a bool one, like the fan example's Swing, is an on/off toggle.
+	if param.DataType != "bool" {
+		return nil
+	}
 	return []Capabilities{
 		{
 			Type:      "AlexaInterface",
 			Interface: "Alexa.ToggleController",
+			Instance:  param.ID,
 			Version:   "3",
 			Properties: &CapabilityProperties{
 				Supported: []CapabilitySupported{
@@ -511,8 +517,117 @@ func (h *ToggleControllerHandler) GetCapabilities(paramName string) []Capabiliti
 				Retrievable:         true,
 				ProactivelyReported: true,
 			},
+			CapabilityResources: instanceResources(param),
 		},
 	}
+}
+
+// RangeControllerHandler handles Alexa.RangeController capability
+type RangeControllerHandler struct{}
+
+func (r *ContextPropertyList) AddPropRangeValue(instance string, value int) {
+	r.AddInstanceCtxProperty("Alexa.RangeController", instance, "rangeValue", value)
+}
+
+// clampRange keeps a value inside the bounds discovery advertised, since an AdjustRangeValue delta can step past either end.
+func clampRange(v int, cookie map[string]interface{}) int {
+	lo, _ := toInt(cookie["rangeMin"])
+	hi, _ := toInt(cookie["rangeMax"])
+	return min(max(v, lo), hi)
+}
+
+func (h *RangeControllerHandler) HandleReport(deviceData map[string]interface{}, paramName string, cookie map[string]interface{}, properties *ContextPropertyList) error {
+	if v, ok := toInt(deviceData[paramName]); ok {
+		properties.AddPropRangeValue(paramName, v)
+	}
+	return nil
+}
+
+func (h *RangeControllerHandler) HandleDirective(directive *Directive, node *node.Node, userCtx *rmngctx.RmngContext, deviceName string, response *AlexaResponse) error {
+	rangeParam, ok := directive.Endpoint.Cookie["paramMap_RangeController"].(string)
+	if !ok || rangeParam == "" {
+		return rmerror.NewRMError(fmt.Errorf("missing RangeController mapping in cookie"), "")
+	}
+
+	var payload struct {
+		RangeValue      int `json:"rangeValue"`
+		RangeValueDelta int `json:"rangeValueDelta"`
+	}
+	if err := json.Unmarshal(directive.Payload, &payload); err != nil {
+		return rmerror.NewRMError(err, "failed to unmarshal range payload")
+	}
+
+	var rangeValue int
+	switch directive.Header.Name {
+	case "SetRangeValue":
+		rangeValue = payload.RangeValue
+	case "AdjustRangeValue":
+		params, err := node.GetParams(userCtx, deviceName)
+		if err != nil {
+			return rmerror.NewRMError(err, "failed to read current range value for adjustment")
+		}
+		rangeValue = currentIntParam(params, directive.Endpoint.Cookie, "paramMap_RangeController") + payload.RangeValueDelta
+	default:
+		return rmerror.NewRMError(fmt.Errorf("unsupported directive: %s", directive.Header.Name), "")
+	}
+	rangeValue = clampRange(rangeValue, directive.Endpoint.Cookie)
+
+	response.Context.Properties.AddPropRangeValue(rangeParam, rangeValue)
+	return publishDeviceParams(node, userCtx, deviceName, map[string]interface{}{rangeParam: rangeValue})
+}
+
+func (h *RangeControllerHandler) GetCapabilities(param config.NodeCfgDeviceParam) []Capabilities {
+	lo, hi, step, ok := param.IntBounds()
+	if !ok {
+		return nil
+	}
+	return []Capabilities{
+		{
+			Type:      "AlexaInterface",
+			Interface: "Alexa.RangeController",
+			Instance:  param.ID,
+			Version:   "3",
+			Properties: &CapabilityProperties{
+				Supported: []CapabilitySupported{
+					{Name: "rangeValue"},
+				},
+				Retrievable:         true,
+				ProactivelyReported: true,
+			},
+			CapabilityResources: instanceResources(param),
+			Configuration: &CapabilityConfiguration{
+				SupportedRange: &SupportedRange{MinimumValue: lo, MaximumValue: hi, Precision: step},
+				Presets: []RangePreset{
+					{RangeValue: lo, PresetResources: assetNames("Alexa.Value.Minimum", "Alexa.Value.Low")},
+					{RangeValue: (lo + hi) / 2, PresetResources: assetNames("Alexa.Value.Medium")},
+					{RangeValue: hi, PresetResources: assetNames("Alexa.Value.Maximum", "Alexa.Value.High")},
+				},
+			},
+		},
+	}
+}
+
+// paramAssets adds Alexa's catalog synonyms to an instance's own name, e.g. "oscillate" and "swivel" for a fan's Swing.
+var paramAssets = map[string]string{
+	RMParamSpeed:     "Alexa.Setting.FanSpeed",
+	RMParamDirection: "Alexa.Setting.Oscillate",
+}
+
+func assetNames(assetIDs ...string) CapabilityResources {
+	names := make([]FriendlyName, 0, len(assetIDs))
+	for _, id := range assetIDs {
+		names = append(names, FriendlyName{Type: "asset", Value: FriendlyNameValue{AssetID: id}})
+	}
+	return CapabilityResources{FriendlyNames: names}
+}
+
+// instanceResources names a Toggle or Range instance by its param ID in the skill's only locale (en-US), plus its param type's catalog asset.
+func instanceResources(param config.NodeCfgDeviceParam) *CapabilityResources {
+	resources := CapabilityResources{FriendlyNames: []FriendlyName{{Type: "text", Value: FriendlyNameValue{Text: param.ID, Locale: "en-US"}}}}
+	if asset, ok := paramAssets[param.Type]; ok {
+		resources.FriendlyNames = append(resources.FriendlyNames, assetNames(asset).FriendlyNames...)
+	}
+	return &resources
 }
 
 // ModeControllerHandler handles Alexa.ModeController capability
@@ -551,7 +666,7 @@ func (h *ModeControllerHandler) HandleDirective(directive *Directive, node *node
 	}
 }
 
-func (h *ModeControllerHandler) GetCapabilities(paramName string) []Capabilities {
+func (h *ModeControllerHandler) GetCapabilities(param config.NodeCfgDeviceParam) []Capabilities {
 	return []Capabilities{
 		{
 			Type:      "AlexaInterface",
@@ -610,6 +725,7 @@ var capabilityHandlers = map[string]CapabilityHandler{
 	"ColorController":            &ColorControllerHandler{},
 	"ColorTemperatureController": &ColorTemperatureControllerHandler{},
 	"ToggleController":           &ToggleControllerHandler{},
+	"RangeController":            &RangeControllerHandler{},
 	"ModeController":             &ModeControllerHandler{},
 }
 
@@ -620,6 +736,7 @@ var capabilityCookieKeys = map[string]string{
 	"ColorController":            "paramMap_ColorController_Hue",
 	"ColorTemperatureController": "paramMap_ColorTemperatureController",
 	"ToggleController":           "paramMap_ToggleController",
+	"RangeController":            "paramMap_RangeController",
 	"ModeController":             "paramMap_ModeController",
 }
 
@@ -630,6 +747,8 @@ var paramToCapability = map[string]string{
 	RMParamHue:              "ColorController",
 	RMParamColorTemperature: "ColorTemperatureController",
 	RMParamToggle:           "ToggleController",
+	RMParamDirection:        "ToggleController",
+	RMParamSpeed:            "RangeController",
 }
 
 // LightMode values — must stay in sync with rmng-sdk's esp_rmaker_light_mode_t (esp_rmaker_standard_params.h).
@@ -702,8 +821,8 @@ func HandleCapabilityDirective(directive *Directive, node *node.Node, userCtx *r
 	return handler.HandleDirective(directive, node, userCtx, deviceName, response)
 }
 
-func GetCapabilitiesForParam(paramType string) []Capabilities {
-	capabilityName, exists := paramToCapability[paramType]
+func GetCapabilitiesForParam(param config.NodeCfgDeviceParam) []Capabilities {
+	capabilityName, exists := paramToCapability[param.Type]
 	if !exists {
 		return []Capabilities{}
 	}
@@ -713,5 +832,5 @@ func GetCapabilitiesForParam(paramType string) []Capabilities {
 		return []Capabilities{}
 	}
 
-	return handler.GetCapabilities(paramType)
+	return handler.GetCapabilities(param)
 }

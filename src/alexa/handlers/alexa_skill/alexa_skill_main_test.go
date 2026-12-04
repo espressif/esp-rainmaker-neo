@@ -1334,9 +1334,9 @@ var _ = Describe("Alexa Skill", func() {
 						"toggle": true,
 					},
 				},
-				respNamespace:     "Alexa.ToggleController",
-				respPropertyName:  "toggleState",
-				respPropertyValue: "ON",
+				respProperties: []alexa_skill.ContextProperty{
+					{NameSpace: "Alexa.ToggleController", Instance: "toggle", Name: "toggleState", Value: "ON", UncertaintyInMilliseconds: 0},
+				},
 			}),
 			Entry("should handle TurnOff directive", testData{
 				directive:     "Alexa.ToggleController",
@@ -1349,9 +1349,9 @@ var _ = Describe("Alexa Skill", func() {
 						"toggle": false,
 					},
 				},
-				respNamespace:     "Alexa.ToggleController",
-				respPropertyName:  "toggleState",
-				respPropertyValue: "OFF",
+				respProperties: []alexa_skill.ContextProperty{
+					{NameSpace: "Alexa.ToggleController", Instance: "toggle", Name: "toggleState", Value: "OFF", UncertaintyInMilliseconds: 0},
+				},
 			}),
 			Entry("should handle missing ToggleController mapping", testData{
 				directive:     "Alexa.ToggleController",
@@ -1611,6 +1611,7 @@ var _ = Describe("Alexa Skill", func() {
 					},
 					{
 						NameSpace:                 "Alexa.ToggleController",
+						Instance:                  "toggle",
 						Name:                      "toggleState",
 						Value:                     "OFF",
 						UncertaintyInMilliseconds: 0,

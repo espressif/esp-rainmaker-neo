@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -254,10 +255,11 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]strin
 
 	var allTraits []string
 	traitParamMap := make(map[string]string)
+	var fanSpeedAttrs map[string]interface{}
 
 	temperatureUnit := ""
 	for _, param := range device.Params {
-		traits := GetGVATraits(&param.Type, &device.Type)
+		traits := GetGVATraits(param)
 		for _, trait := range traits {
 			// Avoid duplicate traits
 			found := false
@@ -294,6 +296,9 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]strin
 				}
 			case TraitFanSpeed:
 				traitParamMap["FanSpeed"] = param.ID
+				fanSpeedAttrs = fanSpeedAttributes(param)
+			case TraitToggles:
+				traitParamMap["Toggles"] = param.ID
 			case TraitTemperatureSetting:
 				traitParamMap["TemperatureSetting"] = param.ID
 				temperatureUnit = param.Unit
@@ -308,6 +313,15 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]strin
 
 	// Get attributes based on traits
 	attributes := GetGVAAttributes(allTraits, device.Type)
+	maps.Copy(attributes, fanSpeedAttrs)
+
+	// Toggles comes only from a fan's bool direction param, hence the "oscillation" synonym.
+	if toggleParam, hasToggle := traitParamMap["Toggles"]; hasToggle {
+		attributes["availableToggles"] = []map[string]interface{}{{
+			"name":        toggleParam,
+			"name_values": []map[string]interface{}{{"name_synonym": []string{toggleParam, "oscillation"}, "lang": "en"}},
+		}}
+	}
 
 	// The device is the authority on the unit it reports in, so a declared `unit` overrides
 	// the trait default. Only C is mapped until F↔C conversion lands; anything else keeps the default.
@@ -361,6 +375,33 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]strin
 }
 
 const maxModeSettings = 50
+
+// fanSpeedAttributes names each speed in the param's bounds by its own value, so a SetFanSpeed name converts straight back to the int the device takes: bounds 1..3 -> speeds "1" (low), "2" (medium), "3" (high). A speed param without usable bounds is driven by percent instead.
+func fanSpeedAttributes(param config.NodeCfgDeviceParam) map[string]interface{} {
+	lo, hi, step, ok := param.IntBounds()
+	if !ok || (hi-lo)/step+1 > maxModeSettings {
+		return map[string]interface{}{"supportsFanSpeedPercent": true}
+	}
+
+	var speeds []map[string]interface{}
+	for v := lo; v <= hi; v += step {
+		name := fmt.Sprintf("%d", v)
+		synonyms := []string{name}
+		switch v {
+		case lo:
+			synonyms = append(synonyms, "low", "minimum")
+		case hi:
+			synonyms = append(synonyms, "high", "maximum")
+		case (lo + hi) / 2:
+			synonyms = append(synonyms, "medium")
+		}
+		speeds = append(speeds, map[string]interface{}{
+			"speed_name":   name,
+			"speed_values": []map[string]interface{}{{"speed_synonym": synonyms, "lang": "en"}},
+		})
+	}
+	return map[string]interface{}{"availableFanSpeeds": map[string]interface{}{"speeds": speeds, "ordered": true}}
+}
 
 func buildModesAttribute(param config.NodeCfgDeviceParam) interface{} {
 	// For int-type mode params, generate mode values from bounds
