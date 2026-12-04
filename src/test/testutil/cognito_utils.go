@@ -124,10 +124,7 @@ func (cu *CognitoUtils) GetIdentityToken(sub string, issuer, tokenUse string, ex
 		"origin_jti": originJTI,
 	}
 
-	// Real Cognito always stamps the app client on the token: access tokens carry it in
-	// `client_id`, ID tokens in `aud`. Validators that pin the client (see
-	// validateCognitoToken in mcp/proxy/auth.go) reject a token that carries
-	// neither, so mint it the same way here or such tokens fail before any other check.
+	// Real Cognito always stamps the app client on the token: access tokens carry it in `client_id`, ID tokens in `aud`, so mint it the same way here or a validator that pins the client refuses the token before any other check.
 	clientID := tokenClientID(isAdmin)
 	if tokenUse == "id" {
 		claims["aud"] = clientID

@@ -394,19 +394,6 @@ class RMNGBaseStack(Stack):
             description="RainMaker Home app client ID (leave empty to read from SSM /espuser/base/home-app-client-id)",
             default=""
         )
-        esp_mcp_client_id_param = CfnParameter(
-            self, "EspMcpClientId",
-            type="String",
-            description="ESP User MCP OAuth Client ID (leave empty to read from SSM /espuser/base/mcp-client-id)",
-            default=""
-        )
-        esp_mcp_client_secret_param = CfnParameter(
-            self, "EspMcpClientSecret",
-            type="String",
-            description="ESP User MCP OAuth Client Secret (leave empty to read from SSM /espuser/base/mcp-client-secret)",
-            default="",
-            no_echo=True
-        )
         esp_admin_user_pool_id_param = CfnParameter(
             self, "EspAdminUserPoolId",
             type="String",
@@ -437,8 +424,6 @@ class RMNGBaseStack(Stack):
         esp_param_overrides = [
             ("HasEspUserIssuer", esp_user_issuer, USER_SSM_PARAMETERS['ESP_USER_ISSUER'], "esp_user_issuer"),
             ("HasHomeAppClientId", home_app_client_id_param, USER_SSM_PARAMETERS['HOME_APP_CLIENT_ID'], "home_app_client_id"),
-            ("HasEspMcpClientId", esp_mcp_client_id_param, USER_SSM_PARAMETERS['ESP_MCP_CLIENT_ID'], "esp_mcp_client_id"),
-            ("HasEspMcpClientSecret", esp_mcp_client_secret_param, USER_SSM_PARAMETERS['ESP_MCP_CLIENT_SECRET'], "esp_mcp_client_secret"),
             ("HasEspAdminUserPoolId", esp_admin_user_pool_id_param, USER_SSM_PARAMETERS['ESP_ADMIN_USER_POOL_ID'], "esp_admin_user_pool_id"),
             ("HasEspAdminUserPoolClientId", esp_admin_user_pool_client_id_param, USER_SSM_PARAMETERS['ESP_ADMIN_USER_POOL_CLIENT_ID'], "esp_admin_user_pool_client_id"),
         ]
@@ -834,18 +819,6 @@ class RMNGBaseStack(Stack):
             parameter_name=SSM_PARAMETERS['HOME_APP_CLIENT_ID'],
             string_value=common_resources.home_app_client_id,
             description="RainMaker Home app client ID"
-        )
-        create_ssm_string_parameter(
-            self, "EspMcpClientIdParameter",
-            parameter_name=SSM_PARAMETERS['ESP_MCP_CLIENT_ID'],
-            string_value=common_resources.esp_mcp_client_id,
-            description="ESP User MCP OAuth Client ID"
-        )
-        create_ssm_string_parameter(
-            self, "EspMcpClientSecretParameter",
-            parameter_name=SSM_PARAMETERS['ESP_MCP_CLIENT_SECRET'],
-            string_value=common_resources.esp_mcp_client_secret,
-            description="ESP User MCP OAuth Client Secret"
         )
         create_ssm_string_parameter(
             self, "EspAdminUserPoolIdParameter",

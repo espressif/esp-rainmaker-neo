@@ -52,6 +52,7 @@ from test.itest.conftest import (
     SESSIONS_SCOPE,
     USER_API_GATEWAY_URL,
     decode_jwt_claims,
+    esp_user_base_outputs,
     generate_test_password,
     requires_espuser,
 )
@@ -67,6 +68,7 @@ pytestmark = [pytest.mark.espuser, requires_espuser]
 # host and fails as an assertion rather than as a DNS error three frames deep.
 CALLBACK = "https://example.com/espuser-itest/{}/callback"
 SIGNED_OUT = "https://example.com/espuser-itest/{}/signed-out"
+ISSUER = (esp_user_base_outputs.get("EspUserDiscoveryIssuer") or "").rstrip("/")
 # A native app may only redirect to its own private-use scheme (RFC 8252 s7.1) or an http loopback address.
 NATIVE_CALLBACK = "com.example.espuser-itest.{}:/callback"
 
@@ -223,7 +225,7 @@ def test_sso_a_cancel_at_the_provider_returns_to_our_page_when_another_way_in_ex
 def test_sso_a_cancel_at_the_only_provider_tells_the_app_access_denied(
         register_espuser_client, hosted_cognito_provider):
     """A client that allows only that provider has nothing else to offer, so the app is told the
-    person declined (RFC 6749 s4.1.2.1), with its own state."""
+    person declined (RFC 6749 s4.1.2.1), with its own state and our issuer (RFC 9207)."""
     uri = CALLBACK.format(uuid.uuid4().hex[:8])
     client = register_espuser_client(redirect_uris=[uri], allowed_providers=[hosted_cognito_provider])
     app = WebClient(client.client_id, uri)
@@ -233,7 +235,7 @@ def test_sso_a_cancel_at_the_only_provider_tells_the_app_access_denied(
     assert back.status_code == 302, f"{back.status_code} {back.text[:200]}"
     returned = urlparse(back.headers["Location"])
     assert back.headers["Location"].startswith(uri), back.headers["Location"]
-    assert parse_qs(returned.query) == {"error": ["access_denied"], "state": ["cancel-state"]}, returned.query
+    assert parse_qs(returned.query) == {"error": ["access_denied"], "iss": [ISSUER], "state": ["cancel-state"]}, returned.query
 
 
 def test_sso_a_cancel_from_another_browser_ends_nobody_s_sign_in(apps, hosted_cognito_provider):

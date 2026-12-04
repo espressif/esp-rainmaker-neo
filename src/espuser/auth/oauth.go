@@ -66,51 +66,64 @@ type AuthorizeRequest struct {
 	MaxAge string
 }
 
-// StartAuthFlow returns the client it validated and the skipConsent it stored so the caller need not re-read either; its errors are typed because only a prompt, scope or resource error may redirect to the client.
-func (s *OAuthUserAuthService) StartAuthFlow(ctx context.Context, req AuthorizeRequest) (flowID string, client *clients.ClientResponse, skipConsent bool, err error) {
+// StartedFlow is the sign-in StartAuthFlow recorded, returned so the caller need not re-read the flow or its client.
+type StartedFlow struct {
+	ID     string
+	Client *clients.ClientResponse
+	// Scope is the scope granted to the sign-in, which for a metadata-document client differs from the request.
+	Scope       string
+	SkipConsent bool
+}
+
+// StartAuthFlow validates the request and records the sign-in; its errors are typed because only a prompt, scope or resource error may redirect to the client.
+func (s *OAuthUserAuthService) StartAuthFlow(ctx context.Context, req AuthorizeRequest) (*StartedFlow, error) {
 	if req.ClientID == "" || req.RedirectURI == "" {
-		return "", nil, false, ErrInvalidRequest
+		return nil, ErrInvalidRequest
 	}
 
 	rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, nil)
-	client, err = clients.NewService(rmngCtx).Get(req.ClientID)
+	client, err := clients.NewService(rmngCtx).GetForAuthorization(ctx, req.ClientID)
+	if errors.Is(err, clients.ErrClientNotFound) || errors.Is(err, clients.ErrInvalidMetadataDocument) {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidClient, err)
+	}
 	if err != nil {
-		return "", nil, false, ErrInvalidClient
+		return nil, rmerror.NewRMError(err, "failed to read the client")
 	}
 
 	if !client.AllowsRedirectURI(req.RedirectURI) {
-		return "", nil, false, ErrInvalidRedirect
+		return nil, ErrInvalidRedirect
 	}
 	// PKCE required per the client's policy (forced true for public — RFC 9700 §2.1.1); a
 	// challenge that is present must be S256 (RFC 7636 §4.4.1 -> invalid_request otherwise).
 	if client.RequirePKCE && req.CodeChallenge == "" {
-		return "", nil, false, ErrInvalidRequest
+		return nil, ErrInvalidRequest
 	}
 	if !oidc.IsValidPKCEChallenge(req.CodeChallenge, req.CodeChallengeMethod) {
-		return "", nil, false, ErrInvalidRequest
+		return nil, ErrInvalidRequest
 	}
 	if prompts := strings.Fields(req.Prompt); slices.Contains(prompts, "none") && len(prompts) > 1 {
-		return "", nil, false, ErrInvalidPrompt
+		return nil, ErrInvalidPrompt
 	}
-	if !client.AllowsScopes(req.Scope) {
-		return "", nil, false, ErrInvalidScope
+	scope, ok := client.GrantedScope(req.Scope)
+	if !ok {
+		return nil, ErrInvalidScope
 	}
 	// Settled before the flow is written, so nobody completes a whole login for a request that was never valid.
 	resources, err := authorizedResources(client, req.Resources)
 	if err != nil {
-		return "", nil, false, err
+		return nil, err
 	}
 
-	flowID, err = otputil.GenerateFlowID()
+	flowID, err := otputil.GenerateFlowID()
 	if err != nil {
-		return "", nil, false, err
+		return nil, err
 	}
-	skipConsent = SkipsConsent(client, req.Prompt, req.Scope)
+	skipConsent := SkipsConsent(client, req.Prompt, scope)
 	if err := auth_flows_db.NewAuthFlowsDB(rmngCtx).CreateFlow(&auth_flows_db.AuthFlow{
 		FlowID:              flowID,
 		ClientID:            req.ClientID,
 		RedirectURI:         req.RedirectURI,
-		RequestedScope:      strings.Fields(req.Scope),
+		RequestedScope:      strings.Fields(scope),
 		State:               req.State,
 		CodeChallenge:       req.CodeChallenge,
 		CodeChallengeMethod: req.CodeChallengeMethod,
@@ -120,9 +133,14 @@ func (s *OAuthUserAuthService) StartAuthFlow(ctx context.Context, req AuthorizeR
 		SkipConsent:         skipConsent,
 		ExpiresOn:           time.Now().Add(auth_flows_db.FlowTTL).Unix(),
 	}); err != nil {
-		return "", nil, false, err
+		return nil, err
 	}
-	return flowID, client, skipConsent, nil
+	return &StartedFlow{ID: flowID, Client: client, Scope: scope, SkipConsent: skipConsent}, nil
+}
+
+// Issuer is the issuer every token and authorization response of this server names.
+func (s *OAuthUserAuthService) Issuer() string {
+	return s.issuer
 }
 
 // ConsentPath is where a sign-in held for consent continues, relative to the sign-in page at /user/login.
@@ -167,7 +185,7 @@ func (s *OAuthUserAuthService) CompleteAuthFlow(ctx context.Context, in Complete
 	if err != nil {
 		return "", false, err
 	}
-	return appendCodeToRedirect(flow.RedirectURI, authCode, flow.State), false, nil
+	return s.codeRedirect(flow, authCode), false, nil
 }
 
 // FlowAwaitingConsent returns the sign-in waiting for the person's consent, for the consent screen to describe.
@@ -198,7 +216,7 @@ func (s *OAuthUserAuthService) GrantConsent(ctx context.Context, flowID, sid str
 	if err != nil {
 		return "", err
 	}
-	return appendCodeToRedirect(flow.RedirectURI, authCode, flow.State), nil
+	return s.codeRedirect(flow, authCode), nil
 }
 
 // DenyConsent ends a held sign-in and returns the client's redirect carrying access_denied (RFC 6749 s4.1.2.1).
@@ -215,7 +233,7 @@ func (s *OAuthUserAuthService) EndFlowDenied(ctx context.Context, flow *auth_flo
 	if err := auth_flows_db.NewAuthFlowsDB(rmngctx.NewRmngContextWithCtx(ctx, nil)).DeleteFlow(flow.FlowID); err != nil {
 		return "", err
 	}
-	return oidc.ErrorRedirectURL(flow.RedirectURI, oidc.OAuthErrAccessDenied, flow.State), nil
+	return oidc.ErrorRedirectURL(flow.RedirectURI, s.issuer, oidc.OAuthErrAccessDenied, flow.State), nil
 }
 
 // RestartQuery rebuilds the /oauth2/authorize query an expired sign-in began with, so "start again" resumes the client's own request.
@@ -476,12 +494,7 @@ func establishNativeAppSession(rmngCtx *rmngctx.RmngContext, flow *auth_flows_db
 	return sid
 }
 
-// appendCodeToRedirect adds code+state as query params, preserving any query the client already set (RFC 6749 §4.1.2).
-func appendCodeToRedirect(redirectURI, code, state string) string {
-	q := url.Values{}
-	q.Set("code", code)
-	if state != "" {
-		q.Set("state", state)
-	}
-	return oidc.AppendQuery(redirectURI, q)
+// codeRedirect is the flow's redirect carrying its code (RFC 6749 s4.1.2), keeping any query the client already set.
+func (s *OAuthUserAuthService) codeRedirect(flow *auth_flows_db.AuthFlow, code string) string {
+	return oidc.AuthorizationResponseURL(flow.RedirectURI, s.issuer, url.Values{"code": {code}}, flow.State)
 }

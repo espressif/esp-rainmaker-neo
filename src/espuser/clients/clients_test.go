@@ -7,13 +7,16 @@ package clients_test
 import (
 	"context"
 	"encoding/base64"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/clients"
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/db/oauth_clients_db"
+	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/httpclient"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -497,22 +500,34 @@ var _ = Describe("clients.Service", func() {
 		})
 	})
 
-	Describe("Delete / IsRegistered", func() {
-		It("hard-deletes the client so it is no longer registered", func() {
+	Describe("Delete", func() {
+		It("hard-deletes the client", func() {
 			_, _ = svc.Create(publicClient("rm_d"))
-			registered, _ := svc.IsRegistered("rm_d")
-			Expect(registered).To(BeTrue())
+			_, err := svc.Get("rm_d")
+			Expect(err).NotTo(HaveOccurred())
 
 			Expect(svc.Delete("rm_d")).To(Succeed())
 
-			registered, _ = svc.IsRegistered("rm_d")
-			Expect(registered).To(BeFalse(), "a deleted client is gone")
+			_, err = svc.Get("rm_d")
+			Expect(err).To(MatchError(clients.ErrClientNotFound), "a deleted client is gone")
 			list, _ := svc.List(false)
 			Expect(list).To(BeEmpty())
 		})
+	})
 
-		It("IsRegistered returns false (no error) for an unknown client", func() {
-			registered, err := svc.IsRegistered("ghost")
+	Describe("IsRegistered", func() {
+		It("reports a registered client, and false (no error) once it is deleted or for an unknown id", func() {
+			_, _ = svc.Create(publicClient("rm_d"))
+			registered, err := svc.IsRegistered("rm_d")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(registered).To(BeTrue())
+
+			Expect(svc.Delete("rm_d")).To(Succeed())
+			registered, err = svc.IsRegistered("rm_d")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(registered).To(BeFalse(), "a deleted client is gone")
+
+			registered, err = svc.IsRegistered("ghost")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(registered).To(BeFalse())
 		})
@@ -685,3 +700,270 @@ func publicNoProviders(id string) clients.CreateInput {
 		RequirePKCE:  utils.Ptr(true),
 	}
 }
+
+const (
+	documentURL = "https://app.example.com/oauth/client.json"
+	mcpResource = "https://mcp.example.com/v1/mcp"
+)
+
+// realSSRFSafeClient is captured before any spec swaps in a mock.
+var realSSRFSafeClient = httpclient.GetSSRFSafe()
+
+func documentFor(clientID string, redirects ...string) map[string]any {
+	return map[string]any{"client_id": clientID, "client_name": "Example", "redirect_uris": redirects}
+}
+
+var _ = Describe("metadata-document clients", func() {
+	var (
+		svc     *clients.Service
+		backend *test_utils.EspUserBackend
+		web     *mock.MockHTTPClient
+	)
+
+	serve := func(status int, body any) {
+		Expect(web.RegisterResponse(documentURL, http.MethodGet, status, body)).To(Succeed())
+	}
+
+	BeforeEach(func() {
+		backend = test_utils.SetupEspUserBackend(context.Background())
+		svc = clients.NewService(rmngctx.NewRmngContextWithCtx(context.Background(), nil))
+		// The shared settings row grants more than a metadata-document client may take, so the specs show which fields are read and which are forced.
+		_, err := svc.Create(clients.CreateInput{
+			ClientID: clients.CIMDClientSettingsID, ClientName: "CIMD client settings", ClientType: "public",
+			Scopes: []string{"openid", "email", "offline_access"}, AllowedResources: []string{mcpResource}, DefaultResource: mcpResource,
+			AllowedProviders: []string{"google"}, AllowSignUp: utils.Ptr(false), RequirePKCE: utils.Ptr(true),
+			FirstParty: true, PostLogoutRedirectURIs: []string{"https://app.example.com/bye"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		web = mock.NewMockHTTPClient()
+		original := httpclient.GetSSRFSafe()
+		httpclient.SetSSRFSafe(web)
+		DeferCleanup(func() { httpclient.SetSSRFSafe(original) })
+	})
+
+	Describe("Get", func() {
+		It("holds the client to the shared settings, named by its host, without fetching its document", func() {
+			backend.DBMock.ProfileReset()
+
+			got, err := svc.Get(documentURL)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*got).To(Equal(clients.ClientResponse{
+				ClientID:                documentURL,
+				ClientName:              "app.example.com",
+				ClientType:              oauth_clients_db.ClientTypePublic,
+				ApplicationType:         oauth_clients_db.ApplicationTypeWeb,
+				TokenEndpointAuthMethod: "none",
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				ResponseTypes:           []string{"code"},
+				Scopes:                  []string{"openid", "email", "offline_access"},
+				AllowedResources:        []string{mcpResource},
+				DefaultResource:         mcpResource,
+				AllowedProviders:        []string{"google"},
+				RequirePKCE:             true,
+				AllowSignUp:             false,
+			}), "first_party and post_logout_redirect_uris are never taken from the row")
+			Expect(web.Requests).To(BeEmpty(), "only the start of a sign-in fetches the document")
+			Expect(backend.DBMock.ProfileGet().Accesses["espuser-oauth-clients"].ReadCount).To(Equal(1))
+		})
+
+		DescribeTable("refuses an id that is not a valid document URL (draft s3)",
+			func(clientID string) {
+				_, err := svc.Get(clientID)
+				Expect(err).To(MatchError(clients.ErrClientNotFound))
+			},
+			Entry("no path", "https://app.example.com"),
+			Entry("root path", "https://app.example.com/"),
+			Entry("a dot segment", "https://app.example.com/a/./client.json"),
+			Entry("a dot-dot segment", "https://app.example.com/a/../client.json"),
+			Entry("credentials", "https://user:pass@app.example.com/client.json"),
+			Entry("a fragment", "https://app.example.com/client.json#x"),
+			Entry("a homograph host (Cyrillic а)", "https://ch\u0430tgpt.com/oauth/client.json"),
+			Entry("a percent-encoded homograph host", "https://ch%D0%B0tgpt.com/oauth/client.json"),
+		)
+
+		It("refuses every metadata-document client when the shared settings row is gone", func() {
+			Expect(svc.Delete(clients.CIMDClientSettingsID)).To(Succeed())
+			_, err := svc.Get(documentURL)
+			Expect(err).To(MatchError(clients.ErrClientNotFound))
+		})
+	})
+
+	Describe("the shared settings row is never a client", func() {
+		It("is unknown to Get, AuthenticateClient and IsRegistered", func() {
+			_, err := svc.Get(clients.CIMDClientSettingsID)
+			Expect(err).To(MatchError(clients.ErrClientNotFound))
+			_, err = svc.AuthenticateClient(clients.CIMDClientSettingsID, "")
+			Expect(err).To(MatchError(clients.ErrClientNotFound))
+			registered, err := svc.IsRegistered(clients.CIMDClientSettingsID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(registered).To(BeFalse(), "the OTP direct-token gate must not mint for the shared settings row")
+		})
+
+		It("is not registered as a CIMD client either, so the OTP direct-token gate never mints for one, and asking reads nothing (negative)", func() {
+			backend.DBMock.ProfileReset()
+			registered, err := svc.IsRegistered(documentURL)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(registered).To(BeFalse())
+			Expect(backend.DBMock.ProfileGet().Accesses["espuser-oauth-clients"].ReadCount).To(BeZero())
+		})
+
+		It("is never first-party, and asking reads nothing", func() {
+			backend.DBMock.ProfileReset()
+			Expect(svc.RequireFirstParty(documentURL)).To(MatchError(clients.ErrNotFirstParty))
+			Expect(backend.DBMock.ProfileGet().Accesses["espuser-oauth-clients"].ReadCount).To(BeZero())
+		})
+
+		It("stays editable through the admin API", func() {
+			_, err := svc.Update(clients.CIMDClientSettingsID, clients.UpdateInput{ClientName: "Connectors", Scopes: []string{"openid"}})
+			Expect(err).NotTo(HaveOccurred())
+			got, err := svc.Get(documentURL)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Scopes).To(Equal([]string{"openid"}))
+		})
+	})
+
+	Describe("AuthenticateClient", func() {
+		It("authenticates a metadata-document client that presents no secret", func() {
+			got, err := svc.AuthenticateClient(documentURL, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.ClientID).To(Equal(documentURL))
+		})
+
+		It("refuses one that presents a secret (draft s5)", func() {
+			_, err := svc.AuthenticateClient(documentURL, "s3cret")
+			Expect(err).To(MatchError(clients.ErrClientAuthFailed))
+		})
+	})
+
+	Describe("GetForAuthorization", func() {
+		It("takes the redirect URIs from the document it fetches", func() {
+			serve(http.StatusOK, documentFor(documentURL, "https://app.example.com/cb", "http://127.0.0.1/cb"))
+
+			got, err := svc.GetForAuthorization(context.Background(), documentURL)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.RedirectURIs).To(Equal([]string{"https://app.example.com/cb", "http://127.0.0.1/cb"}))
+			Expect(got.ClientName).To(Equal("app.example.com"), "the document's own client_name is a claim, the host is proven")
+			Expect(got.Display()).To(Equal(clients.Display{Name: "app.example.com", Host: "app.example.com", ClientID: documentURL}), "the document's own client_name is never shown")
+			Expect(web.Requests).To(HaveLen(1))
+		})
+
+		It("fetches nothing for a registered client, which is shown by its own name and never by host or id", func() {
+			_, err := svc.Create(publicNoProviders("rm_app"))
+			Expect(err).NotTo(HaveOccurred())
+			got, err := svc.GetForAuthorization(context.Background(), "rm_app")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Display()).To(Equal(clients.Display{Name: "App"}))
+			Expect(web.Requests).To(BeEmpty())
+		})
+
+		It("reads the shared settings row before the network, so an unknown client costs no fetch", func() {
+			Expect(svc.Delete(clients.CIMDClientSettingsID)).To(Succeed())
+			_, err := svc.GetForAuthorization(context.Background(), documentURL)
+			Expect(err).To(MatchError(clients.ErrClientNotFound))
+			Expect(web.Requests).To(BeEmpty())
+		})
+
+		DescribeTable("refuses a document that breaks the draft",
+			func(status int, body any) {
+				serve(status, body)
+				_, err := svc.GetForAuthorization(context.Background(), documentURL)
+				Expect(err).To(MatchError(clients.ErrInvalidMetadataDocument))
+			},
+			Entry("not served with 200", http.StatusNotFound, documentFor(documentURL, "https://app.example.com/cb")),
+			Entry("a redirect, which the SSRF-safe client never follows", http.StatusFound, ""),
+			Entry("not JSON", http.StatusOK, "<html>"),
+			Entry("another client's id (s4)", http.StatusOK, documentFor("https://other.example.com/client.json", "https://app.example.com/cb")),
+			Entry("a client_secret (s4.1)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "client_secret": "x"}),
+			Entry("a client_secret_expires_at (s4.1)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "client_secret_expires_at": 0}),
+			Entry("a confidential auth method (s5)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "token_endpoint_auth_method": "client_secret_basic"}),
+			Entry("grant_types without authorization_code (s6)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "grant_types": []string{"client_credentials"}}),
+			Entry("response_types without code (s6)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "response_types": []string{"token"}}),
+			Entry("no redirect URI", http.StatusOK, documentFor(documentURL)),
+			Entry("a javascript: redirect", http.StatusOK, documentFor(documentURL, "javascript:alert(1)")),
+			Entry("plain http off loopback", http.StatusOK, documentFor(documentURL, "http://app.example.com/cb")),
+			Entry("larger than 5 KB (s10.11)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "padding": strings.Repeat("x", 5*1024)}),
+		)
+
+		It("accepts a document that states the defaults and a native app's own scheme", func() {
+			serve(http.StatusOK, map[string]any{
+				"client_id": documentURL, "redirect_uris": []string{"com.example.app:/cb"},
+				"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
+			})
+			_, err := svc.GetForAuthorization(context.Background(), documentURL)
+			Expect(err).NotTo(HaveOccurred())
+		})
+	})
+
+	Describe("the real SSRF-safe client", func() {
+		BeforeEach(func() { httpclient.SetSSRFSafe(realSSRFSafeClient) })
+
+		DescribeTable("refuses a document URL that resolves to a non-public address, before connecting",
+			func(clientID string) {
+				_, err := svc.GetForAuthorization(context.Background(), clientID)
+				Expect(err).To(MatchError(clients.ErrInvalidMetadataDocument))
+			},
+			Entry("loopback", "https://127.0.0.1/client.json"),
+			Entry("cloud metadata", "https://169.254.169.254/latest/client.json"),
+			Entry("private", "https://10.0.0.1/client.json"),
+		)
+	})
+
+	Describe("AllowsRedirectURI", func() {
+		var client *clients.ClientResponse
+
+		BeforeEach(func() {
+			serve(http.StatusOK, documentFor(documentURL, "http://127.0.0.1/cb", "http://localhost:8080/cb", "https://app.example.com/cb"))
+			var err error
+			client, err = svc.GetForAuthorization(context.Background(), documentURL)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		DescribeTable("lets a loopback redirect differ from the document in its port alone (RFC 8252 s7.3)",
+			func(requested string, allowed bool) {
+				Expect(client.AllowsRedirectURI(requested)).To(Equal(allowed))
+			},
+			Entry("exact", "https://app.example.com/cb", true),
+			Entry("any port on a portless loopback entry", "http://127.0.0.1:53127/cb", true),
+			Entry("another port on a loopback entry with one", "http://localhost:9999/cb", true),
+			Entry("a loopback host the document does not list", "http://[::1]:53127/cb", false),
+			Entry("another path", "http://127.0.0.1:53127/other", false),
+			Entry("an added query", "http://127.0.0.1:53127/cb?x=1", false),
+			Entry("credentials", "http://user@127.0.0.1:53127/cb", false),
+			Entry("https on another port", "https://app.example.com:8443/cb", false),
+		)
+
+		It("keeps exact matching for a registered client", func() {
+			in := publicNoProviders("rm_native")
+			in.RedirectURIs = []string{"http://127.0.0.1/cb"}
+			_, err := svc.Create(in)
+			Expect(err).NotTo(HaveOccurred())
+			registered, err := svc.Get("rm_native")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(registered.AllowsRedirectURI("http://127.0.0.1:53127/cb")).To(BeFalse())
+		})
+	})
+
+	DescribeTable("refuses to register a client under an https:// id, in any case (draft s9.1)",
+		func(clientID string) {
+			_, err := svc.Create(publicNoProviders(clientID))
+			Expect(err).To(HaveOccurred())
+		},
+		Entry("lower case", documentURL),
+		Entry("upper case", "HTTPS://app.example.com/oauth/client.json"),
+	)
+
+	It("names a metadata-document client by its host in Displays, with no registry read for it", func() {
+		_, err := svc.Create(publicNoProviders("rm_app"))
+		Expect(err).NotTo(HaveOccurred())
+		backend.DBMock.ProfileReset()
+
+		displays, err := svc.Displays([]string{documentURL})
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(displays).To(Equal(map[string]clients.Display{documentURL: {Name: "app.example.com", Host: "app.example.com", ClientID: documentURL}}))
+		Expect(backend.DBMock.ProfileGet().Accesses["espuser-oauth-clients"].ReadCount).To(BeZero())
+	})
+})

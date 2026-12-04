@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
@@ -322,6 +323,27 @@ func handleValidate(ctx context.Context, request events.APIGatewayProxyRequest) 
 	return utils.APIGwRespJSON(http.StatusOK, payload), nil
 }
 
+// clientMetadataPrefix marks the captures stored as metadata documents, the only ones the keyless route serves.
+const clientMetadataPrefix = "client-metadata-"
+
+// handleClientMetadata serves a document a test stored through POST /v1/data, with no credential, as a client serves its metadata document (draft-ietf-oauth-client-id-metadata-document s6). Only ids under clientMetadataPrefix are served, so the route cannot read other captures.
+func handleClientMetadata(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+	rmngCtx := newContext(ctx)
+	documentID := request.PathParameters["documentId"]
+	if !strings.HasPrefix(documentID, clientMetadataPrefix) {
+		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("No such document")), nil
+	}
+	document, err := webhook.ValidateCoreData(rmngCtx, documentID)
+	if errors.Is(err, webhook.ErrGone) {
+		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("No such document")), nil
+	}
+	if err != nil {
+		rlog.Error(rmngCtx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to read the document")), nil
+	}
+	return utils.APIGwRespJSON(http.StatusOK, document), nil
+}
+
 // --- Matter pair / command relay ------------------------------------------
 
 func handlePair(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
@@ -466,6 +488,10 @@ func handler(ctx context.Context, request events.APIGatewayProxyRequest) (events
 	case "/v1/pair":
 		if request.HTTPMethod == "POST" {
 			return handlePair(ctx, request)
+		}
+	case "/v1/client-metadata/{documentId}":
+		if request.HTTPMethod == "GET" {
+			return handleClientMetadata(ctx, request)
 		}
 	case "/v1/{endpointId}/command":
 		if request.HTTPMethod == "GET" || request.HTTPMethod == "POST" {

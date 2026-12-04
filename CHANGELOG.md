@@ -114,7 +114,7 @@ First tagged release!
   - Google Voice Assistant
   - Samsung SmartThings
 - **AI assistants**
-  - MCP server — read and control devices, groups and schedules from an assistant; the OAuth proxy accepts Client ID Metadata Documents (CIMD), so clients need no pre-registration.
+  - MCP server — read and control devices, groups and schedules from an assistant; a client connects with its Client ID Metadata Document (CIMD), so it needs no pre-registration.
 - **Deployment**
   - Node scalability modes — high-volume MQTT handlers fed direct from an IoT rule, or through SQS for batching; switchable at runtime.
 - **Tooling**

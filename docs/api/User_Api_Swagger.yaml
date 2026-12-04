@@ -262,13 +262,15 @@ paths:
         - name: client_id
           in: query
           required: true
+          description: A registered client's id, or the `https` URL of the client's metadata document (draft-ietf-oauth-client-id-metadata-document).
           schema:
             type: string
+          example: "https://app.example.com/oauth/client.json"
         - name: redirect_uri
           in: query
           required: true
           description:
-            Must exactly match a registered redirect URI for the client.
+            Exact match against the client's registered redirect URIs or its metadata document's; a document's http loopback entry matches any port.
           schema:
             type: string
         - name: scope
@@ -364,7 +366,7 @@ paths:
       responses:
         "302":
           description: |
-            To the sign-in page; with a live session, back to `redirect_uri` with `code` and `state`, or to the consent page. Errors found after `redirect_uri` is validated go back to it as `error` and `state`.
+            To the sign-in page; with a live session, back to `redirect_uri` with `code`, `state` and `iss` (RFC 9207), or to the consent page. Errors found after `redirect_uri` is validated go back to it as `error`, `state` and `iss`.
           headers:
             Location:
               schema:
@@ -1517,7 +1519,7 @@ paths:
               example:
                 connected_apps:
                   - { client_id: rainmaker-neo-alexa-client, client_name: Alexa, created_at: 1725000000, last_used: 1725300000, scopes: [offline_access, openid] }
-                  - { client_id: mcp-oauth-client, created_at: 1725100000, last_used: 1725200000, scopes: [offline_access, openid] }
+                  - { client_id: "https://app.example.com/oauth/client.json", client_name: app.example.com, created_at: 1725100000, last_used: 1725200000, scopes: [offline_access, openid] }
         "401":
           description: Missing, malformed, expired, or not an access token; a `client_credentials` token is refused here too.
           content:
@@ -1570,7 +1572,7 @@ paths:
           required: true
           schema:
             type: string
-          description: The client's id, from `GET /v1/user/connected-apps`.
+          description: The client's id, from `GET /v1/user/connected-apps`, percent-encoded when it is a URL.
           example: rainmaker-neo-alexa-client
       responses:
         "204":
@@ -2406,6 +2408,26 @@ components:
             type: string
             enum: [S256]
           example: ["S256"]
+        token_endpoint_auth_methods_supported:
+          type: array
+          items:
+            type: string
+            enum: [client_secret_basic, client_secret_post, none]
+          example: ["client_secret_basic", "client_secret_post", "none"]
+        revocation_endpoint_auth_methods_supported:
+          type: array
+          items:
+            type: string
+            enum: [client_secret_basic, none]
+          example: ["client_secret_basic", "none"]
+        client_id_metadata_document_supported:
+          type: boolean
+          description: A client may use its metadata document's URL as its `client_id`.
+          example: true
+        authorization_response_iss_parameter_supported:
+          type: boolean
+          description: Every authorization response carries `iss` (RFC 9207).
+          example: true
 
     JWKS:
       type: object

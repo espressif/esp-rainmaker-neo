@@ -116,6 +116,8 @@ func httpsURL(raw string) string {
 type consentData struct {
 	Username string   `json:"username,omitempty"`
 	Scopes   []string `json:"scopes"`
+	// RedirectURI is where Allow sends the browser, the flow's validated redirect, which consent prints in full so the person sees where the code goes.
+	RedirectURI string `json:"redirect_uri"`
 }
 
 // logoutData is the sign-out question: whose session it ends, and the token the answer must carry back.
@@ -141,6 +143,10 @@ type clientData struct {
 	LogoURI string `json:"logo_uri,omitempty"`
 	// AllowSignUp is sent only as false, when the client closed account creation; absent leaves the page's sign-up link.
 	AllowSignUp *bool `json:"allow_sign_up,omitempty"`
+	// DocumentHost is the host serving a metadata-document client's document, the one fact about it the fetch proves; the page matches it exactly against the clients whose marks it ships.
+	DocumentHost string `json:"document_host,omitempty"`
+	// ClientID is a metadata-document client's full id, its document's URL, which consent prints so the person sees exactly which document they trust; a registered client's id is never sent.
+	ClientID string `json:"client_id,omitempty"`
 }
 
 // providerData carries a logo only as a data:image, never markup: an operator-written SVG on a sign-in page could run script.
@@ -162,9 +168,10 @@ func methodFor(p identity_providers_db.ProviderEntry) string {
 	return methodRedirect
 }
 
-// newClientData is what the page shows about a registered client, built in one place so the sign-in and consent pages cannot drift apart.
+// newClientData is what the page shows about a client, built in one place so the sign-in and consent pages cannot drift apart.
 func newClientData(client *clients.ClientResponse) clientData {
-	data := clientData{Name: client.ClientName, LogoURI: client.LogoURI}
+	shown := client.Display()
+	data := clientData{Name: shown.Name, LogoURI: shown.LogoURI, DocumentHost: shown.Host, ClientID: shown.ClientID}
 	if !client.AllowSignUp {
 		data.AllowSignUp = utils.Ptr(false)
 	}

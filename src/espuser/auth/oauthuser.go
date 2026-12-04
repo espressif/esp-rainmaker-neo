@@ -43,7 +43,7 @@ import (
 
 // OAuthUserAuthService handles authentication for passwordless OIDC users. issuer and jwks are
 // resolved once at construction. There is intentionally no single client id: this service verifies
-// tokens from every registered client (rm_mobile, va-client, mcp-oauth-client, ...); the per-call
+// tokens from every client (the Home app, an assistant, an MCP connector, ...); the per-call
 // clientID is passed to the mint/refresh methods.
 type OAuthUserAuthService struct {
 	issuer string

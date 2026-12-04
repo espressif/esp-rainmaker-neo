@@ -150,7 +150,7 @@ var _ = Describe("POST /user/login/password", func() {
 		var body map[string]string
 		Expect(json.Unmarshal([]byte(resp.Body), &body)).To(Succeed())
 		Expect(body).To(HaveLen(1))
-		Expect(body["redirect_to"]).To(MatchRegexp(`^com\.example://callback\?code=[^&]+&state=xyz$`))
+		Expect(body["redirect_to"]).To(MatchRegexp(`^com\.example://callback\?code=[^&]+&iss=https%3A%2F%2Fissuer\.test&state=xyz$`))
 
 		s := session.NewService(rmngctx.NewRmngContextWithCtx(context.Background(), nil)).Peek(sessionCookieValue(resp))
 		Expect(s).NotTo(BeNil())

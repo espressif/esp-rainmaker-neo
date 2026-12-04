@@ -11,7 +11,8 @@ import { signInOptions, initialPool, screenFor, clientLabel } from './lib/select
 import type { ShownError } from './api/errors.ts'
 import { CodeButton, PoolButton, RedirectButton } from './components/sign-in-choices.tsx'
 import { Assist } from './components/inputs.tsx'
-import { AppLogo, Wordmark } from './components/marks.tsx'
+import { ClientMark, Wordmark, markOwner } from './components/marks.tsx'
+import { identifyClient, type ClientIdentity } from './lib/known-clients.ts'
 import { PasswordScreen } from './screens/password.tsx'
 import { OTPScreen } from './screens/otp.tsx'
 import { TerminalScreen } from './screens/terminal.tsx'
@@ -59,7 +60,7 @@ export function App() {
     return (
       <Shell narrow title={null}>
         <ConsentScreen
-          appName={page.client.name || 'This app'} logoURI={page.client.logo_uri} username={screen.consent.username}
+          client={identifyClient(page.client)} redirectURI={screen.consent.redirect_uri} username={screen.consent.username}
           scopes={screen.consent.scopes} flowID={page.flow_id} onEnded={setEnded}
         />
       </Shell>
@@ -99,7 +100,7 @@ export function App() {
     />
   ) : null
 
-  const shell = { narrow: !(choices && form), client: clientLabel(page.client.name), logoURI: page.client.logo_uri, title: null }
+  const shell = { narrow: !(choices && form), client: clientLabel(page.client.name) ? identifyClient(page.client) : null, title: null }
   // The choices are gone while a redirect is under way, so nothing on the page can start a second sign-in.
   if (leaving.option) {
     return <Shell {...shell}><LeavingScreen option={leaving.option} height={leaving.height} /></Shell>
@@ -127,15 +128,15 @@ export function App() {
 }
 
 /** The card; `narrow` for a single column, which looks abandoned at full width; a null title leaves the heading to the screen; `client` names the app being signed in to. */
-function Shell({ children, title = 'Sign in', client = null, logoURI, narrow = false }: {
-  children: ComponentChildren; title?: string | null; client?: string | null; logoURI?: string; narrow?: boolean
+function Shell({ children, title = 'Sign in', client = null, narrow = false }: {
+  children: ComponentChildren; title?: string | null; client?: ClientIdentity | null; narrow?: boolean
 }) {
   return (
     <div class={narrow ? 'frame frame--narrow' : 'frame'}>
       <main class="card">
         <header class="topbar">
           <div class="wordmark"><Wordmark /></div>
-          {client ? <ClientPill name={client} logoURI={logoURI} /> : null}
+          {client ? <ClientPill client={client} /> : null}
         </header>
         {title === null ? null : <h1>{title}</h1>}
         {children}
@@ -145,13 +146,15 @@ function Shell({ children, title = 'Sign in', client = null, logoURI, narrow = f
   )
 }
 
-/** The app being signed in to, kept small beside the wordmark so a long name or a bare client id never outweighs the page; a cut name stays whole for a tooltip and a screen reader. */
-function ClientPill({ name, logoURI }: { name: string; logoURI?: string }) {
+/** The app being signed in to, kept small beside the wordmark so a long name or a bare client id never outweighs the page; a cut name stays whole for a tooltip and a screen reader, which also get the host an agent's document came from. */
+function ClientPill({ client }: { client: ClientIdentity }) {
+  const from = client.verifiedHost && client.verifiedHost !== client.name ? ` (${client.verifiedHost})` : ''
   return (
-    <p class="client" title={name}>
-      <span class="client-tile" aria-hidden="true"><AppLogo logoURI={logoURI} /></span>
+    <p class="client" title={client.name + from}>
+      <span class={client.brand ? 'client-tile client-tile--brand' : 'client-tile'} title={markOwner(client)} aria-hidden="true"><ClientMark client={client} /></span>
       <span class="visually-hidden">Signing in to </span>
-      <span class="client-name">{name}</span>
+      <span class="client-name">{client.name}</span>
+      {from ? <span class="visually-hidden">{from}</span> : null}
     </p>
   )
 }

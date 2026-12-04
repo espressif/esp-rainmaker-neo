@@ -27,7 +27,7 @@ which checks it against the deployment's Cognito pool.
 """
 import json
 import re
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import requests
 
@@ -87,6 +87,15 @@ def allow_consent(session):
     }, allow_redirects=False, timeout=30)
     assert allowed.status_code == 200, f"consent: {allowed.status_code} {allowed.text[:300]}"
     return allowed.json()["redirect_to"]
+
+
+def deny_consent(session):
+    """Answer Cancel on our consent screen for the sign-in the session's flow cookie names, and return where the browser goes next."""
+    denied = session.post(f"{API_BASE}/user/login/consent", json={
+        "decision": "deny", "flow_id": session.cookies.get(FLOW_COOKIE),
+    }, allow_redirects=False, timeout=30)
+    assert denied.status_code == 200, f"consent: {denied.status_code} {denied.text[:300]}"
+    return denied.json()["redirect_to"]
 
 
 DEFAULT_SCOPE = "openid email account:sessions"
@@ -210,9 +219,9 @@ class WebClient:
 
     # ── the authorization leg ─────────────────────────────────────────────────────
 
-    def authorize(self, browser, *, state="itest-state", **extra):
+    def authorize(self, browser, *, state="itest-state", omit=(), **extra):
         """GET /oauth2/authorize. Never follows the redirect: whether it is a code, an error
-        or a login page IS the result."""
+        or a login page IS the result. omit names parameters to leave out, for a request that must be refused."""
         verifier, challenge = pkce_pair()
         params = {
             "response_type": "code",
@@ -226,6 +235,8 @@ class WebClient:
         if self.resource:
             params["resource"] = self.resource
         params.update({k: v for k, v in extra.items() if v is not None})
+        for name in omit:
+            params.pop(name, None)
         resp = browser.session.get(f"{API_BASE}/oauth2/authorize", params=params,
                                    allow_redirects=False)
         browser._remember_session_cookie(resp)
@@ -333,7 +344,8 @@ class WebClient:
 
     @staticmethod
     def disconnect_app(access_token, client_id):
-        return requests.delete(f"{API_BASE}/v1/user/connected-apps/{client_id}",
+        # A metadata-document client's id is a URL, so it travels percent-encoded as one path segment, as esp-account sends it.
+        return requests.delete(f"{API_BASE}/v1/user/connected-apps/{quote(client_id, safe='')}",
                                headers={"Authorization": f"Bearer {access_token}"}, timeout=30)
 
     @staticmethod

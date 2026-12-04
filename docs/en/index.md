@@ -26,6 +26,7 @@ specs/espuser/auth-flows
 specs/espuser/sso-sessions
 specs/espuser/hosted-ui
 specs/espuser/resource-indicators
+specs/espuser/metadata-document-clients
 specs/espuser/federation
 specs/espuser/external-provider
 specs/espuser/legacy-user-auth
@@ -183,6 +184,8 @@ behind that overview:
   and sign-out pages ESP User serves, and what each is told.
 - [Resource Indicators](specs/espuser/resource-indicators.md) — RFC 8707
   `resource`, and the audience it stamps into an access token.
+- [Metadata-Document Clients](specs/espuser/metadata-document-clients.md) — clients,
+  such as MCP connectors, that sign in by the URL of their client metadata document.
 - [Brokered Federation](specs/espuser/federation.md) — upstream identity
   providers, brokered rather than passed through.
 - [External Identity Providers](specs/espuser/external-provider.md) — the

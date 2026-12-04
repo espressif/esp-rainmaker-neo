@@ -11,6 +11,7 @@ import (
 
 	mcpserver "mcp-server"
 
+	scopepkg "github.com/espressif/esp-rainmaker-neo/src/espuser/scope"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 
@@ -41,18 +42,27 @@ func resolveRmngUser(ctx context.Context, userID string) (mcpserver.UserContext,
 	return &rmngUserContext{rmngCtx}, nil
 }
 
-// createServerAuth is a var so tests can override the authenticator.
+// acceptedAudiences are this server's own names, the only audiences a token for it may carry.
+func acceptedAudiences() []string {
+	return strings.FieldsFunc(os.Getenv("ACCEPTED_AUDIENCES"), func(r rune) bool { return r == ',' })
+}
+
+// createServerAuth is a var so tests can override the authenticator. Every tool reads or changes the person's devices, so a token must carry smarthome, the scope consent names as "control your devices".
 var createServerAuth = func() mcpserver.Authenticator {
-	return mcpserver.NewOIDCAuthenticator(
-		os.Getenv("USER_ISSUER"),
-		strings.FieldsFunc(os.Getenv("ACCEPTED_AUDIENCES"), func(r rune) bool { return r == ',' }),
-		os.Getenv("USER_JWKS_PARA_NAME"),
-		resolveRmngUser,
-	)
+	return mcpserver.NewOIDCAuthenticator(os.Getenv("USER_ISSUER"), acceptedAudiences(), os.Getenv("USER_JWKS_PARA_NAME"), resolveRmngUser, scopepkg.SmartHome)
+}
+
+// protectedResource names ESP User as the server's authorization server; offline_access is listed because a connector acts while the person is away, and smarthome because every tool needs it.
+func protectedResource() mcpserver.ProtectedResource {
+	return mcpserver.ProtectedResource{
+		AuthorizationServer: os.Getenv("USER_ISSUER"),
+		Resources:           acceptedAudiences(),
+		Scopes:              []string{scopepkg.OpenID, scopepkg.Email, scopepkg.OfflineAccess, scopepkg.SmartHome},
+	}
 }
 
 func createServer() *mcpserver.Server {
-	server := mcpserver.NewServer(serverName, serverVersion, createServerAuth())
+	server := mcpserver.NewServer(serverName, serverVersion, createServerAuth(), protectedResource())
 	registerTools(server)
 	return server
 }

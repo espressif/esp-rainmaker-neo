@@ -967,7 +967,7 @@ def create_cognito_user_pool_client(
     **kwargs,
 ) -> cognito.UserPoolClient:
     """Create a Cognito user pool client with a stable logical ID derived from
-    user_pool_client_name (e.g. "rmng-user-pool-client", "mcp-oauth-client").
+    user_pool_client_name (e.g. "rmng-user-pool-client").
 
     Settings shared by every RMNG client (non-enumerating error responses,
     password/SRP auth flows, writable standard attributes) are applied as
@@ -1571,7 +1571,6 @@ from botocore.exceptions import ClientError
 http = urllib3.PoolManager()
 CLIENTS = json.loads(os.environ["SEEDED_CLIENTS"])
 SECRET_PARAMS = json.loads(os.environ["SECRET_PARAMS"])
-SECRET_ATTRIBUTES = json.loads(os.environ["SECRET_ATTRIBUTES"])
 # Stored as string sets, which the redirect registration ADDs to; a list there would make that fail.
 SET_FIELDS = ("redirect_uris", "post_logout_redirect_uris")
 
@@ -1582,12 +1581,11 @@ def _table():
 def _ssm():
     return boto3.client("ssm")
 
-def send(event, context, status, data=None):
+def send(event, context, status):
     body = json.dumps({
         "Status": status, "Reason": "See CloudWatch " + context.log_stream_name,
         "PhysicalResourceId": "seed-oauth-clients", "StackId": event["StackId"],
         "RequestId": event["RequestId"], "LogicalResourceId": event["LogicalResourceId"],
-        "Data": data or {},
     }).encode("utf-8")
     http.request("PUT", event["ResponseURL"], body=body, headers={"content-type": ""})
 
@@ -1635,7 +1633,6 @@ def handler(event, context):
     # Log the raw event first - carries ResponseURL, which unstick_custom_resource.py needs if this hangs.
     print("CR_EVENT " + json.dumps(event))
     try:
-        data = {}
         if event["RequestType"] != "Delete":
             table = _table()
             now = int(time.time())
@@ -1656,24 +1653,13 @@ def handler(event, context):
                     if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
                         raise
                     _fill_in(table, declared, declares_scopes)
-            # Return the current confidential-client secrets (minted above or from a prior deploy)
-            # so the stack can surface them; read them back rather than trust the local values. A
-            # confidential client with no secret means a stale row predating its confidential config
-            # (a secret is never filled in) — fail loudly rather than emit an empty secret,
-            # which SSM rejects with an opaque PutParameter error.
-            for cid, attribute in SECRET_ATTRIBUTES.items():
-                row = table.get_item(Key={"client_id": cid}).get("Item", {})
-                secret = row.get("secret", "")
-                if not secret:
-                    raise Exception(cid + " has no secret; delete the stale row so it is re-seeded as confidential")
-                data[attribute] = secret
-            # The registry holds the secret; this copy is how an operator gets it into an assistant's console, refreshed whenever the seed runs.
+            # The registry holds the secret; this copy is how an operator gets it into an assistant's console, refreshed whenever the seed runs. A confidential client with no secret is a stale row the seed never fills in, so it fails loudly rather than write an empty secret, which SSM rejects with an opaque error.
             for cid, param in SECRET_PARAMS.items():
                 secret = table.get_item(Key={"client_id": cid}).get("Item", {}).get("secret", "")
                 if not secret:
                     raise Exception(cid + " has no secret; delete the stale row so it is re-seeded as confidential")
                 _ssm().put_parameter(Name=param, Value=secret, Type="SecureString", Overwrite=True)
-        send(event, context, "SUCCESS", data)
+        send(event, context, "SUCCESS")
     except Exception as e:
         print("seed error:", e)
         send(event, context, "FAILED")
@@ -1681,12 +1667,12 @@ def handler(event, context):
 
 
 def seed_oauth_clients(scope: Construct, id: str, *, name: str, table_name: str, clients: list,
-                       secret_params: dict | None = None, secret_attributes: dict | None = None) -> CustomResource:
+                       secret_params: dict | None = None) -> CustomResource:
     """Create the OAuth clients a stack owns in the ESP User registry; an existing client only gains the declared fields and redirects it lacks, so a re-deploy never replaces an admin's value.
 
     A client that declares scopes regains its declared scopes on every seed run, so an operator may add scopes to it but not remove them; any other client's scopes are never touched.
 
-    ``secret_params`` names the SecureString each confidential client's secret is handed over in, and ``secret_attributes`` the custom-resource attribute that returns it: {"mcp-oauth-client": "McpClientSecret"}. Re-runs whenever a declared client changes.
+    ``secret_params`` names the SecureString each confidential client's secret is handed over in: {"rainmaker-neo-alexa-client": "/rmng/alexa/esp-user-client-secret"}. Re-runs whenever a declared client changes.
     """
     stack = Stack.of(scope)
     secret_params = secret_params or {}
@@ -1717,8 +1703,7 @@ def seed_oauth_clients(scope: Construct, id: str, *, name: str, table_name: str,
         role=role,
         timeout=Duration.seconds(120),
         environment={"SEEDED_CLIENTS": clients_json, "TABLE_NAME": table_name,
-                     "SECRET_PARAMS": json.dumps(secret_params),
-                     "SECRET_ATTRIBUTES": json.dumps(secret_attributes or {})},
+                     "SECRET_PARAMS": json.dumps(secret_params)},
         code=lambda_.Code.from_inline(_SEED_OAUTH_CLIENTS_CODE),
     )
     fn.node.default_child.override_logical_id(stable_logical_id("LambdaFunc", name))

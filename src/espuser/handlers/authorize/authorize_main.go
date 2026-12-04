@@ -53,7 +53,7 @@ func handleAuthorize(ctx context.Context, request events.APIGatewayProxyRequest)
 		return errorPage(request, http.StatusInternalServerError, oidc.OAuthErrServerError, "Internal server error.", ""), nil
 	}
 
-	flowID, client, skipConsent, err := svc.StartAuthFlow(ctx, auth.AuthorizeRequest{
+	flow, err := svc.StartAuthFlow(ctx, auth.AuthorizeRequest{
 		ClientID:            q["client_id"],
 		RedirectURI:         q["redirect_uri"],
 		Scope:               q["scope"],
@@ -66,17 +66,25 @@ func handleAuthorize(ctx context.Context, request events.APIGatewayProxyRequest)
 		MaxAge:    q["max_age"],
 	})
 	if err != nil {
-		return authorizeError(request, err), nil
+		// Logged because the error page hides the cause, such as a metadata document that failed to fetch.
+		if errors.Is(err, auth.ErrInvalidClient) {
+			rlog.Warn(ctx).Err(err).Str("client_id", q["client_id"]).Msg("authorize: client refused")
+		}
+		resp := authorizeError(request, svc.Issuer(), err)
+		if resp.StatusCode == http.StatusInternalServerError {
+			rlog.Error(ctx).Err(err).Str("client_id", q["client_id"]).Msg("authorize: start sign-in")
+		}
+		return resp, nil
 	}
 
 	// A live session of our own answers without the login page or the upstream leg (SSO).
 	// Runs only after StartAuthFlow validated the request, so its error redirects are safe.
-	if resp, done := sessionShortCircuit(ctx, AuthorizeSessionRequest{Request: request, Svc: svc, Query: q, FlowID: flowID, Client: client, SkipConsent: skipConsent}); done {
+	if resp, done := sessionShortCircuit(ctx, AuthorizeSessionRequest{Request: request, Svc: svc, Query: q, Flow: flow}); done {
 		return resp, nil
 	}
 
-	resp := redirect(loginRedirect(ctx, request, flowID))
-	resp.Headers["Set-Cookie"] = flowCookie(flowID)
+	resp := redirect(loginRedirect(ctx, request, flow.ID))
+	resp.Headers["Set-Cookie"] = flowCookie(flow.ID)
 	return resp, nil
 }
 
@@ -132,7 +140,7 @@ func stageFor(request events.APIGatewayProxyRequest) string {
 }
 
 // authorizeError picks the surface: client/redirect/PKCE render the error page (can't redirect to an unvalidated URI); scope redirects (redirect_uri already validated).
-func authorizeError(request events.APIGatewayProxyRequest, err error) events.APIGatewayProxyResponse {
+func authorizeError(request events.APIGatewayProxyRequest, issuer string, err error) events.APIGatewayProxyResponse {
 	q := request.QueryStringParameters
 	switch {
 	case errors.Is(err, auth.ErrInvalidClient):
@@ -142,14 +150,14 @@ func authorizeError(request events.APIGatewayProxyRequest, err error) events.API
 	case errors.Is(err, auth.ErrInvalidRequest):
 		return errorPage(request, http.StatusBadRequest, oidc.OAuthErrInvalidRequest, "Missing or invalid request parameters (PKCE S256 is required).", "")
 	case errors.Is(err, auth.ErrInvalidPrompt):
-		return oidc.OAuthErrorRedirect(q["redirect_uri"], oidc.OAuthErrInvalidRequest, q["state"])
+		return oidc.OAuthErrorRedirect(q["redirect_uri"], issuer, oidc.OAuthErrInvalidRequest, q["state"])
 	case errors.Is(err, auth.ErrInvalidScope):
-		return oidc.OAuthErrorRedirect(q["redirect_uri"], oidc.OAuthErrInvalidScope, q["state"])
+		return oidc.OAuthErrorRedirect(q["redirect_uri"], issuer, oidc.OAuthErrInvalidScope, q["state"])
 	case errors.Is(err, auth.ErrInvalidTarget):
 		// Redirects, like scope: by this point redirect_uri has been validated against the
 		// registry, so sending the error back to the client is safe and is what RFC 6749
 		// s4.1.2.1 asks for.
-		return oidc.OAuthErrorRedirect(q["redirect_uri"], oidc.OAuthErrInvalidTarget, q["state"])
+		return oidc.OAuthErrorRedirect(q["redirect_uri"], issuer, oidc.OAuthErrInvalidTarget, q["state"])
 	default:
 		return errorPage(request, http.StatusInternalServerError, oidc.OAuthErrServerError, "Internal server error.", "")
 	}

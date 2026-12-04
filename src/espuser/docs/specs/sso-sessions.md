@@ -367,9 +367,9 @@ a sign-out in a browser must not unlink it.
   (`POST /oauth2/revoke`), reuse detection on rotation, and expiry. Signing out of a browser, ending a
   user agent from the list, sign out everywhere and a password reset do not. A voice assistant treats
   `invalid_grant` on refresh as an unlink, so only these deliberate acts may produce one.
-- **MCP connectors share one client:** every connector reaches ESP User through the MCP OAuth proxy
-  as `mcp-oauth-client`, so disconnecting that client ends every connector at once. A connector's
-  own revocation at the proxy's `/oauth2/revoke` is forwarded to ESP User's.
+- **Each MCP connector is its own client:** a connector signs in under the URL of its metadata
+  document ([metadata-document-clients.md](metadata-document-clients.md)), so it is its own entry,
+  named by the host that serves the document, and disconnecting it ends that connector alone.
 
 ### Step-up: re-proving identity for sensitive actions
 
@@ -495,7 +495,7 @@ server_error`: it is ours, not the caller's.
 hardcoded id but the `first_party` flag on the caller's `espuser-oauth-clients` row
 ([admin-clients.md](admin-clients.md)): the gate loads the client the token names and admits it only when
 that flag is set. `rainmaker-neo-home-app-client`, and any app we ship such as a mobile client, carries it; the voice-assistant clients
-and `mcp-oauth-client` — partners delegated device control — do not. It is read here rather than stamped
+and MCP connectors, partners delegated device control, do not. It is read here rather than stamped
 into the token so that revoking a client's first-party standing takes effect on its next call, not an hour
 later at token expiry. The flag is admin-only, so a client can never mark itself first-party.
 

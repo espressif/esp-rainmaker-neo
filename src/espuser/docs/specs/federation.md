@@ -28,10 +28,10 @@ client, `redirect_uri`, PKCE and `state`, and issues **our** code bound to **our
 flow record. Federation adds a *second, independent* OAuth leg where ESP User is a
 confidential client of the upstream. The two legs never share PKCE/state.
 
-We deliberately do **not** replay the client's own PKCE/state against the upstream
-(the way the MCP OAuth proxy does). That pass-through is safe only because the MCP
-proxy re-exposes the upstream token unchanged — there is one authorization server
-and one PKCE binding. Here we **mint our own tokens**, so a replay would:
+We deliberately do **not** replay the client's own PKCE/state against the upstream.
+A pass-through is safe only for a broker that re-exposes the upstream token unchanged,
+where there is one authorization server and one PKCE binding. Here we **mint our own
+tokens**, so a replay would:
 
 - verify PKCE at the *upstream*, not at the token-minting server — our
   `/oauth2/token` would bind the code to nothing it proved possession of;
@@ -256,7 +256,7 @@ No new GSI — the callback loads by flow id recovered from the HMAC state.
 - The pool's ID-token keys are fetched at runtime from its discovery document's `jwks_uri` and
   cached per container.
 
-MCP is unaffected: the proxy still fronts our issuer and validates our tokens.
+MCP is unaffected: its clients sign in at our issuer and the MCP server validates our tokens.
 
 ## The sign-in app
 

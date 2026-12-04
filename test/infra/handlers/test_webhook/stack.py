@@ -385,6 +385,21 @@ class WebhookApi(Construct):
         )
 
 
+    def _create_client_metadata_test_apis(self, common_resources: CommonResources, v1_parent_id: str, lambda_function: lambda_.Function) -> None:
+        """GET /v1/client-metadata/{documentId}: a client metadata document a test stored, served with no API key because ESP User fetches it as any client's document."""
+        metadata_resource_id = get_or_create_api_resource(self, "ClientMetadataResource", common_resources, v1_parent_id, "client-metadata", common_resources.api_gateway_id)
+        document_resource_id = get_or_create_api_resource(self, "ClientMetadataDocumentResource", common_resources, metadata_resource_id, "{documentId}", common_resources.api_gateway_id)
+        create_cfn_api_method(
+            self,
+            "ClientMetadataGetMethod",
+            common_resources,
+            document_resource_id,
+            "GET",
+            lambda_function,
+            api_key_required=False,
+            authorization_type="NONE"
+        )
+
     def __init__(self, scope: Construct, construct_id: str, common_resources: CommonResources) -> None :
         super().__init__(scope, construct_id)
         region = Stack.of(self).region
@@ -435,4 +450,5 @@ class WebhookApi(Construct):
         self._create_smartthings_test_apis(common_resources, v1_parent_id, self.test_webhook_function)
         self._create_smapi_test_apis(common_resources, v1_parent_id, self.test_webhook_function)
         self._create_matter_test_apis(common_resources, v1_parent_id, self.test_webhook_function)
+        self._create_client_metadata_test_apis(common_resources, v1_parent_id, self.test_webhook_function)
         

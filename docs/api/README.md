@@ -23,7 +23,7 @@ Raw specs are now at `/mqtt/MQTT_Node.yaml`, `/mqtt/MQTT_User.yaml`, `/mqtt/MQTT
 
 The MCP surface is documented in two places, because it has two halves.
 
-Its HTTP endpoint and OAuth 2.0 proxy are OpenAPI, so they live here as [`MCP_Api_Swagger.yaml`](./MCP_Api_Swagger.yaml) and render as the **MCP API** tab of `/http/` like any other spec.
+Its HTTP endpoint and protected-resource metadata are OpenAPI, so they live here as [`MCP_Api_Swagger.yaml`](./MCP_Api_Swagger.yaml) and render as the **MCP API** tab of `/http/` like any other spec.
 
 Its *tools* are not. `docs/mcp/rainmaker-mcp.json` is an MCP tool catalogue — generated from the Go tool registry and byte-compared by `TestToolCatalogMatchesSnapshot` — and MCP standardises the wire format of `tools/list` but no documentation rendering. Neither Swagger UI nor `@asyncapi/html-template` can display it, and there is no standard generator that can: `@modelcontextprotocol/inspector` needs a live authenticated server and emits no static HTML, and `openapi-mcp-generator` runs the opposite direction (OpenAPI → server code). Hence [`scripts/generate_mcp_reference.py`](../../scripts/generate_mcp_reference.py), which renders the catalogue as a static page at `/mcp/`.
 

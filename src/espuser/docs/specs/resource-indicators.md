@@ -176,7 +176,7 @@ with no names refuses every access token.
 | API | Accepts (`…Audiences` output) | Clients request (`…Resource` output) |
 |---|---|---|
 | neo REST API, and the Alexa, Google Home and SmartThings skills that act on its data | `RmngApiAudiences` (rmng-base) | `RmngApiResource` |
-| MCP server (`/v1/mcp`) | `McpAudiences` (rmng-core) | `McpResource`, which the MCP OAuth proxy requests itself |
+| MCP server (`/v1/mcp`) | `McpAudiences` (rmng-core) | `McpResource`, the `resource` its protected-resource metadata names for the host a client used |
 | ESP User API's own endpoints: `/v1/users/*`, `/v1/user/sessions`, `/v1/user/connected-apps`, `/oauth2/userinfo`, `/v1/user/auth/password` | any of this issuer's user access tokens | `EspUserApiResource` (optional) |
 
 ### The authorization server's own endpoints do not check `aud`
@@ -221,7 +221,7 @@ standing away applies to its next call, not when its tokens expire.
 
 The stack that creates each API also adds every name in its `…Audiences` to the seeded clients that
 call it, right after discovering it, with its `…Resource` as the default: `rainmaker-neo-home-app-client` gets neo's (its default) and
-ESP User's; `mcp-oauth-client` gets the MCP server's. Each voice assistant's stack gives its own client
+ESP User's; the `cimd-client-settings` row, which every MCP connector gets its settings from, gets the MCP server's. Each voice assistant's stack gives its own client
 (`rainmaker-neo-alexa-client`, `rainmaker-neo-gva-client`, `rainmaker-neo-smartthings-client`) neo's names when it creates it. A name is
 only ever added, and a default is set only on a client that has none, so an operator's own entries
 survive every deploy. See

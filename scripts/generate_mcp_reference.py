@@ -874,11 +874,10 @@ def render(catalog: dict) -> str:
           reach.
         </p>
         <p>
-          Reaching them takes a Bearer token from the OAuth 2.0 proxy in front of
-          the endpoint. That HTTP surface
-          &mdash; the endpoint, the discovery documents and the token exchange
-          &mdash; is specified separately in the
-          <a href="../http/?urls.primaryName=MCP%20API">HTTP & OAuth surface</a> reference; this page covers only what the tools themselves do.
+          Reaching them takes a Bearer token from ESP User, which the endpoint's
+          protected-resource metadata names. That HTTP surface is specified
+          separately in the
+          <a href="../http/?urls.primaryName=MCP%20API">MCP API</a> reference; this page covers only what the tools themselves do.
         </p>
         <p>
           The tools divide in two, <strong>Read</strong> and <strong>Write</strong>.

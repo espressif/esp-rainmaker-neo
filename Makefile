@@ -59,7 +59,7 @@ BUILD_JOBS ?= $(shell awk -v c="$(BUILD_CPUS)" -v b="$(BUILD_MEM_BYTES)" 'BEGIN{
 # Submodules whose unit tests must run as part of `make test`.
 # Each submodule listed must expose a `test` target in its own Makefile.
 # Why this list exists: ginkgo's package discovery (./src/..., etc.) stops at Go module boundaries, so submodules with their own go.mod are invisible to rmng's `ginkgo` invocation even when their imports resolve via go.work. Builds don't need this list — `go build` crosses module boundaries via go.work just fine.
-TEST_SUBMODULES := src/esp-cloud-common src/mcp/proxy
+TEST_SUBMODULES := src/esp-cloud-common src/mcp/mcpserver
 
 # --- Optional add-on modules (auto-detected) ---------------------------------
 # Separately-distributed optional modules live in a sibling folder next to this repo (../addon_modules by default; overridable). They are absent from
@@ -379,14 +379,14 @@ $(RMNG_LINT): $(LINT_SRCS)
 lint: $(RMNG_LINT)  ## Run the rmng-lint static analysers over ./src/... and ./test/...
 	$(RMNG_LINT) ./src/... ./test/...
 
-# The gated checks live in .golangci.yml. A ./... pattern stops at a nested go.mod, so src/mcp/proxy is linted from its own directory; esp-cloud-common is another repo's code and is not gated here.
+# The gated checks live in .golangci.yml. A ./... pattern stops at a nested go.mod, so src/mcp/mcpserver is linted from its own directory; esp-cloud-common is another repo's code and is not gated here.
 GOLANGCI_LINT_VERSION ?= v2.14.0
 
 go-lint:  ## Fail on the golangci-lint checks gated in .golangci.yml
 	@command -v golangci-lint >/dev/null 2>&1 || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	@rc=0; export PATH="$(GOPATH_BIN):$$PATH"; \
 	golangci-lint run ./src/... ./test/... || rc=1; \
-	( cd src/mcp/proxy && golangci-lint run --config $(CURDIR)/.golangci.yml ./... ) || rc=1; \
+	( cd src/mcp/mcpserver && golangci-lint run --config $(CURDIR)/.golangci.yml ./... ) || rc=1; \
 	exit $$rc
 
 go-fmt:  ## Rewrite Go files with the formatters gated in .golangci.yml
@@ -404,7 +404,7 @@ py-lint:  ## Fail on the Ruff rules gated in ruff.toml
 # or the scan errors — this is a blocking gate.
 GOVULNCHECK_VERSION ?= latest
 GOPATH_BIN = $(eval GOPATH_BIN := $(shell go env GOPATH)/bin)$(GOPATH_BIN)
-VULNCHECK_MODULES := . src/mcp/proxy src/esp-cloud-common
+VULNCHECK_MODULES := . src/mcp/mcpserver src/esp-cloud-common
 
 vulncheck:  ## Scan every go.work module with govulncheck (blocking gate)
 	@command -v govulncheck >/dev/null 2>&1 || go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
@@ -417,7 +417,7 @@ vulncheck:  ## Scan every go.work module with govulncheck (blocking gate)
 	echo "govulncheck: all modules clean"
 
 TEST_ARGS ?=
-# Scope ginkgo to rmng's own module. Submodules with their own go.mod (src/esp-cloud-common, src/mcp/proxy) are unreachable here — see TEST_SUBMODULES at the top.
+# Scope ginkgo to rmng's own module. Submodules with their own go.mod (src/esp-cloud-common, src/mcp/mcpserver) are unreachable here — see TEST_SUBMODULES at the top.
 TEST_PACKAGES := ./src/... ./test/infra/...
 
 test: $(HOSTED_UI_STAMP) hosted-ui-test $(TEST_SUBMODULES:%=%-test) py-test  ## Run the sign-in page's and the Python unit tests, then the Go unit tests (ginkgo, with coverage)

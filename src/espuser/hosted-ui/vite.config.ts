@@ -9,6 +9,6 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   // Relative paths, so index.html names its files ./assets/…, which the authorize Lambda inlines into every page it serves.
   base: './',
-  // The Lambda serves only the page, so the button font must ride inside the inlined stylesheet as a data: URL.
-  build: { assetsInlineLimit: file => (file.endsWith('.woff2') ? true : undefined) },
+  // The Lambda serves only the page, so the button font and the brand logos must ride inside the inlined stylesheet as data: URLs.
+  build: { assetsInlineLimit: file => (file.endsWith('.woff2') || file.includes('/brands/') ? true : undefined) },
 })

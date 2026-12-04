@@ -3,5 +3,5 @@ go 1.26.11
 use (
 	.
 	./src/esp-cloud-common
-	./src/mcp/proxy
+	./src/mcp/mcpserver
 )

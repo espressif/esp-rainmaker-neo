@@ -144,7 +144,7 @@ def main():
 
     # Merge single-threaded, so the output file's shape stays exactly as it was.
     regions_by_name: dict = {}
-    # Path into output_data per private output, e.g. ["espuser-base", "EspMcpClientSecret"]. Rebuilt every run so an output that stops being private cannot linger.
+    # Path into output_data per private output, e.g. ["espuser-core", "AdminUserRegistrationResults"]. Rebuilt every run so an output that stops being private cannot linger.
     private_paths: list = []
     for (name, stack_region), result in zip(queries, fetched, strict=True):
         outputs, private_keys = result if result is not None else (None, [])

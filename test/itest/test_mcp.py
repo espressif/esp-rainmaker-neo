@@ -4,18 +4,16 @@
 
 """MCP server itests.
 
-The MCP server is an audience-confined resource server: it accepts only OUR access tokens whose
-aud is its own RFC 8707 resource, <MCP_API_URL>/v1/mcp — what its protected-resource metadata
-advertises and what the MCP OAuth proxy requests for third-party AI clients. A token for any other
-API, such as the app's neo token, must NOT authorize MCP calls (RFC 9068 s4; see
-test_mcp_rejects_first_party_audience).
+The MCP server is an audience-confined resource server: it accepts only ESP User access tokens whose
+aud is its own RFC 8707 resource, <MCP_API_URL>/v1/mcp, the name its protected-resource metadata
+advertises. A token for any other API, such as the app's neo token, must NOT authorize MCP calls
+(RFC 9068 s4; see test_mcp_rejects_first_party_audience).
 
-Authenticated tests therefore mint an MCP-audience token for the SAME subject as the pooled test
-user, by driving the real flows end to end: our /oauth2/authorize as mcp-oauth-client → the
-Cognito federation leg (hosted-UI password login with the pooled user's credentials) → our
-authorization code → confidential code exchange at /oauth2/token. Identity resolution is by
-verified email, so the resulting sub matches the pooled user's — groups they create via the SigV4
-APIs are visible through MCP.
+Authenticated tests mint an MCP-audience token for the pooled test user through a throwaway client
+this module registers: /oauth2/authorize with the MCP resource, the password on ESP User's sign-in
+page, and the code exchange. Identity resolution is by verified email, so the token's sub matches
+the pooled user's, and groups they create through the SigV4 APIs are visible through MCP. Signing in
+as a client named by its metadata document is test_metadata_document_clients.py's subject.
 
 Two kinds of failure are asserted differently throughout. A *protocol* failure (unparseable body,
 unknown method, unknown tool, missing or wrong-audience token) is a JSON-RPC error. A *tool*
@@ -24,74 +22,43 @@ carrying isError, so the model can read the message and correct itself. Mixing t
 bug these assertions exist to catch.
 """
 import time
-from urllib.parse import parse_qs, urlparse
+from types import SimpleNamespace
 
 import pytest
 import requests
 
+from py_sdk.espuser_oauth import Browser, WebClient
 from py_sdk.test_group import Group
 from py_sdk.test_mcp import Mcp, assert_matches_catalogue
-from test.itest.conftest import (
-    MCP_API_URL,
-    USER_API_GATEWAY_URL,
-    pkce_pair,
-    sign_in_on_our_page,
-)
-from test.itest.mcp_oauth import get_mcp_access_token
+from test.itest.conftest import MCP_API_URL, MCP_RESOURCE
 
-MCP_CLIENT_ID = "mcp-oauth-client"
-
-_mcp_client_secret = None
+MCP_CALLBACK = "https://example.com/espuser-itest/mcp/callback"
 
 
-def _get_mcp_client_secret(admin):
-    global _mcp_client_secret
-    if _mcp_client_secret:
-        return _mcp_client_secret
-    resp = admin.list_oauth_clients(get_secret=True)
-    assert resp.status_code == 200, f"listing clients failed: {resp.status_code} {resp.text}"
-    row = next(c for c in resp.json()["clients"] if c["client_id"] == MCP_CLIENT_ID)
-    _mcp_client_secret = row["client_secret"]
-    return _mcp_client_secret
+@pytest.fixture(scope="module")
+def mcp_app(register_module_espuser_client):
+    """A first-party client allowed only the MCP server, so its sign-in needs no consent and its token is addressed to MCP; it holds smarthome, which every tool requires."""
+    client = register_module_espuser_client(redirect_uris=[MCP_CALLBACK], scopes=["openid", "email", "smarthome"],
+                                            allowed_resources=[MCP_RESOURCE], default_resource=MCP_RESOURCE)
+    return WebClient(client.client_id, MCP_CALLBACK, scope="openid email smarthome", resource=MCP_RESOURCE)
 
 
-def _mint_mcp_token(user, admin):
-    """Mint OUR access token addressed to the MCP server for `user`'s subject via the real flows
-    (authorize → the password on our sign-in page → code exchange), sending `resource` as the proxy does."""
-    verifier, challenge = pkce_pair()
-    proxy_callback = f"{MCP_API_URL}/oauth2/callback"
-    mcp_resource = f"{MCP_API_URL}/v1/mcp"
-    base = USER_API_GATEWAY_URL.rstrip("/")
-    session = requests.Session()
-
-    authz = session.get(f"{base}/oauth2/authorize", params={
-        "client_id": MCP_CLIENT_ID, "redirect_uri": proxy_callback, "response_type": "code",
-        "scope": "openid email", "state": "mcp-itest", "resource": mcp_resource,
-        "code_challenge": challenge, "code_challenge_method": "S256",
-    }, allow_redirects=False)
-    assert authz.status_code == 302, f"authorize failed: {authz.status_code} {authz.text[:300]}"
-    assert "error=" not in authz.headers.get("Location", ""), \
-        f"authorize refused ({authz.headers['Location']}): {MCP_CLIENT_ID} must list {mcp_resource} in allowed_resources"
-
-    loc = sign_in_on_our_page(session, user.username, user.password)
-    assert loc.startswith(proxy_callback), f"unexpected post-login redirect: {loc}"
-    code = parse_qs(urlparse(loc).query)["code"][0]
-
-    tok = requests.post(f"{base}/oauth2/token",
-                        auth=(MCP_CLIENT_ID, _get_mcp_client_secret(admin)),
-                        data={"grant_type": "authorization_code", "code": code,
-                              "redirect_uri": proxy_callback, "client_id": MCP_CLIENT_ID,
-                              "code_verifier": verifier, "resource": mcp_resource})
-    assert tok.status_code == 200, f"code exchange failed: {tok.status_code} {tok.text[:300]}"
-    return tok.json()["access_token"]
+@pytest.fixture(scope="module")
+def mcp_app_without_device_scope(register_module_espuser_client):
+    """Like mcp_app, but its grant never names smarthome, so consent never said it controls devices."""
+    callback = MCP_CALLBACK + "/no-device-scope"
+    client = register_module_espuser_client(redirect_uris=[callback], scopes=["openid", "email"],
+                                            allowed_resources=[MCP_RESOURCE], default_resource=MCP_RESOURCE)
+    return WebClient(client.client_id, callback, scope="openid email", resource=MCP_RESOURCE)
 
 
 @pytest.fixture
-def mcp_client(admin_user):
-    """Callable turning a pooled user into an authenticated MCP client, caching the token."""
+def mcp_client(mcp_app):
+    """Callable turning a pooled user into an authenticated MCP client, caching the token on the user."""
     def _client(user):
         if not getattr(user, "_mcp_access_token", None):
-            user._mcp_access_token = _mint_mcp_token(user, admin_user)
+            person = SimpleNamespace(email=user.username, password=user.password)
+            user._mcp_access_token = mcp_app.tokens(mcp_app.sign_in(Browser(), person))["access_token"]
         return Mcp(MCP_API_URL, user._mcp_access_token)
     return _client
 
@@ -173,6 +140,24 @@ def test_mcp_rejects_first_party_audience(test_user1, anon_mcp):
     response = anon_mcp.post("tools/list", token=test_user1.access_token)
     assert response.status_code == 401, \
         f"first-party token must be rejected at MCP, got {response.status_code}"
+    assert 'error="invalid_token"' in response.headers.get("WWW-Authenticate", ""), "RFC 6750 s3.1: the client learns to sign in again"
+
+
+def test_mcp_unauthenticated_challenge_names_only_the_metadata(anon_mcp):
+    """RFC 6750 s3.1: a request with no token gets the metadata pointer and no error code."""
+    challenge = anon_mcp.post("tools/list").headers.get("WWW-Authenticate", "")
+    assert challenge.startswith('Bearer resource_metadata="'), challenge
+    assert "error=" not in challenge, challenge
+
+
+def test_mcp_refuses_a_token_without_smarthome(test_user1, mcp_app_without_device_scope):
+    """Negative: every tool reads or changes devices, so a grant whose consent never said "control your devices" gets 403 naming the scope to ask for."""
+    person = SimpleNamespace(email=test_user1.username, password=test_user1.password)
+    token = mcp_app_without_device_scope.tokens(mcp_app_without_device_scope.sign_in(Browser(), person))["access_token"]
+    for method, params in (("tools/list", None), ("tools/call", {"name": "list_groups", "arguments": {}})):
+        response = Mcp(MCP_API_URL, token).post(method, params)
+        _assert_protocol_error(response, -32001, status=403)
+        assert 'error="insufficient_scope", scope="smarthome"' in response.headers.get("WWW-Authenticate", ""), response.headers
 
 
 def test_mcp_initialize(test_user1, mcp_client):
@@ -276,28 +261,6 @@ def test_mcp_tool_descriptions_carry_their_guidance(test_user1, mcp_client):
         description = tools[tool_name]["description"]
         assert "not available" in description, \
             f"{tool_name} must say what this server cannot do, so the model refuses instead of guessing"
-
-
-@pytest.mark.xdist_group("env_mut")
-def test_mcp_tools_list_with_access_token(test_user1, enable_test_cimd):
-    """tools/list works with a Cognito access_token (AdminGetUser fallback)."""
-    client = Mcp(MCP_API_URL, get_mcp_access_token(test_user1))
-    assert_matches_catalogue(client.list_tools())
-
-
-@pytest.mark.xdist_group("env_mut")
-def test_mcp_tools_call_with_access_token(test_user1, enable_test_cimd):
-    """A tool call resolves the same user through the AdminGetUser fallback, not just
-    tools/list — an access token carries no custom:user_id claim to read."""
-    group_api = Group(test_user1)
-    group_id = group_api.create_group("MCP Access Token Test Group")
-
-    try:
-        client = Mcp(MCP_API_URL, get_mcp_access_token(test_user1))
-        groups = client.list_groups().json()["groups"]
-        assert group_id in {g["group_id"] for g in groups}
-    finally:
-        group_api.delete_group(group_id)
 
 
 # --- list_groups --------------------------------------------------------------------------

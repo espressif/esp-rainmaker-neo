@@ -72,6 +72,19 @@ var _ = Describe("GET /.well-known/* (OIDC Discovery 1.0 s4, RFC 8414 s3)", func
 		Expect(got.ClaimsSupported).To(ContainElements("amr", "idp"), "an app learns from discovery that tokens say how the person signed in")
 	})
 
+	DescribeTable("tells an unregistered public client how to sign in, in both documents",
+		func(path string) {
+			var got map[string]any
+			Expect(json.Unmarshal([]byte(get(path, nil).Body), &got)).To(Succeed())
+			Expect(got).To(HaveKeyWithValue("client_id_metadata_document_supported", true), "draft-ietf-oauth-client-id-metadata-document s8")
+			Expect(got).To(HaveKeyWithValue("authorization_response_iss_parameter_supported", true), "RFC 9207 s3")
+			Expect(got["token_endpoint_auth_methods_supported"]).To(ContainElement("none"))
+			Expect(got["revocation_endpoint_auth_methods_supported"]).To(ContainElement("none"))
+		},
+		Entry("openid-configuration", oidc.OIDCDiscoveryPath),
+		Entry("oauth-authorization-server", oidc.OAuthASMetaPath),
+	)
+
 	It("builds the authorization server metadata from the same configuration", func() {
 		var got oidc.AuthServerMetadata
 		Expect(json.Unmarshal([]byte(get(oidc.OAuthASMetaPath, nil).Body), &got)).To(Succeed())

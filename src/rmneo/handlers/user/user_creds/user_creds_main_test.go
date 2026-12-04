@@ -308,8 +308,8 @@ var _ = Describe("User Creds Main", func() {
 			Expect(cognitoIdentityMock.LastGetIdInput).To(BeNil())
 		})
 
-		It("refuses a pair minted for the MCP audience", func() {
-			access, id := tokenHarness.MintPairForClient(testSub, "mcp-oauth-client")
+		It("refuses a pair minted for an MCP connector", func() {
+			access, id := tokenHarness.MintPairForClient(testSub, "https://app.example.com/oauth/client.json")
 			cognitoIdentityMock.AddTokenMapping(id, testIdentityId)
 
 			response := CallUserCredsHandler(ctx, buildRequest(access, id))

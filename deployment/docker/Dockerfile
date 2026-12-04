@@ -116,7 +116,7 @@ RUN curl -sSfL "https://github.com/golangci/golangci-lint/releases/download/v${G
 
 COPY go.work go.work.sum go.mod go.sum ./
 COPY src/esp-cloud-common/go.mod src/esp-cloud-common/go.sum ./src/esp-cloud-common/
-COPY src/mcp/proxy/go.mod src/mcp/proxy/go.sum ./src/mcp/proxy/
+COPY src/mcp/mcpserver/go.mod src/mcp/mcpserver/go.sum ./src/mcp/mcpserver/
 RUN go mod download && rm -rf go.work go.work.sum go.mod go.sum src
 
 RUN GITLEAKS_VERSION=$(curl -sSfL https://api.github.com/repos/gitleaks/gitleaks/releases/latest \

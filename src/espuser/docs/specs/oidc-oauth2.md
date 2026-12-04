@@ -179,8 +179,10 @@ used by the publisher at deploy and by the well-known Lambda at request time.
 | `scopes_supported` | `["openid", "email", "profile", "phone", "account:sessions", "offline_access"]` |  |
 | `claims_supported` | `["sub", "email", "phone_number", "name", "locale", "picture"]` |  |
 | `code_challenge_methods_supported` | `["S256"]` |  |
-| `token_endpoint_auth_methods_supported` | `["client_secret_basic", "client_secret_post"]` |  |
-| `revocation_endpoint_auth_methods_supported` | `["client_secret_basic"]` |  |
+| `token_endpoint_auth_methods_supported` | `["client_secret_basic", "client_secret_post", "none"]` | `none` is a public client's |
+| `revocation_endpoint_auth_methods_supported` | `["client_secret_basic", "none"]` |  |
+| `client_id_metadata_document_supported` | `true` | [metadata-document-clients.md](metadata-document-clients.md) |
+| `authorization_response_iss_parameter_supported` | `true` | RFC 9207: every authorization response carries `iss` |
 
 ### OAuth 2.0 Authorization Server Metadata
 
@@ -209,8 +211,10 @@ used by the publisher at deploy and by the well-known Lambda at request time.
 | `resource_indicators_supported` | `true` |  |
 | `scopes_supported` | `["openid", "email", "profile", "phone", "account:sessions", "offline_access"]` |  |
 | `code_challenge_methods_supported` | `["S256"]` |  |
-| `token_endpoint_auth_methods_supported` | `["client_secret_basic", "client_secret_post"]` |  |
-| `revocation_endpoint_auth_methods_supported` | `["client_secret_basic"]` |  |
+| `token_endpoint_auth_methods_supported` | `["client_secret_basic", "client_secret_post", "none"]` | `none` is a public client's |
+| `revocation_endpoint_auth_methods_supported` | `["client_secret_basic", "none"]` |  |
+| `client_id_metadata_document_supported` | `true` | [metadata-document-clients.md](metadata-document-clients.md) |
+| `authorization_response_iss_parameter_supported` | `true` | RFC 9207: every authorization response carries `iss` |
 > Same issuer and endpoints as OIDC discovery, without the OIDC-only fields
 > (`userinfo_endpoint`, `subject_types_supported`,
 > `id_token_signing_alg_values_supported`, `claims_supported`).

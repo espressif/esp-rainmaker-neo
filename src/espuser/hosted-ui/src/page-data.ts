@@ -20,8 +20,11 @@ export interface Provider {
 
 /** Mirrors Go's pageData. */
 export interface PageData {
-  /** logo_uri is an inline image the registry validated; absent draws a generic app icon. */
-  client: { name?: string; logo_uri?: string; allow_sign_up?: boolean }
+  /**
+   * logo_uri is an inline image the registry validated; absent draws a generic app icon.
+   * For a client signing in by its metadata document: client_id is its full id, the document's URL; document_host is the host serving it, which the server's fetch proves.
+   */
+  client: { name?: string; logo_uri?: string; allow_sign_up?: boolean; client_id?: string; document_host?: string }
   providers: Provider[]
   otp_enabled: boolean
   /** Sent back by every call that finishes the sign-in; its cookie is HttpOnly, so the server injects it here. */
@@ -29,7 +32,8 @@ export interface PageData {
   login_hint?: string
   idp?: string
   restart_url?: string
-  consent?: { username?: string; scopes: string[] }
+  /** redirect_uri is where Allow sends the browser, printed in full under App details. */
+  consent?: { username?: string; scopes: string[]; redirect_uri?: string }
   /** csrf_token goes back with the person's answer to the sign-out question. */
   logout?: { username?: string; csrf_token: string }
   /** Where a sign-out with nowhere validated to return lands. */

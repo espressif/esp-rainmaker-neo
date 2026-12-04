@@ -1257,13 +1257,28 @@ var _ = Describe("MCP Main", func() {
 			os.Unsetenv("ACCEPTED_AUDIENCES")
 		})
 
-		// mcpAccessToken mints an ESP User access token addressed to this MCP server.
-		mcpAccessToken := func() string {
+		// accessTokenWithScope mints an ESP User access token addressed to this MCP server with the given scope.
+		accessTokenWithScope := func(scope string) string {
 			token, err := jwtutil.NewMinter(issuer, test_utils.TestJWKUtil.SigningKey(), oidc.SigningKeyID).
-				AccessToken(userID, "mcp-oauth-client", "openid email", mcpResource, jwtutil.UserClaims{Contact: jwtutil.Contact{Email: "test@example.com"}})
+				AccessToken(userID, "https://app.example.com/oauth/client.json", scope, mcpResource, jwtutil.UserClaims{Contact: jwtutil.Contact{Email: "test@example.com"}})
 			Expect(err).NotTo(HaveOccurred())
 			return token
 		}
+		// mcpAccessToken is the token an agent holds after consent: offline_access and smarthome are always granted.
+		mcpAccessToken := func() string { return accessTokenWithScope("openid email offline_access smarthome") }
+
+		It("refuses a token without smarthome with 403 insufficient_scope, so no tool runs on a grant whose consent never said it controls devices (negative)", func() {
+			request := httpReq("POST", "/v1/mcp")
+			request.Body = makeJSONRPCRequest("tools/call", map[string]interface{}{"name": "list_groups", "arguments": map[string]interface{}{}})
+			request.Headers = map[string]string{"Authorization": "Bearer " + accessTokenWithScope("openid email offline_access")}
+			request.RequestContext.DomainName = "mcp.example.com"
+
+			response, err := server.HandleRequest(ctx, request)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(response.StatusCode).To(Equal(http.StatusForbidden))
+			Expect(response.Headers["WWW-Authenticate"]).To(ContainSubstring(`error="insufficient_scope", scope="smarthome"`))
+		})
 
 		It("resolves the user by sub for a valid ESP User token", func() {
 			token := mcpAccessToken()

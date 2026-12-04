@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/oidc"
 
@@ -162,9 +163,31 @@ func JSONRPCErrorResponse(id json.RawMessage, code int, message string, data int
 	}
 }
 
-// JSONRPCUnauthorizedResponse returns a JSON-RPC error with HTTP 401 and a
-// WWW-Authenticate header pointing to the OAuth Protected Resource Metadata.
+// JSONRPCInternalErrorResponse answers a failure of our own with 500 and JSON-RPC's internal error code, so a client retries rather than discarding its token.
+func JSONRPCInternalErrorResponse(id json.RawMessage) events.APIGatewayV2HTTPResponse {
+	resp := JSONRPCErrorResponse(id, -32603, "Internal error", nil)
+	resp.StatusCode = http.StatusInternalServerError
+	return resp
+}
+
+// JSONRPCUnauthorizedResponse answers a request that carried no token: 401 with a WWW-Authenticate header naming the protected-resource metadata and no error code (RFC 6750 s3.1).
 func JSONRPCUnauthorizedResponse(request events.APIGatewayV2HTTPRequest, id json.RawMessage, message string) events.APIGatewayV2HTTPResponse {
+	return bearerChallengeResponse(request, id, message, http.StatusUnauthorized, "")
+}
+
+// JSONRPCInvalidTokenResponse answers a token that failed verification: 401 with error="invalid_token", so a client knows to refresh or sign in again.
+func JSONRPCInvalidTokenResponse(request events.APIGatewayV2HTTPRequest, id json.RawMessage, message string) events.APIGatewayV2HTTPResponse {
+	return bearerChallengeResponse(request, id, message, http.StatusUnauthorized, `error="invalid_token"`)
+}
+
+// JSONRPCInsufficientScopeResponse answers a valid token that lacks a required scope: 403 with error="insufficient_scope" and the scopes to ask for, so a client can sign in again for them.
+func JSONRPCInsufficientScopeResponse(request events.APIGatewayV2HTTPRequest, id json.RawMessage, scopes []string) events.APIGatewayV2HTTPResponse {
+	return bearerChallengeResponse(request, id, "Forbidden: the token lacks the required scope", http.StatusForbidden,
+		fmt.Sprintf(`error="insufficient_scope", scope="%s"`, strings.Join(scopes, " ")))
+}
+
+// bearerChallengeResponse is a JSON-RPC error whose WWW-Authenticate header names the protected-resource metadata, plus the RFC 6750 error parameters when given.
+func bearerChallengeResponse(request events.APIGatewayV2HTTPRequest, id json.RawMessage, message string, status int, errorParams string) events.APIGatewayV2HTTPResponse {
 	resp := JSONRPCResponse{
 		JSONRPC: "2.0",
 		ID:      id,
@@ -180,12 +203,19 @@ func JSONRPCUnauthorizedResponse(request events.APIGatewayV2HTTPRequest, id json
 		"X-Content-Type-Options":      "nosniff",
 		"Content-Type":                "application/json",
 	}
+	challenge := "Bearer"
+	if errorParams != "" {
+		challenge += " " + errorParams + ","
+	}
 	if metaURL := ResourceMetadataURL(request); metaURL != "" {
-		headers["WWW-Authenticate"] = fmt.Sprintf(`Bearer resource_metadata="%s"`, metaURL)
+		challenge += fmt.Sprintf(` resource_metadata="%s"`, metaURL)
+	}
+	if challenge != "Bearer" {
+		headers["WWW-Authenticate"] = strings.TrimSuffix(challenge, ",")
 	}
 
 	return events.APIGatewayV2HTTPResponse{
-		StatusCode: http.StatusUnauthorized,
+		StatusCode: status,
 		Headers:    headers,
 		Body:       string(body),
 	}
