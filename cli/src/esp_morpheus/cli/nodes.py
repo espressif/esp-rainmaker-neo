@@ -87,10 +87,36 @@ def claim(user, mac_addr, capabilities, out_dir):
 @click.option('--stats-only', is_flag=True, help='Print stream statistics instead of opening a video window.')
 @click.option('--save', 'save_path', type=click.Path(dir_okay=False),
               help='Record the video to this file.')
+@click.option('--local', 'mode', flag_value='local',
+              help="Signal over the node's Local Control service on the LAN instead of KVS.")
+@click.option('--auto', 'mode', flag_value='auto',
+              help='Try --local first and fall back to KVS signaling.')
+@click.option('--host', help='Local Control host or IP; defaults to an mDNS lookup of the node.')
+@click.option('--port', type=click.IntRange(1, 65535),
+              help='Local Control port; defaults to the mDNS record, else 8080.')
+@click.option('--pop', help="Local Control PoP; defaults to the node's reported value.")
 @pass_user
-def camera_stream(user, node_id, group_id, channel, duration, stats_only, save_path):
-    """View NODE_ID's live video over KVS WebRTC, as a viewer like the phone app."""
+def camera_stream(user, node_id, group_id, channel, duration, stats_only, save_path, mode, host, port, pop):
+    """View NODE_ID's live video over WebRTC, as a viewer like the phone app.
+
+    Signaling goes through KVS by default. --local signals over the node's Local Control service instead, so it needs the node on the same LAN.
+    """
     import asyncio
+
+    if not mode and (host or port or pop):
+        raise click.UsageError('--host, --port and --pop need --local or --auto.')
+    if mode:
+        from ..sdk.local_ctrl import LocalControlError
+        try:
+            _stream_local(user, node_id, group_id, host, port, pop, duration, stats_only, save_path)
+            return
+        except LocalControlError as e:
+            if mode == 'local':
+                output.fail(f"Local streaming failed: {e}")
+            output.warn(f"Local streaming failed ({e}); falling back to KVS signaling")
+        except KeyboardInterrupt:
+            output.info("Stream stopped")
+            return
 
     from ..sdk import kvs_viewer
 
@@ -104,3 +130,26 @@ def camera_stream(user, node_id, group_id, channel, duration, stats_only, save_p
                                                    duration=duration, stats_only=stats_only))
     except KeyboardInterrupt:
         output.info("Stream stopped")
+
+
+def _stream_local(user, node_id, group_id, host, port, pop, duration, stats_only, save_path):
+    """Stream NODE_ID over Local Control signaling; raises LocalControlError when no stream was set up."""
+    import asyncio
+
+    from ..sdk import local_ctrl, local_viewer
+
+    username = None
+    try:
+        if pop is None:
+            info = local_ctrl.fetch_local_control_info(user, node_id, group_id)
+            if info is None:
+                raise local_ctrl.LocalControlError(f"node {node_id} reports no Local Control service")
+            pop, username = info.pop, info.username
+        host, port = local_ctrl.resolve_endpoint(node_id, host, port)
+    except local_ctrl.LocalControlError:
+        raise
+    except Exception as e:
+        raise local_ctrl.LocalControlError(f"{type(e).__name__}: {e}") from e
+    output.info(f"Viewing {node_id} over Local Control at {host}:{port}")
+    asyncio.run(local_viewer.start_local_streaming(host, port, pop=pop, username=username, save_path=save_path,
+                                                   duration=duration, stats_only=stats_only))
