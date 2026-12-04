@@ -168,6 +168,9 @@ esp-morpheus [--client-outputs SRC] [--json] [--raw] [-v]
       integrations           alexa | gva | smartthings
       platforms              register-ios | register-android | list
                              update-ios | update-android | delete
+      clients                list | show <id> | create <id> | update <id> | apply <file>
+                             delete <id>
+      providers              list | show <name> | add <name> | update <name> | delete <name>
       nodes                  register | bulk-register | bulk-status
       iot-event-mode         get | set
       claiming               enable
@@ -217,13 +220,74 @@ group users <group_id>                     # a group's users and their access
 
 Its commands split in two:
 
-- `integrations`, `platforms`, `nodes`, `iot-event-mode` and `claiming` call the admin API, which returns 403 for a regular user, so they need an admin identity. Name one before the command; without it, `esp-morpheus` uses the admin `test_config.json` flags.
-- `ses`, `sns`, `test-data` and `bot-user` call AWS directly and need no identity, only credentials for the account the outputs name.
+- `integrations`, `platforms`, `clients`, `nodes`, `iot-event-mode` and `claiming` call the admin API, which returns 403 for a regular user, so they need an admin identity. Name one before the command; without it, `esp-morpheus` uses the admin `test_config.json` flags.
+- `ses`, `sns`, `providers`, `test-data` and `bot-user` call AWS directly and need no identity, only credentials for the account the outputs name.
 
 ```bash
 esp-morpheus admin platforms list
 esp-morpheus admin admin@example.com platforms list
 esp-morpheus admin                             # a prompt over the same tree
+```
+
+`clients` and `providers` are ESP User's sign-in configuration: the OAuth clients that may sign
+people in, and the identity providers the sign-in page offers. `clients update` and `providers
+update` change only the fields they are given; every other field is kept. `clients apply` registers
+every client in a JSON file, by the API's field names, and replaces whole any client already registered:
+a field the file leaves out is cleared, except `application_type` and `allow_sign_up`, which keep their stored value. It refuses a field the API does not take, before writing anything. [`oauth_clients.example.json`](src/esp_morpheus/data/examples/oauth_clients.example.json) shows the format, with one public app and one confidential client: copy it and replace every `example` value.
+`clients update --clear` (repeatable: `redirect-uri`, `post-logout-redirect-uri`, `grant`, `scope`, `resource`, `provider`, `default-resource`, `logo`) empties a list or drops the default resource or logo; the name cannot be cleared.
+A client needs at least one `--resource` to get a token, and `--default-resource` for a sign-in that names none. `--application-type native` is for an app on a device: it must be public and redirect to its own scheme or a loopback address. `--logo FILE` is a PNG, JPEG or WebP of at most 4 KiB shown on the consent screen, and `--no-sign-up` hides account creation on the client's sign-in page.
+
+```bash
+esp-morpheus admin clients list
+esp-morpheus admin clients show mcp-oauth-client --secrets
+esp-morpheus admin clients create esp-test-1-web --type public --name "ESP Test 1" --first-party \
+    --redirect-uri http://localhost:5183/callback --grant authorization_code --grant refresh_token \
+    --scope openid --scope email --resource <neo-api-url> --default-resource <neo-api-url>
+esp-morpheus admin clients update esp-test-1-web --redirect-uri http://localhost:5183/callback
+esp-morpheus admin clients apply clients.json
+esp-morpheus admin providers list
+esp-morpheus admin providers show google --secrets
+esp-morpheus admin providers add google --issuer https://accounts.google.com --client-id <id> \
+    --client-secret-file google-secret.txt --display-name Google
+esp-morpheus admin providers update google --disable
+```
+
+A provider row has these fields, each an option of `providers add` and `providers update`; every URL must be an absolute `https` URL, and a bad value is refused before anything is written:
+
+| Option | Row field | Meaning |
+| --- | --- | --- |
+| `--issuer`, `--client-id`, `--client-secret-file` | `issuer`, `client_id`, `client_secret` | The OIDC issuer and our client at it; the secret is read from a file |
+| `--scope` (repeatable) | `scopes` | Scopes requested from the provider; on `update`, the given ones replace the list |
+| `--type` | `type` | `oidc` (the default) for a button to the provider's own page, which `add` needs `--issuer` and `--client-id` for; `otp` for a one-time code on the OTP add-on's sign-in page, which `add` takes only `--display-name` and `--disabled` for |
+| `--password-verifier` | `password_verifier` | Only on an `oidc` row: `cognito` makes ESP User's own sign-in page take the password and the pool check it with the row's client id and secret; unset, the provider's own page takes it |
+| `--display-name`, `--logo FILE` | `display_name`, `logo` | The button's label, and a PNG, JPEG or WebP of at most 4 KiB stored as a `data:` URI and shown on the button. A provider named `google`, `apple` or `github` always gets that brand's own button, so its logo is not shown |
+| `--authorize-url`, `--token-url`, `--jwks-url` | same | Pins for an `oidc` provider; unset, each is discovered from the issuer |
+| `--userinfo-url` | `userinfo_url` | Stored on the row; ESP User does not call it today |
+| `--token-endpoint-auth` | `token_endpoint_auth` | How an `oidc` provider's token endpoint takes our secret: `client_secret_basic` (the default when unset) or `client_secret_post` |
+| `--attribute-map OUR=UPSTREAM` (repeatable) | `attribute_mapping` | Which upstream claim fills one of our claims; the given pairs replace the whole map. `OUR` is `sub`, `external_sub`, `email`, `email_verified`, `phone_number`, `phone_verified`, `name`, `given_name`, `family_name`, `locale`, `picture`, `auth_time` or `acr`. Mapping `sub` trusts a claim a pool user may be able to write: read `src/espuser/docs/specs/federation.md`, "Attribute mapping", first |
+| `--session-max-ttl SECONDS` | `session_max_ttl_seconds` | Cap on a session an `oidc` provider opened, 1 to 31536000 (a year), which can only shorten the deployment-wide cap |
+| `--end-session-url`, `--end-session-redirect-param` | same | Where sign-out sends an `oidc` provider's browser to end its own session, and the query parameter that carries our return address (`post_logout_redirect_uri` when unset; it needs an end session URL) |
+| `--cognito-domain URL` | fills the two above | For an `oidc` row on a Cognito hosted UI, `URL` being just `https://<domain>`: sets the end session URL to `<URL>/logout?client_id=<client id>` and the parameter to `logout_uri`, unless you give them |
+
+`providers update` also takes `--enable` or `--disable`. `--clear FIELD` (repeatable) removes an optional field from the row: `display-name`, `logo`, `authorize-url`, `token-url`, `userinfo-url`, `jwks-url`, `token-endpoint-auth`, `attribute-map`, `session-max-ttl`, `end-session-url`, `end-session-redirect-param`, `password-verifier` or `client-secret`. `providers show` prints the whole row with the secret masked unless `--secrets` is given.
+
+To add a Cognito pool that signs out through its own hosted UI:
+
+```bash
+esp-morpheus admin providers add partner-pool --issuer https://cognito-idp.<region>.amazonaws.com/<pool-id> \
+    --client-id <app-client-id> --client-secret-file partner-secret.txt --display-name "Partner" \
+    --cognito-domain https://<pool-domain>.auth.<region>.amazoncognito.com
+```
+
+The pool's app client must list `<EspUserApiUrl>/oauth2/federation/callback` among its callback URLs and `<EspUserApiUrl>/oauth2/federation/logout/callback` among its sign-out URLs.
+
+A client file holds one client, or several under `clients`:
+
+```json
+{"clients": [{"client_id": "esp-test-1-web", "client_type": "public", "client_name": "ESP Test 1",
+              "redirect_uris": ["http://localhost:5183/callback"], "grant_types": ["authorization_code", "refresh_token"],
+              "scopes": ["openid", "email"], "allowed_resources": ["<neo-api-url>"],
+              "default_resource": "<neo-api-url>", "first_party": true}]}
 ```
 
 ```

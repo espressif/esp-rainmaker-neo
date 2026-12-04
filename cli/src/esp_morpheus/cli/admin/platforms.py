@@ -17,14 +17,6 @@ def platforms():
     """Register the APNS and FCM platform applications."""
 
 
-def _read_text(path, what):
-    try:
-        with open(path) as handle:
-            return handle.read()
-    except OSError as e:
-        output.fail(f"Could not read the {what}: {e}")
-
-
 _IOS_ARGS = [
     click.argument('p8_key_file', type=click.Path(exists=True, dir_okay=False)),
     click.argument('key_id'),
@@ -45,7 +37,7 @@ def _ios_options(f):
 @pass_user
 def register_ios(user, p8_key_file, key_id, team_id, bundle_id, sandbox):
     """Register the APNS platform application."""
-    if not user.register_ios_platform(_read_text(p8_key_file, 'P8 key'), key_id, team_id,
+    if not user.register_ios_platform(output.read_text_file(p8_key_file, 'P8 key'), key_id, team_id,
                                       bundle_id, sandbox):
         output.fail('Failed to register the iOS platform')
     output.ok(f"Registered the iOS platform ({'sandbox' if sandbox else 'production'})")
@@ -57,7 +49,7 @@ def register_ios(user, p8_key_file, key_id, team_id, bundle_id, sandbox):
 def update_ios(user, p8_key_file, key_id, team_id, bundle_id, sandbox):
     """Update the APNS platform application."""
     if not user.update_mobile_platform(platform='APNS',
-                                       authentication_key=_read_text(p8_key_file, 'P8 key'),
+                                       authentication_key=output.read_text_file(p8_key_file, 'P8 key'),
                                        key_id=key_id, team_id=team_id, bundle_id=bundle_id,
                                        apns_sandbox=sandbox):
         output.fail('Failed to update the iOS platform')
@@ -65,7 +57,7 @@ def update_ios(user, p8_key_file, key_id, team_id, bundle_id, sandbox):
 
 
 def _android_key(path):
-    content = _read_text(path, 'service account JSON')
+    content = output.read_text_file(path, 'service account JSON')
     try:
         json.loads(content)
     except json.JSONDecodeError as e:
