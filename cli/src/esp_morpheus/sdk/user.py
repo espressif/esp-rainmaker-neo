@@ -1441,7 +1441,12 @@ class User:
     def unsubscribe_from_named_shadows(self, thing_name, named_shadows):
         return self._manage_subscriptions_to_named_shadows(thing_name, named_shadows, subscribe=False)
 
-    def on_named_shadow_updated(self, shadow_name, payload):
+    def on_named_shadow_updated(self, shadow_name, payload, announce=True):
+        """Print a shadow update and queue it for read_shadow_queue.
+
+        @note announce=False sends the line to the trace channel, for a caller that prints its own.
+        """
+        say = user_event if announce else user_log
         # Payload is a dict with keys 'topic' and 'state'
         shadow_state = payload["state"]
 
@@ -1452,12 +1457,12 @@ class User:
             if "reported" in shadow_state["state"]:
                 reported = shadow_state["state"]["reported"]
                 version = shadow_state.get("version", "?")
-                user_event(f"[{shadow_name}][v{version}][reported] {blue}updated to{reset} {reported}")
+                say(f"[{shadow_name}][v{version}][reported] {blue}updated to{reset} {reported}")
 
             if "desired" in shadow_state["state"]:
                 desired = shadow_state["state"]["desired"]
                 version = shadow_state.get("version", "?")
-                user_event(f"[{shadow_name}][v{version}][desired] {blue}updated to{reset} {desired}")
+                say(f"[{shadow_name}][v{version}][desired] {blue}updated to{reset} {desired}")
 
             # Add shadow state to the queue for tests to process
             try:
