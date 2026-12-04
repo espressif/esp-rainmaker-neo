@@ -5,6 +5,8 @@
 package mcp
 
 import (
+	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/parallel"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
 
@@ -49,7 +52,25 @@ type DeviceInfo struct {
 	// Error records a per-device read failure. One unreachable device must not blind the
 	// caller to the rest of the home, so the row is returned with whatever was resolved.
 	Error string `json:"error,omitempty"`
+	// cfg is Config parsed, kept so the type filter and the summary row do not parse it again.
+	cfg *config.NodeCfg
 }
+
+// Row shapes a ListDevices page can carry. Full is the default because set_params needs the
+// spec; summary is the opt-in for inventory questions on a large home.
+const (
+	detailFull    = "full"
+	detailSummary = "summary"
+)
+
+const (
+	defaultPageSize = 20
+	maxPageSize     = 50
+	// maxPageBytes also ends a page, so a page of large rows still fits an MCP client's
+	// tool-result limit. A client that truncates the reply hides the cursor with it, and the
+	// model then never asks for the next page.
+	maxPageBytes = 40 << 10
+)
 
 // DeviceFilter narrows a ListDevices call. Every field is optional and all of them combine.
 type DeviceFilter struct {
@@ -59,44 +80,179 @@ type DeviceFilter struct {
 	Name       string
 	Type       string
 	Fields     string
+	Detail     string
+	// PageSize caps the rows in one page; zero means the default. StartKey is the next_key of
+	// the previous page.
+	PageSize int
+	StartKey string
 }
 
-// ListDevices resolves the caller's devices, reads their live state, and applies the filters.
-// Results are ordered by node ID so repeated calls are stable.
-func ListDevices(rmngCtx *rmngctx.RmngContext, filter DeviceFilter) ([]map[string]interface{}, error) {
+// DevicePage is one page of a ListDevices call. The paging fields are declared before the rows
+// so they lead the encoded reply and survive a client that cuts a long reply short.
+type DevicePage struct {
+	// Total is set only when it is known without reading every device: always when no name or
+	// type filter applies, otherwise only when one page covered every candidate.
+	Total   *int   `json:"total,omitempty"`
+	Count   int    `json:"count"`
+	NextKey string `json:"next_key,omitempty"`
+	// Devices stay encoded: each row is measured against the byte budget as it is shaped, and
+	// encoding it once there spares a second pass over the page when the reply is sent.
+	Devices []json.RawMessage `json:"devices"`
+}
+
+// ListDevices resolves the caller's devices and returns one page of them, ordered by node ID so
+// that a page boundary is stable across calls.
+//
+// Devices are read only as the page fills. Each one costs a DynamoDB read and a shadow read, so
+// without a name or type filter a page reads exactly the devices it returns, and with one it
+// stops reading as soon as the page is full.
+func ListDevices(rmngCtx *rmngctx.RmngContext, filter DeviceFilter) (DevicePage, error) {
+	detail, limit, err := pageOptions(filter.Detail, filter.PageSize)
+	if err != nil {
+		return DevicePage{}, err
+	}
+
 	index, err := buildNodeIndex(rmngCtx, filter.GroupID)
 	if err != nil {
-		return nil, err
+		return DevicePage{}, err
 	}
 
 	candidates, err := selectCandidates(index, filter)
 	if err != nil {
-		return nil, err
+		return DevicePage{}, err
 	}
 
-	devices, _, err := parallel.ProcessParallel(rmngCtx.Context, candidates,
-		func(nodeID string) DeviceInfo { return readDevice(rmngCtx, nodeID, index[nodeID]) },
-		parallel.ParallelOptions{MaxRoutines: maxDeviceFanout, CollectResults: true})
+	// A lower bound rather than an exact match, so a device removed between two pages does not
+	// strand the caller on a cursor that no longer exists.
+	start := sort.SearchStrings(candidates, filter.StartKey)
+
+	read := func(nodeIDs []string) ([]DeviceInfo, error) {
+		devices, _, err := parallel.ProcessParallel(rmngCtx.Context, nodeIDs,
+			func(nodeID string) DeviceInfo { return readDevice(rmngCtx, nodeID, index[nodeID]) },
+			parallel.ParallelOptions{MaxRoutines: maxDeviceFanout, CollectResults: true})
+		return devices, err
+	}
+	row := func(device DeviceInfo) (json.RawMessage, bool, error) {
+		if !deviceMatches(device, filter) {
+			return nil, false, nil
+		}
+		encoded, err := shapeDevice(device, filter.Fields, detail)
+		return encoded, true, err
+	}
+	fill, err := fillPage(candidates[start:], limit, read, row)
+	if err != nil {
+		return DevicePage{}, err
+	}
+
+	next := start + fill.consumed
+	page := DevicePage{Count: len(fill.rows), Devices: fill.rows}
+	if next < len(candidates) {
+		page.NextKey = candidates[next]
+	}
+	if total, known := knownTotal(filter, len(candidates), start, next, page.Count); known {
+		page.Total = &total
+	}
+
+	rlog.Info(rmngCtx).Str("group_id", filter.GroupID).Str("subgroup_id", filter.SubgroupID).
+		Int("node_ids", len(filter.NodeIDs)).Str("name", filter.Name).Str("type", filter.Type).
+		Str("fields", filter.Fields).Str("detail", detail).Int("page_size", limit).Str("start_key", filter.StartKey).
+		Int("candidates", len(candidates)).Int("read", fill.read).Int("returned", page.Count).Int("bytes", fill.bytes).
+		Str("next_key", page.NextKey).Msg("list_devices page")
+	return page, nil
+}
+
+// pageFill is what fillPage produced: the rows, how far along the candidates it got, and what
+// that cost.
+type pageFill struct {
+	rows []json.RawMessage
+	// consumed counts the candidates examined, matched or not; the next page starts there.
+	consumed int
+	// read counts the devices fetched: the DynamoDB and shadow cost of this page.
+	read  int
+	bytes int
+}
+
+// fillPage walks candidates in order until the page holds limit rows or maxPageBytes, whichever
+// comes first. Devices are read in batches no larger than the room left in the page, so a page
+// never reads a device it could not return; a filter that drops most devices costs more batches,
+// not more reads.
+//
+// The first row always goes in, so a single oversized device cannot stall paging. A batch cut
+// short by the byte budget has read a few devices past the page; that is the price of reading
+// in parallel, and rare, since it takes rows of many kilobytes.
+func fillPage(candidates []string, limit int,
+	read func(nodeIDs []string) ([]DeviceInfo, error),
+	row func(DeviceInfo) (encoded json.RawMessage, keep bool, err error),
+) (pageFill, error) {
+	fill := pageFill{rows: []json.RawMessage{}}
+	for fill.consumed < len(candidates) && len(fill.rows) < limit {
+		batch := candidates[fill.consumed:min(fill.consumed+limit-len(fill.rows), len(candidates))]
+		devices, err := read(batch)
+		if err != nil {
+			return pageFill{}, err
+		}
+		fill.read += len(batch)
+
+		for _, device := range devices {
+			encoded, keep, err := row(device)
+			if err != nil {
+				return pageFill{}, err
+			}
+			if !keep {
+				fill.consumed++
+				continue
+			}
+			size := len(encoded) + 1 // the separator the page's encoding adds
+			if len(fill.rows) > 0 && fill.bytes+size > maxPageBytes {
+				return fill, nil
+			}
+			fill.rows = append(fill.rows, encoded)
+			fill.bytes += size
+			fill.consumed++
+		}
+	}
+	return fill, nil
+}
+
+// pageOptions resolves the row shape and page size, clamping the size rather than rejecting it
+// so that an over-eager limit still gets an answer.
+func pageOptions(detail string, limit int) (string, int, error) {
+	switch detail {
+	case "":
+		detail = detailFull
+	case detailFull, detailSummary:
+	default:
+		return "", 0, guidancef("detail must be %q or %q", detailFull, detailSummary)
+	}
+	if limit <= 0 {
+		limit = defaultPageSize
+	}
+	return detail, min(limit, maxPageSize), nil
+}
+
+// knownTotal reports the number of matching devices when that costs no further reads. Without a
+// name or type filter every candidate matches; with one, the count is only known when this page
+// started at the beginning and reached the end.
+func knownTotal(filter DeviceFilter, candidates, start, next, returned int) (int, bool) {
+	if filter.Name == "" && filter.Type == "" {
+		return candidates, true
+	}
+	if start == 0 && next == candidates {
+		return returned, true
+	}
+	return 0, false
+}
+
+// shapeDevice encodes one row: fields wins over detail.
+func shapeDevice(device DeviceInfo, fields, detail string) (json.RawMessage, error) {
+	if fields == "" && detail == detailSummary {
+		return json.Marshal(summarizeDevice(device))
+	}
+	row, err := deviceToMap(device)
 	if err != nil {
 		return nil, err
 	}
-
-	// Order before projecting: a `fields` selection may drop node_id, and the caller still
-	// wants a stable list across repeated calls.
-	sort.Slice(devices, func(i, j int) bool { return devices[i].NodeID < devices[j].NodeID })
-
-	rows := make([]map[string]interface{}, 0, len(devices))
-	for _, device := range devices {
-		if !deviceMatches(device, filter) {
-			continue
-		}
-		row, err := deviceToMap(device)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, projectFields(row, filter.Fields))
-	}
-	return rows, nil
+	return json.Marshal(projectFields(row, fields))
 }
 
 // deviceNotFoundError explains an unreachable node in terms the model can act on: the node is
@@ -117,7 +273,9 @@ func selectCandidates(index nodeIndex, filter DeviceFilter) ([]string, error) {
 				return nil, deviceNotFoundError(nodeID, filter.GroupID)
 			}
 		}
-		return withinSubgroup(filter.NodeIDs, index, filter.SubgroupID), nil
+		// Sorted like the unfiltered list, since the page cursor is a position in this order.
+		nodeIDs := slices.Compact(slices.Sorted(slices.Values(filter.NodeIDs)))
+		return withinSubgroup(nodeIDs, index, filter.SubgroupID), nil
 	}
 
 	all := make([]string, 0, len(index))
@@ -189,6 +347,7 @@ func applyConfig(device *DeviceInfo, cfgData interface{}) {
 	if err != nil {
 		return
 	}
+	device.cfg = &nodeCfg
 	device.Spec = nodeCfg.ParamSpec()
 	device.Name = nodeCfg.Info.Name
 	device.Type = nodeCfg.Info.Type
@@ -244,11 +403,10 @@ func matchesDeviceType(device DeviceInfo, wanted string) bool {
 	if containsFold(device.Type, wanted) {
 		return true
 	}
-	nodeCfg, err := config.ToNodeCfg(device.Config)
-	if err != nil {
+	if device.cfg == nil {
 		return false
 	}
-	for _, cfgDevice := range nodeCfg.Devices {
+	for _, cfgDevice := range device.cfg.Devices {
 		if containsFold(cfgDevice.Type, wanted) {
 			return true
 		}
@@ -258,6 +416,71 @@ func matchesDeviceType(device DeviceInfo, wanted string) bool {
 
 func containsFold(haystack, needle string) bool {
 	return haystack != "" && strings.Contains(strings.ToLower(haystack), strings.ToLower(strings.TrimSpace(needle)))
+}
+
+// --- summary rows ---
+
+// summaryRow is a compact list_devices row: what an inventory answer and the next tool call
+// need, and nothing a model has to scroll past. Name is what the user calls the device; Device
+// is the config id that set_params is addressed by.
+type summaryRow struct {
+	NodeID        string   `json:"node_id"`
+	GroupID       string   `json:"group_id"`
+	Name          string   `json:"name,omitempty"`
+	Device        string   `json:"device,omitempty"`
+	Type          string   `json:"type,omitempty"`
+	Connected     bool     `json:"connected"`
+	SubgroupNames []string `json:"subgroup_names,omitempty"`
+	// Devices is listed only when the node hosts more than one.
+	Devices []deviceSummary `json:"devices,omitempty"`
+	Error   string          `json:"error,omitempty"`
+}
+
+// deviceSummary is one device inside a node, as a summary row lists it.
+type deviceSummary struct {
+	Device string `json:"device"`
+	Name   string `json:"name,omitempty"`
+	Type   string `json:"type,omitempty"`
+}
+
+func summarizeDevice(device DeviceInfo) summaryRow {
+	row := summaryRow{
+		NodeID:        device.NodeID,
+		GroupID:       device.GroupID,
+		Name:          device.Name,
+		Type:          device.Type,
+		Connected:     device.Connected,
+		SubgroupNames: device.SubgroupNames,
+		Error:         device.Error,
+	}
+	devices := deviceSummaries(device)
+	if len(devices) > 0 {
+		row.Device = devices[0].Device
+		if devices[0].Name != "" {
+			row.Name = devices[0].Name
+		}
+	}
+	if len(devices) > 1 {
+		row.Devices = devices
+	}
+	return row
+}
+
+// deviceSummaries lists the devices a node's config declares, each with the Name parameter the
+// user sees in the app when the device reports one.
+func deviceSummaries(device DeviceInfo) []deviceSummary {
+	if device.cfg == nil {
+		return nil
+	}
+	summaries := make([]deviceSummary, 0, len(device.cfg.Devices))
+	for _, cfgDevice := range device.cfg.Devices {
+		summary := deviceSummary{Device: cfgDevice.ID, Type: cfgDevice.Type}
+		if params, ok := device.Params[cfgDevice.ID].(map[string]interface{}); ok {
+			summary.Name, _ = params["Name"].(string)
+		}
+		summaries = append(summaries, summary)
+	}
+	return summaries
 }
 
 // --- field projection ---

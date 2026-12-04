@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	mcpserver "mcp-server"
@@ -43,6 +44,24 @@ func parseArgs(args json.RawMessage, target interface{}) error {
 	return json.Unmarshal(args, target)
 }
 
+// intArg is an integer argument that also accepts its quoted form. Models send "20" as often as
+// 20, and rejecting the string costs a turn for no benefit. null and "", like an absent
+// argument, leave the zero value.
+type intArg int
+
+func (arg *intArg) UnmarshalJSON(data []byte) error {
+	text := strings.Trim(string(data), `"`)
+	if text == "null" || text == "" {
+		return nil
+	}
+	value, err := strconv.Atoi(text)
+	if err != nil {
+		return fmt.Errorf("expected a whole number, got %s", data)
+	}
+	*arg = intArg(value)
+	return nil
+}
+
 func handleListDevices(userCtx mcpserver.UserContext, id json.RawMessage, args json.RawMessage) (events.APIGatewayV2HTTPResponse, error) {
 	rmngCtx := userCtx.(*rmngUserContext).rmngCtx
 
@@ -53,27 +72,30 @@ func handleListDevices(userCtx mcpserver.UserContext, id json.RawMessage, args j
 		Name       string `json:"name"`
 		Type       string `json:"type"`
 		Fields     string `json:"fields"`
+		Detail     string `json:"detail"`
+		PageSize   intArg `json:"page_size"`
+		StartKey   string `json:"start_key"`
 	}
 	if err := parseArgs(args, &toolArgs); err != nil {
 		return mcpserver.ToolErrorResponse(id, "could not read the arguments: "+err.Error()), nil
 	}
 
-	devices, err := mcptools.ListDevices(rmngCtx, mcptools.DeviceFilter{
+	page, err := mcptools.ListDevices(rmngCtx, mcptools.DeviceFilter{
 		NodeIDs:    mcptools.SplitIDs(toolArgs.NodeID),
 		GroupID:    toolArgs.GroupID,
 		SubgroupID: toolArgs.SubgroupID,
 		Name:       toolArgs.Name,
 		Type:       toolArgs.Type,
 		Fields:     toolArgs.Fields,
+		Detail:     toolArgs.Detail,
+		PageSize:   int(toolArgs.PageSize),
+		StartKey:   toolArgs.StartKey,
 	})
 	if err != nil {
 		return toolFailure(rmngCtx, id, err, "could not list the devices right now — try again in a moment."), nil
 	}
 
-	return mcpserver.ToolTextResponse(id, map[string]interface{}{
-		"count":   len(devices),
-		"devices": devices,
-	}), nil
+	return mcpserver.ToolTextResponse(id, page), nil
 }
 
 func handleListGroups(userCtx mcpserver.UserContext, id json.RawMessage, args json.RawMessage) (events.APIGatewayV2HTTPResponse, error) {

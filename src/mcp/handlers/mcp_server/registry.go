@@ -22,13 +22,15 @@ func registerTools(server *mcpserver.Server) {
 			Name: "list_devices",
 			Description: `Find ESP RainMaker devices and read their current state. Every device belongs to exactly one group (the user's home) and may sit in subgroups within it (rooms); this tool returns that placement together with the device's live parameters, so one call answers both "which devices are in the kitchen" and "is the kitchen light on".
 
-Call this first whenever the user names a device, a type of device, or a room instead of giving ids. It is the only tool that turns names into ids, and every row carries both the node_id and the group_id that the other tools require — so one call is always enough. Never follow it with a second lookup to find the group.
+Call this first whenever the user names a device, a type of device, or a room instead of giving ids. It is the only tool that turns names into ids, and every row carries both the node_id and the group_id that the other tools require — so a row is all you need to act on that device. Never follow it with a second lookup to find the group.
 
 Each row carries two different things about parameters, and they are not interchangeable. params is what the device is reporting right now, which is what you read to answer a question about its state. spec is what the device will accept a write for — parameter name to type, range and meaning — and it is what set_params checks against, so it is the one to consult before changing anything. A device names its own parameters, so a colour light may call its hue "H"; spec is where you find that out.
 
 Do not call it before set_params or set_schedule when the user has already given you a node_id and group_id, and do not call it to inspect schedules — list_schedules does that.
 
 Filters combine: group_id or subgroup_id to narrow to a home or room, name or type for a kind of device. Node ids look like any other string, so when the user gives you an identifier you cannot classify, put it in name — that matches node ids as well as names, and never comes back empty just because the value turned out to be an id. Reading state fetches each device's shadow, so when you do not need the whole payload pass fields — for example "node_id,group_id,connected" or "params.Light.Power".
+
+Results come in pages ordered by node id: up to page_size devices or about 40 KB, whichever comes first. count, total and next_key come before the rows. Whenever next_key is present there are more devices: call again with the same filters and start_key set to it, until it is absent. total is the number of matching devices; it is left out when a name or type filter is in use and counting would mean reading every device. Paging changes nothing about which tool to call: a question about the devices in a room is still this tool, not list_groups. Call it straight away, with subgroup_id if you already hold one and otherwise with no room filter, and read subgroup_names on each row; calling list_groups first only costs a round trip, and its node ids carry no names or state. Two ways to keep a reply small: fields, when the user wants particular values ("which devices are connected" is fields "node_id,name,connected"); detail "summary", when they want the whole inventory of a large home ("how many devices", "list everything") as compact rows: node_id, group_id, name, type, connected and rooms, plus device, the key to address in set_params params.
 
 This server reads and controls devices that already exist, and shows only their state as of now. It cannot add, remove or rename a device, create or rename a home or room, move a device between rooms, or report history, trends or past usage. When the user asks for any of that, tell them it is not available here — there is no tool for it, and no combination of these tools does it.
 
@@ -59,6 +61,21 @@ In replies to the user prefer the human names in params.<Device>.Name; use ids o
 					"fields": map[string]interface{}{
 						"type":        "string",
 						"description": "Comma-separated fields to return instead of the whole record. Top level: node_id, group_id, group_name, subgroup_ids, subgroup_names, name, type, model, fw_version, connected, params, spec, config, error. A device whose read failed carries error and is always returned with it, so connected false on a record without error is a genuinely offline device. Dot paths reach inside: params.Light.Power. Keep spec whenever the next step is a write — it is what set_params validates against.",
+					},
+					"detail": map[string]interface{}{
+						"type":        "string",
+						"enum":        []string{"full", "summary"},
+						"description": "full (the default) returns the whole record. summary returns compact rows for counting and listing; it has no params or spec, so read the full row before a write. fields, when given, takes precedence.",
+					},
+					"page_size": map[string]interface{}{
+						"type":        "integer",
+						"minimum":     1,
+						"maximum":     50,
+						"description": "Most devices to return in one page, 1-50. Default 20. A page can hold fewer when the rows are large.",
+					},
+					"start_key": map[string]interface{}{
+						"type":        "string",
+						"description": "next_key from the previous page, to continue from where it stopped. Keep the other arguments unchanged between pages. Omit for the first page.",
 					},
 				},
 			},

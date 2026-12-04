@@ -144,6 +144,31 @@ func deviceRows(text string) []map[string]interface{} {
 	return payload.Devices
 }
 
+// devicePageResult is a list_devices response with its paging fields.
+type devicePageResult struct {
+	Total   *int                     `json:"total"`
+	Count   int                      `json:"count"`
+	NextKey string                   `json:"next_key"`
+	Devices []map[string]interface{} `json:"devices"`
+}
+
+// devicePage unmarshals a whole list_devices response, paging fields included.
+func devicePage(text string) devicePageResult {
+	var page devicePageResult
+	Expect(json.Unmarshal([]byte(text), &page)).To(Succeed())
+	Expect(page.Count).To(Equal(len(page.Devices)))
+	return page
+}
+
+// nodeIDsOf lists the node ids of device rows in the order they were returned.
+func nodeIDsOf(devices []map[string]interface{}) []string {
+	ids := make([]string, 0, len(devices))
+	for _, device := range devices {
+		ids = append(ids, device["node_id"].(string))
+	}
+	return ids
+}
+
 // groupRows unmarshals a list_groups response into its group rows.
 func groupRows(text string) []mcptools.GroupInfo {
 	var payload struct {
@@ -560,6 +585,169 @@ var _ = Describe("MCP Main", func() {
 				Expect(devices[0]).To(HaveLen(2))
 				Expect(devices[0]["node_id"]).To(Equal(nodeID))
 				Expect(devices[0]["params.Light.Power"]).To(BeTrue())
+			})
+
+			Describe("paging", func() {
+				var (
+					rmngCtx       *rmngctx.RmngContext
+					iotDataClient *mock.IoTDataPlaneMock
+				)
+
+				// addDevices puts reporting nodes in one group. Each reports its user-visible name
+				// plus padding bytes, so a test can make rows as large as it needs.
+				addDevices := func(groupID string, padding int, nameByNode map[string]string) {
+					for nodeID, deviceName := range nameByNode {
+						Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
+						_, err := group.AddNode(rmngCtx, groupID, nodeID, nil)
+						Expect(err).To(BeNil())
+						test_utils.SetupShadow(nodeID, node.IoTNodeShadow{
+							State: &node.ShadowState{Reported: &node.ReportedOrDesiredShadow{
+								Params: map[string]interface{}{"Light": map[string]interface{}{
+									"Name": deviceName, "Notes": strings.Repeat("x", padding),
+								}},
+							}},
+						}, group_node_db.NodesGroups{Group: groupID, SubGroups: []string{}})
+					}
+				}
+
+				// listPage calls list_devices and records the shadows it read, which is the per-device
+				// cost a page is meant to bound.
+				listPage := func(args map[string]interface{}) (devicePageResult, []string) {
+					iotDataClient.GetThingShadowCalls = nil
+					page := devicePage(callToolSuccess(server, ctx, "list_devices", args, "test-token"))
+					return page, iotDataClient.GetThingShadowCalls
+				}
+
+				BeforeEach(func() {
+					restore := mockAuthSuccess(userID)
+					DeferCleanup(restore)
+					server = createServer()
+					rmngCtx = rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
+					iotDataClient = awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
+				})
+
+				It("walks every device in node id order, reading only the devices each page returns", func() {
+					grp, err := group.CreateGroupForUser(rmngCtx, "Paged Home")
+					Expect(err).To(BeNil())
+					addDevices(grp.GroupID, 0, map[string]string{
+						"node-p1": "Lamp 1", "node-p2": "Lamp 2", "node-p3": "Fan", "node-p4": "Lamp 4", "node-p5": "Heater",
+					})
+
+					first, reads := listPage(map[string]interface{}{"page_size": 2})
+					Expect(nodeIDsOf(first.Devices)).To(Equal([]string{"node-p1", "node-p2"}))
+					Expect(first.Total).To(HaveValue(Equal(5)))
+					Expect(first.NextKey).To(Equal("node-p3"))
+					Expect(reads).To(ConsistOf("node-p1", "node-p2"))
+
+					second, reads := listPage(map[string]interface{}{"page_size": 2, "start_key": first.NextKey})
+					Expect(nodeIDsOf(second.Devices)).To(Equal([]string{"node-p3", "node-p4"}))
+					Expect(second.NextKey).To(Equal("node-p5"))
+					Expect(reads).To(ConsistOf("node-p3", "node-p4"))
+
+					last, reads := listPage(map[string]interface{}{"page_size": 2, "start_key": second.NextKey})
+					Expect(nodeIDsOf(last.Devices)).To(Equal([]string{"node-p5"}))
+					Expect(last.NextKey).To(BeEmpty())
+					Expect(last.Total).To(HaveValue(Equal(5)))
+					Expect(reads).To(ConsistOf("node-p5"))
+				})
+
+				It("puts the paging fields before the rows, so a truncated reply still carries them", func() {
+					grp, err := group.CreateGroupForUser(rmngCtx, "Ordered Home")
+					Expect(err).To(BeNil())
+					addDevices(grp.GroupID, 0, map[string]string{"node-o1": "One", "node-o2": "Two"})
+
+					text := callToolSuccess(server, ctx, "list_devices", map[string]interface{}{"page_size": 1}, "test-token")
+					Expect(strings.Index(text, `"next_key"`)).To(BeNumerically("<", strings.Index(text, `"devices"`)))
+					Expect(strings.Index(text, `"total"`)).To(BeNumerically("<", strings.Index(text, `"devices"`)))
+				})
+
+				It("resumes from the next device when the start_key device has gone", func() {
+					grp, err := group.CreateGroupForUser(rmngCtx, "Shrinking Home")
+					Expect(err).To(BeNil())
+					addDevices(grp.GroupID, 0, map[string]string{"node-s1": "One", "node-s3": "Three"})
+
+					page, _ := listPage(map[string]interface{}{"start_key": "node-s2"})
+					Expect(nodeIDsOf(page.Devices)).To(Equal([]string{"node-s3"}))
+				})
+
+				It("accepts page_size as a quoted number and clamps one above the maximum", func() {
+					grp, err := group.CreateGroupForUser(rmngCtx, "Quoted Home")
+					Expect(err).To(BeNil())
+					addDevices(grp.GroupID, 0, map[string]string{"node-q1": "One", "node-q2": "Two", "node-q3": "Three"})
+
+					page, _ := listPage(map[string]interface{}{"page_size": "2"})
+					Expect(page.Devices).To(HaveLen(2))
+
+					page, _ = listPage(map[string]interface{}{"page_size": 500})
+					Expect(page.Devices).To(HaveLen(3))
+					Expect(page.NextKey).To(BeEmpty())
+
+					message := callToolError(server, ctx, "list_devices", map[string]interface{}{"page_size": "lots"}, "test-token")
+					Expect(message).To(ContainSubstring("whole number"))
+				})
+
+				It("ends a page at the byte budget but always returns at least one device", func() {
+					grp, err := group.CreateGroupForUser(rmngCtx, "Large Rows Home")
+					Expect(err).To(BeNil())
+					addDevices(grp.GroupID, 30<<10, map[string]string{"node-l1": "One", "node-l2": "Two"})
+
+					first, _ := listPage(map[string]interface{}{})
+					Expect(nodeIDsOf(first.Devices)).To(Equal([]string{"node-l1"}))
+					Expect(first.NextKey).To(Equal("node-l2"))
+
+					second, _ := listPage(map[string]interface{}{"start_key": first.NextKey})
+					Expect(nodeIDsOf(second.Devices)).To(Equal([]string{"node-l2"}))
+					Expect(second.NextKey).To(BeEmpty())
+				})
+
+				It("stops reading once a filtered page is full, and leaves out a total it does not know", func() {
+					grp, err := group.CreateGroupForUser(rmngCtx, "Filtered Home")
+					Expect(err).To(BeNil())
+					addDevices(grp.GroupID, 0, map[string]string{
+						"node-f1": "Lamp 1", "node-f2": "Fan", "node-f3": "Lamp 3", "node-f4": "Lamp 4", "node-f5": "Lamp 5",
+					})
+
+					page, reads := listPage(map[string]interface{}{"name": "lamp", "page_size": 2})
+					Expect(nodeIDsOf(page.Devices)).To(Equal([]string{"node-f1", "node-f3"}))
+					Expect(page.Total).To(BeNil())
+					Expect(page.NextKey).To(Equal("node-f4"))
+					Expect(reads).To(ConsistOf("node-f1", "node-f2", "node-f3"))
+
+					whole, _ := listPage(map[string]interface{}{"name": "lamp"})
+					Expect(whole.Devices).To(HaveLen(4))
+					Expect(whole.Total).To(HaveValue(Equal(4)))
+				})
+
+				It("returns compact summary rows that still carry the ids and the set_params key", func() {
+					grp, err := group.CreateGroupForUser(rmngCtx, "Summary Home")
+					Expect(err).To(BeNil())
+					nodeID := "node-summary"
+					Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
+					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+					Expect(err).To(BeNil())
+					seedNodeConfig(ctx, nodeID)
+					test_utils.SetupShadow(nodeID, node.IoTNodeShadow{
+						State: &node.ShadowState{Reported: &node.ReportedOrDesiredShadow{
+							Params: map[string]interface{}{"Colour Light": map[string]interface{}{"Name": "Desk Lamp", "Power": true}},
+						}},
+					}, group_node_db.NodesGroups{Group: grp.GroupID, SubGroups: []string{}})
+
+					page, _ := listPage(map[string]interface{}{"detail": "summary"})
+					Expect(page.Devices).To(HaveLen(1))
+					Expect(page.Devices[0]).To(Equal(map[string]interface{}{
+						"node_id":   nodeID,
+						"group_id":  grp.GroupID,
+						"name":      "Desk Lamp",
+						"device":    "Colour Light",
+						"connected": false,
+					}))
+				})
+
+				It("rejects an unknown detail with the values it accepts", func() {
+					message := callToolError(server, ctx, "list_devices", map[string]interface{}{"detail": "everything"}, "test-token")
+					Expect(message).To(ContainSubstring(`"full"`))
+					Expect(message).To(ContainSubstring(`"summary"`))
+				})
 			})
 
 			It("does not reveal another user's device", func() {

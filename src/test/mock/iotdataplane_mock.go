@@ -42,6 +42,8 @@ type IoTDataPlaneMock struct {
 	Shadows map[string]map[string][]byte
 	// PublishCalls stores the parameters of Publish calls
 	PublishCalls []iotdataplane.PublishInput
+	// GetThingShadowCalls stores the thing name of every GetThingShadow call, found or not
+	GetThingShadowCalls []string
 }
 
 // NewIoTDataPlaneMock creates a new IoTDataPlaneMock
@@ -169,6 +171,7 @@ func (m *IoTDataPlaneMock) GetThingShadow(ctx context.Context, params *iotdatapl
 
 	thingName := *params.ThingName
 	shadowName := *params.ShadowName
+	m.GetThingShadowCalls = append(m.GetThingShadowCalls, thingName)
 
 	if m.Shadows[thingName] == nil || m.Shadows[thingName][shadowName] == nil {
 		return nil, &smithy.GenericAPIError{

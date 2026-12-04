@@ -428,6 +428,46 @@ def test_mcp_list_devices_fields(associated_device, mcp_client):
     assert devices == [{"node_id": node_id, "params.Light.Power": True}]
 
 
+def test_mcp_list_devices_pages(associated_device, mcp_client):
+    """Following next_key one device at a time visits every device once, in node id order.
+
+    The paging fields have to lead the reply: a client that truncates a long one otherwise drops
+    the cursor, and the model never asks for the next page."""
+    device, _, test_user1, _ = associated_device
+    client = mcp_client(test_user1)
+
+    seen, start_key = [], None
+    for _ in range(200):
+        args = {"page_size": "1"} if start_key is None else {"page_size": "1", "start_key": start_key}
+        result = client.list_devices(**args)
+        page = result.json()
+        assert page["count"] == len(page["devices"]) == 1
+        assert result.text.index('"total"') < result.text.index('"devices"')
+        seen.append(page["devices"][0]["node_id"])
+        start_key = page.get("next_key")
+        if not start_key:
+            break
+
+    assert start_key is None, "paging did not finish within 200 pages"
+    assert seen == sorted(set(seen)), "pages must be in node id order with no repeats"
+    assert page["total"] == len(seen)
+    assert device.node_thing_name in seen
+
+
+def test_mcp_list_devices_summary(associated_device, mcp_client):
+    """detail=summary keeps the ids and the set_params key, and drops params and spec."""
+    device, group_id, test_user1, _ = associated_device
+    node_id = device.node_thing_name
+
+    devices = mcp_client(test_user1).list_devices(node_id=node_id, detail="summary").json()["devices"]
+    assert len(devices) == 1
+    row = devices[0]
+    assert row["node_id"] == node_id
+    assert row["group_id"] == group_id
+    assert "connected" in row
+    assert "params" not in row and "spec" not in row
+
+
 def test_mcp_list_devices_hides_other_users_devices(associated_device, test_user2, mcp_client):
     """user2 can neither list nor address user1's device."""
     device, group_id, _, _ = associated_device
