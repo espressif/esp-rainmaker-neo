@@ -428,9 +428,8 @@ class AppSim:
         subgroups = sorted(sg["subgroup_id"] for sg in group.get("subgroups", []) if node_id in sg.get("node_ids", []))
         return "-".join([f"params-{group['group_id']}", *subgroups])
 
-    def select_home(self, group_id=None):
-        """Select a home (group) and subscribe to all its devices' shadows"""
-        # Get the list of groups
+    def _find_group(self, group_id=None):
+        """Fetch the user's groups and return the one named group_id, or the only group when group_id is None; None when neither exists."""
         groups_data = None
         try:
             response = self.user.make_api_request('GET', '/v1/groups')
@@ -438,15 +437,15 @@ class AppSim:
             self._trace_stats()
             if not response:
                 print("Error: Failed to get groups")
-                return False
+                return None
             groups_data = response.json()
         except Exception as e:
             print(f"Error getting groups: {str(e)}")
-            return False
+            return None
 
         if not groups_data.get("groups"):
             print("No groups available to select")
-            return False
+            return None
 
         # If no group_id provided and only one group exists, auto-select it
         if not group_id and len(groups_data["groups"]) == 1:
@@ -456,18 +455,28 @@ class AppSim:
             print("Please specify a group ID. Available groups:")
             for group in groups_data["groups"]:
                 print(f"  {group['group_id']}: {group.get('group_name', 'Unnamed Group')}")
-            return False
+            return None
 
-        # Verify the group exists and find the selected group
-        selected_group = None
-        for group in groups_data["groups"]:
-            if group["group_id"] == group_id:
-                selected_group = group
-                break
-
+        selected_group = next((g for g in groups_data["groups"] if g["group_id"] == group_id), None)
         if not selected_group:
             print(f"Group {group_id} not found")
+        return selected_group
+
+    def use_group(self, group_id=None):
+        """Select a group without the per-node shadow reads and config fetches of select_home, for a command that works on one node."""
+        group = self._find_group(group_id)
+        if not group:
             return False
+        self.selected_group = group
+        print(f"Selected group: {group['group_id']}")
+        return True
+
+    def select_home(self, group_id=None):
+        """Select a home (group) and subscribe to all its devices' shadows"""
+        selected_group = self._find_group(group_id)
+        if not selected_group:
+            return False
+        group_id = selected_group["group_id"]
 
         # First, identify devices that are in subgroups
         devices_in_subgroups = set()
@@ -520,8 +529,8 @@ class AppSim:
 
         return True
 
-    def start(self):
-        """Start the app simulation"""
+    def start(self, auto_select=True):
+        """Start the app simulation; auto_select=False leaves even a user's only group unselected."""
         print(f"Starting app simulator for user: {self.user.username}")
 
         # Authenticate user
@@ -562,7 +571,7 @@ class AppSim:
             print(f"Retrieved and stored {len(self.user.get_group_ids())} groups for user {self.user.username}")
 
             # Auto-select home if only one group exists
-            if len(groups_data["groups"]) == 1:
+            if auto_select and len(groups_data["groups"]) == 1:
                 group_id = groups_data["groups"][0]["group_id"]
                 selected_group = groups_data["groups"][0]
 
@@ -1253,6 +1262,7 @@ class AppSim:
         group = next((g for g in (response.json().get('groups', []) if response else [])
                       if g['group_id'] == group_id), None)
         if group:
+            self.selected_group = group
             shadow_name = self._node_shadow_name(group, node_id)
 
         print(f"\nWaiting for node {node_id} to come online ({shadow_name})...")

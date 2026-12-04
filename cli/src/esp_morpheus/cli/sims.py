@@ -183,7 +183,7 @@ def automation_delete(automation_id):
 
 @app_shell.command('prov')
 @click.argument('name_prefix', required=False)
-@click.option('--group', 'group_id', help='Select this group first.')
+@click.option('--group', 'group_id', help="Select this group first. Default: the selected group, else the user's only group.")
 @click.option('--device', help='Exact BLE name of the device. Skips the scan and the picker.')
 @click.option('--pop', envvar='RMNG_PROV_POP', help='Proof of possession. Also read from RMNG_PROV_POP.')
 @click.option('--ssid', help='Wi-Fi SSID.')
@@ -195,13 +195,16 @@ def app_prov(ctx, name_prefix, group_id, device, pop, ssid, passphrase):
     Vendors esp_prov on first use. IDF_PATH, when set, supplies the protocomm protobuf files.
     """
     simulator = _sim()
-    if group_id and not simulator.select_home(group_id):
-        output.fail(f"Could not select group {group_id}")
-    if not simulator.selected_group:
-        output.fail("No group selected. Run `select` first, or pass --group.")
+    current = (simulator.selected_group or {}).get('group_id')
+    if (current is None or group_id not in (None, current)) and not simulator.use_group(group_id):
+        output.fail(f"Could not select group {group_id}" if group_id else "No group selected. Pass --group.")
     if not simulator.handle_prov_command([name_prefix] if name_prefix else [], device=device, pop=pop,
                                          ssid=ssid, passphrase=passphrase):
         ctx.exit(1)
+
+
+# Provisioning touches one node, so a one-shot run skips reading every shadow in the group.
+app_prov.auto_select = False
 
 
 # --- device simulator -------------------------------------------------------
@@ -241,15 +244,15 @@ def device_update_tags(payload, file_path):
 
 def run_once(simulator, group, args):
     """Start a simulator, run one command line against `group`, and stop it; errors keep their exit code."""
-    if not simulator.start():
-        output.fail('Failed to start the simulator')
-    try:
-        with click.Context(group, obj=simulator, info_name=group.name) as ctx:
-            name, command, rest = group.resolve_command(ctx, list(args))
+    with click.Context(group, obj=simulator, info_name=group.name) as ctx:
+        name, command, rest = group.resolve_command(ctx, list(args))
+        if not simulator.start(auto_select=getattr(command, 'auto_select', True)):
+            output.fail('Failed to start the simulator')
+        try:
             with command.make_context(name, rest, parent=ctx) as sub:
                 command.invoke(sub)
-    finally:
-        simulator.stop()
+        finally:
+            simulator.stop()
 
 
 def run(simulator, group, label, history):
