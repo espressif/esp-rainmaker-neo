@@ -131,7 +131,8 @@ and no Lambda in the path, and the voice integrations publish through
 Reads the user's groups once — which also grants node permissions on the request context —
 then fans out per device with [`parallel.ProcessParallel`](../../../src/utils/parallel/parallel.go):
 one `node_details` read for the config and one shadow read for params and connectivity.
-Filters that need no per-device I/O (`node_id`, `group_id`, `subgroup_id`) are applied first.
+Filters that need no per-device I/O (`node_id`, `group_id`, `subgroup_id`) are applied first,
+and only the devices of the requested page are read (see Paging below).
 
 A device's user-visible name is **not** in its config: rmng's `NodeCfgDevice` carries an id
 and a type, and the name lives in the `Name` parameter. The `name` filter therefore matches
@@ -154,6 +155,27 @@ unreachable device must not blind the assistant to the rest of the home.
 (`params.Light.Power`), and returns each value under the path it was asked for. `error` survives
 the projection whether or not it was asked for: without it a device whose read failed is
 indistinguishable from one that is genuinely offline, and the assistant reports the wrong thing.
+
+#### Paging
+
+Devices are returned in pages ordered by node id. `page_size` sets the page size (default 20, at
+most 50; a quoted number is accepted) and a page also ends at about 40 KB of rows, always
+holding at least one. The response is `{total, count, next_key, devices}` in that order,
+so a client that cuts a long reply short still shows the cursor; without it the model never
+asks for the next page. `start_key` continues from `next_key` and is a lower bound, not an
+exact match, so a device removed between two pages does not strand the caller.
+
+Each device costs a `node_details` read and a shadow read, so the page is filled lazily:
+devices are read in batches no larger than the room left in the page. Without a `name` or
+`type` filter a page reads exactly the devices it returns. With one, it stops reading once the
+page is full, and `total` is left out unless that page started at the beginning and reached
+the end, since counting would mean reading every device. The group walk that resolves access
+is repeated on every page; it is a fixed cost per call that does not grow with the page.
+
+`detail: "summary"` returns compact rows (`node_id`, `group_id`, `name`, `type`, `connected`,
+`subgroup_names`, and `device`, the key `set_params` is addressed by; `devices` when a node
+hosts several). It saves response size, not reads. Every call logs one `list_devices page`
+line with its arguments, the devices read and returned, and the bytes.
 
 ### list_groups
 

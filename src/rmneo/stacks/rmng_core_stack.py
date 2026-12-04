@@ -212,7 +212,13 @@ class RMNGCoreStack(Stack):
                 ),
                 iam.PolicyStatement(
                     actions=["ssm:GetParameter"],
-                    resources=[get_ssm_parameter_arn(USER_SSM_PARAMETERS['ESP_USER_JWKS'], region)],
+                    resources=[
+                        get_ssm_parameter_arn(USER_SSM_PARAMETERS['ESP_USER_JWKS'], region),
+                        # rlog reads its level from /rmng/rlog/<function> at cold start, as every
+                        # other Go lambda's role allows (app_common.py). Without it the server is
+                        # stuck at Error and list_devices' per-call Info line can never be turned on.
+                        get_ssm_parameter_arn('/rmng/rlog/*', region),
+                    ],
                 ),
             ],
             prefix=common_resources.prefix,
