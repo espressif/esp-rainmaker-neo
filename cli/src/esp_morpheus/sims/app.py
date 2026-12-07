@@ -23,6 +23,8 @@ from . import prov_ble
 # config the app already had.
 APP_CACHE_DIR = str(paths.sim_cache_dir('app'))
 CLAIM_DISABLED_MSG = 'Assisted claiming is not enabled on this deployment. Deploy the stack with claiming enabled'
+# The operators the firmware trigger codec accepts.
+TRIGGER_OPERATORS = ("eq", "ne", "gt", "lt", "ge", "le")
 
 # ANSI color codes
 blue = "\033[94m"
@@ -758,16 +760,27 @@ class AppSim:
         # Create returns the new id under 'automation_id'; 'id' kept as a fallback.
         return response.get('automation_id') or response.get('id')
 
-    def add_trigger(self, group_id, node_id, automation_id, device, param, operator, value):
+    @staticmethod
+    def _parse_cli_value(value_str):
+        """Coerce a CLI token to a JSON scalar: "50" -> 50, "true" -> True, "warm" -> "warm"."""
+        if value_str.lower() == 'true':
+            return True
+        if value_str.lower() == 'false':
+            return False
+        try:
+            return float(value_str) if '.' in value_str else int(value_str)
+        except ValueError:
+            return value_str
+
+    def add_trigger(self, group_id, node_id, automation_id, path, operator, value):
         """Add a trigger to a node for an automation
 
         Args:
             group_id (str): Group ID
             node_id (str): Node ID (the physical device)
             automation_id (str): Automation ID
-            device (str): Device name within the node (e.g., Light1)
-            param (str): Parameter to trigger on
-            operator (str): Comparison operator
+            path (str): Device.Param path within the node (e.g., Light.Brightness)
+            operator (str): One of TRIGGER_OPERATORS
             value: Value to compare with
         """
         if not group_id or not node_id or not automation_id:
@@ -789,8 +802,7 @@ class AppSim:
         # Add new trigger
         new_trigger = {
             "id": trigger_id,
-            "device": device,
-            "param": param,
+            "path": path,
             "operator": operator,
             "value": value
         }
@@ -807,25 +819,20 @@ class AppSim:
         self._trace_stats()
 
         if not success:
-            print(f"Failed to add trigger to node {node_id}, device {device}")
+            print(f"Failed to add trigger to node {node_id}, path {path}")
             return None
 
-        print(f"Added trigger {trigger_id} to node {node_id}, device {device}")
+        print(f"Added trigger {trigger_id} to node {node_id}, path {path}")
         return trigger_id
 
-    def update_automation(self, group_id, automation_id, name, trigger_ids, action_targets):
-        """Update an automation with triggers and actions"""
+    def update_automation(self, group_id, automation_id, automation):
+        """Write back a fetched automation; PUT replaces it whole, so every field it carries is kept."""
         if not group_id or not automation_id:
             print("Error: Group ID and automation ID are required")
             return False
 
-        automation = {
-            "name": name,
-            "conditions": {"and": trigger_ids},
-            "actions": {"targets": action_targets}
-        }
-
-        response = self.user.update_automation(group_id, automation_id, automation)
+        body = {k: v for k, v in automation.items() if k != "id"}
+        response = self.user.update_automation(group_id, automation_id, body)
         self.http_api_count += 1
         self._trace_stats()
 
@@ -873,39 +880,31 @@ class AppSim:
             print("\nAutomation created with ID: " + automation_id)
             print(f"Available nodes in your group: {', '.join(self.selected_group.get('node_ids', []))}")
             print("Next, add triggers with: automation add-trigger " + automation_id + " <node_id> <device> <param> <operator> <value>")
-            print("Example: automation add-trigger " + automation_id + " node_multi 'Colour Light' V > 50")
+            print("Example: automation add-trigger " + automation_id + " node_multi Light Brightness gt 50")
 
         elif sub_command == "add-trigger":
             if len(args) < 7:
                 print("Usage: automation add-trigger <automation_id> <node_id> <device> <param> <operator> <value>")
+                print("  <device> <param>: IDs within the node, e.g. Light Brightness")
+                print(f"  <operator>: one of {', '.join(TRIGGER_OPERATORS)}")
                 print(f"Available nodes in your group: {', '.join(self.selected_group.get('node_ids', []))}")
                 return
 
             automation_id = args[1]
             node_id = args[2]
-            device = args[3]
-            param = args[4]
-            operator = args[5]
-            value_str = " ".join(args[6:])
+            path = f"{args[3]}.{args[4]}"
+            operator = args[5].lower()
+            value = self._parse_cli_value(" ".join(args[6:]))
+
+            if operator not in TRIGGER_OPERATORS:
+                print(f"Error: Operator {operator} is not supported. Use one of: {', '.join(TRIGGER_OPERATORS)}")
+                return
 
             # Verify the node exists in the group
             if node_id not in self.selected_group.get('node_ids', []):
                 print(f"Error: Node {node_id} not found in the current group")
                 print(f"Available nodes: {', '.join(self.selected_group.get('node_ids', []))}")
                 return
-
-            # Convert value to appropriate type
-            try:
-                if value_str.lower() == 'true':
-                    value = True
-                elif value_str.lower() == 'false':
-                    value = False
-                elif '.' in value_str:
-                    value = float(value_str)
-                else:
-                    value = int(value_str)
-            except ValueError:
-                value = value_str
 
             # First get the existing automation to extract its current state
             automation = self.user.get_automation(group_id, automation_id)
@@ -916,25 +915,18 @@ class AppSim:
                 print(f"Automation {automation_id} not found")
                 return
 
-            # get_automation() returns the object flat, so read fields off the top level; a `payload` unwrap here silently reset name/triggers/actions to defaults on every edit.
-            name = automation.get("name", "Unnamed Automation")
-            trigger_ids = automation.get("conditions", {}).get("and", [])
-            action_targets = automation.get("actions", {}).get("targets", [])
-
-            # Add the trigger to the node
-            trigger_id = self.add_trigger(group_id, node_id, automation_id, device, param, operator, value)
+            trigger_id = self.add_trigger(group_id, node_id, automation_id, path, operator, value)
             if not trigger_id:
                 return
 
-            # Add the trigger ID to the automation's conditions
+            trigger_ids = automation.setdefault("conditions", {}).setdefault("and", [])
             if trigger_id not in trigger_ids:
                 trigger_ids.append(trigger_id)
 
-            # Update the automation with the new trigger
-            self.update_automation(group_id, automation_id, name, trigger_ids, action_targets)
+            self.update_automation(group_id, automation_id, automation)
             print(f"Trigger added with ID: {trigger_id} and linked to automation {automation_id}")
             print("Add more triggers or add actions with: automation add-action " + automation_id + " <node> <path> <value>")
-            print("Example: automation add-action " + automation_id + " node_multi 'On Off Light' Power true")
+            print("Example: automation add-action " + automation_id + " node_multi Light.Power true")
 
         elif sub_command == "add-action":
             if len(args) < 5:
@@ -947,26 +939,13 @@ class AppSim:
             node = args[2]
             # Strip quotes a user typed to protect a dotted path (e.g. "Switch1.Power"); otherwise they get stored literally and the action never matches a device.
             path = args[3].strip('"').strip("'")
-            value_str = " ".join(args[4:])
+            value = self._parse_cli_value(" ".join(args[4:]))
 
             # Verify the node exists in the group
             if node not in self.selected_group.get('node_ids', []):
                 print(f"Error: Node {node} not found in the current group")
                 print(f"Available nodes: {', '.join(self.selected_group.get('node_ids', []))}")
                 return
-
-            # Convert value to appropriate type
-            try:
-                if value_str.lower() == 'true':
-                    value = True
-                elif value_str.lower() == 'false':
-                    value = False
-                elif '.' in value_str:
-                    value = float(value_str)
-                else:
-                    value = int(value_str)
-            except ValueError:
-                value = value_str
 
             # First get the existing automation to add the action
             automation = self.user.get_automation(group_id, automation_id)
@@ -977,21 +956,14 @@ class AppSim:
                 print(f"Automation {automation_id} not found")
                 return
 
-            # Read off the top level like add-trigger; a `payload` unwrap here wiped the just-added trigger.
-            name = automation.get("name", "Unnamed Automation")
-            trigger_ids = automation.get("conditions", {}).get("and", [])
-            existing_actions = automation.get("actions", {}).get("targets", [])
-
-            # Add new action
             action = {
                 "node": node,
                 "path": path,
                 "value": value
             }
-            existing_actions.append(action)
+            automation.setdefault("actions", {}).setdefault("targets", []).append(action)
 
-            # Update the automation
-            self.update_automation(group_id, automation_id, name, trigger_ids, existing_actions)
+            self.update_automation(group_id, automation_id, automation)
             print(f"Action added to automation {automation_id}")
             print(f"Add more actions or complete with: automation complete {automation_id}")
 
@@ -1058,10 +1030,8 @@ class AppSim:
                 print(f"Automation {automation_id} not found")
                 return
 
-            # Extract trigger IDs from the automation
-            payload = automation.get("payload", {})
-            conditions = payload.get("conditions", {})
-            trigger_ids = conditions.get("and", [])
+            conditions = automation.get("conditions", {})
+            trigger_ids = conditions.get("and", []) + conditions.get("or", [])
 
             if trigger_ids:
                 print(f"Found {len(trigger_ids)} triggers to clean up")

@@ -134,7 +134,7 @@ def automation_create(name):
 @click.argument('value')
 @needs_group
 def automation_add_trigger(automation_id, node_id, device, param, operator, value):
-    """Add a trigger to AUTOMATION_ID."""
+    """Add a trigger to AUTOMATION_ID: DEVICE and PARAM are IDs (Light Brightness), OPERATOR is eq, ne, gt, lt, ge or le."""
     _sim().handle_automation_command(
         ['add-trigger', automation_id, node_id, device, param, operator, value])
 
