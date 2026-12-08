@@ -3,7 +3,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import hashlib
 import json
 import os
 import re
@@ -1563,13 +1562,12 @@ def grant_client_resources(scope: Construct, id: str, *, name: str, table_name: 
     return resource
 
 
-# Creates each client in SEEDED_CLIENTS, and on an existing one fills in only the declared fields, redirects and scopes it lacks.
+# Creates each client in the Clients property, and on an existing one fills in only the declared fields, redirects and scopes it lacks.
 _SEED_OAUTH_CLIENTS_CODE = """
 import json, os, time, secrets, boto3, urllib3
 from botocore.exceptions import ClientError
 
 http = urllib3.PoolManager()
-CLIENTS = json.loads(os.environ["SEEDED_CLIENTS"])
 SECRET_PARAMS = json.loads(os.environ["SECRET_PARAMS"])
 # Stored as string sets, which the redirect registration ADDs to; a list there would make that fail.
 SET_FIELDS = ("redirect_uris", "post_logout_redirect_uris")
@@ -1636,7 +1634,7 @@ def handler(event, context):
         if event["RequestType"] != "Delete":
             table = _table()
             now = int(time.time())
-            for c in CLIENTS:
+            for c in json.loads(event["ResourceProperties"]["Clients"]):
                 declared = dict(c)
                 declares_scopes = "scopes" in declared
                 declared.setdefault("scopes", ["openid", "email", "phone", "profile"])
@@ -1702,8 +1700,7 @@ def seed_oauth_clients(scope: Construct, id: str, *, name: str, table_name: str,
         handler="index.handler",
         role=role,
         timeout=Duration.seconds(120),
-        environment={"SEEDED_CLIENTS": clients_json, "TABLE_NAME": table_name,
-                     "SECRET_PARAMS": json.dumps(secret_params)},
+        environment={"TABLE_NAME": table_name, "SECRET_PARAMS": json.dumps(secret_params)},
         code=lambda_.Code.from_inline(_SEED_OAUTH_CLIENTS_CODE),
     )
     fn.node.default_child.override_logical_id(stable_logical_id("LambdaFunc", name))
@@ -1712,9 +1709,10 @@ def seed_oauth_clients(scope: Construct, id: str, *, name: str, table_name: str,
         scope, id,
         service_token=fn.function_arn,
         properties={
-            "ClientsHash": hashlib.sha256(clients_json.encode()).hexdigest(),
+            # A property rather than an environment variable, which Lambda caps at 4 KB for all of them together, and every client's logo is near 2 KB.
+            "Clients": clients_json,
             # Bump when the handler changes, so deployments whose clients are unchanged re-run it.
-            "SeedVersion": 4,
+            "SeedVersion": 5,
         },
     )
     resource.node.default_child.override_logical_id(stable_logical_id("CustomResource", name))
