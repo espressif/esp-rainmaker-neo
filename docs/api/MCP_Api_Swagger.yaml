@@ -15,6 +15,8 @@ info:
   version: "0.8.0"
 
 servers:
+  - url: https://mcp.neo.rainmaker.espressif.com
+    description: The Public ESP RainMaker Neo deployment, hosted by Espressif
   - url: https://{apiId}.execute-api.{region}.amazonaws.com
     variables:
       apiId:
