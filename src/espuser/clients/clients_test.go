@@ -879,6 +879,7 @@ var _ = Describe("metadata-document clients", func() {
 			Entry("a client_secret (s4.1)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "client_secret": "x"}),
 			Entry("a client_secret_expires_at (s4.1)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "client_secret_expires_at": 0}),
 			Entry("a confidential auth method (s5)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "token_endpoint_auth_method": "client_secret_basic"}),
+			Entry("a supported-methods list without none", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "token_endpoint_auth_methods_supported": []string{"private_key_jwt"}}),
 			Entry("grant_types without authorization_code (s6)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "grant_types": []string{"client_credentials"}}),
 			Entry("response_types without code (s6)", http.StatusOK, map[string]any{"client_id": documentURL, "redirect_uris": []string{"https://app.example.com/cb"}, "response_types": []string{"token"}}),
 			Entry("no redirect URI", http.StatusOK, documentFor(documentURL)),
@@ -894,6 +895,18 @@ var _ = Describe("metadata-document clients", func() {
 			})
 			_, err := svc.GetForAuthorization(context.Background(), documentURL)
 			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("accepts ChatGPT's live document, which prefers private_key_jwt but also offers none, as a public client", func() {
+			const chatGPTDocumentURL = "https://chatgpt.com/oauth/client.json"
+			const chatGPTDocument = `{"client_id":"https://chatgpt.com/oauth/client.json","client_uri":"https://chatgpt.com/","redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"],"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none","private_key_jwt"],"grant_types":["authorization_code","refresh_token","urn:ietf:params:oauth:grant-type:jwt-bearer"],"response_types":["code"],"client_name":"ChatGPT","logo_uri":"https://persistent.oaistatic.com/sonic/misc/openai-logo.png","token_endpoint_auth_signing_alg":"RS256","jwks_uri":"https://chatgpt.com/oauth/jwks.json"}`
+			Expect(web.RegisterResponse(chatGPTDocumentURL, http.MethodGet, http.StatusOK, chatGPTDocument)).To(Succeed())
+
+			got, err := svc.GetForAuthorization(context.Background(), chatGPTDocumentURL)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.TokenEndpointAuthMethod).To(Equal("none"))
+			Expect(got.RedirectURIs).To(Equal([]string{"https://chatgpt.com/connector_platform_oauth_redirect"}))
 		})
 	})
 
