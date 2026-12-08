@@ -53,6 +53,8 @@ info:
 # your stack's API Gateway hostname; `{stage}` is the API Gateway stage,
 # which every RMNG deployment creates as `prod`.
 servers:
+  - url: https://sso.espressif.com
+    description: The Public ESP RainMaker Neo deployment, hosted by Espressif
   - url: https://{deployment}/{stage}
     description: Your ESP RainMaker Neo deployment's API Gateway base URL
     variables:

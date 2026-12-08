@@ -48,6 +48,12 @@ info:
     url: https://rainmaker.espressif.com
 
 servers:
+  public:
+    host: mqtt.neo.rainmaker.espressif.com
+    protocol: mqtt
+    description: The Public ESP RainMaker Neo deployment, hosted by Espressif (WebSocket + SigV4 authentication)
+    security:
+      - $ref: "#/components/securitySchemes/cognitoSigV4"
   production:
     host: "{iot-endpoint}-ats.iot.{region}.amazonaws.com"
     protocol: mqtt

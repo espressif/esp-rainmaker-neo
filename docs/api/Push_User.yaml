@@ -34,6 +34,10 @@ info:
     url: https://rainmaker.espressif.com
 
 servers:
+  public:
+    host: sns.us-east-1.amazonaws.com
+    protocol: https
+    description: The Public ESP RainMaker Neo deployment, hosted by Espressif (AWS SNS in us-east-1)
   sns:
     host: "sns.{region}.amazonaws.com"
     protocol: https
@@ -68,6 +72,7 @@ channels:
   apnsPush:
     address: null
     servers:
+      - $ref: "#/servers/public"
       - $ref: "#/servers/sns"
     description:
       APNS payload, delivered to devices registered against an `apns` or
@@ -79,6 +84,7 @@ channels:
   fcmPush:
     address: null
     servers:
+      - $ref: "#/servers/public"
       - $ref: "#/servers/sns"
     description:
       FCM (GCM) payload, delivered to devices registered against a `gcm`
