@@ -833,6 +833,10 @@ class Device:
             topic = f"$aws/rules/node_to_cloud_rule/{topic}"
         return self._publish_to_topic(topic, data, "message")
 
+    def _group_topic_suffix(self):
+        """Group part of a node topic: group "g1", subgroups ["s1", "s2"] -> "g1-s1-s2"."""
+        return "-".join([self.group_id, *(getattr(self, 'subgroup_ids', None) or [])])
+
     @requires('mqtt', 'group_info', blocked=False)
     def send_direct_notification(self, data, basic_ingest=True):
         """Send a direct notification using the device's own group and subgroup information.
@@ -853,14 +857,7 @@ class Device:
         Returns:
             bool: True if successful, False otherwise
         """
-        # Build the topic suffix with group/subgroup information
-        topic_suffix = f"{self.group_id}"
-        if hasattr(self, 'subgroup_ids') and self.subgroup_ids:
-            # Join subgroup IDs with commas
-            sub_group_str = ",".join(self.subgroup_ids)
-            topic_suffix += f"-{sub_group_str}"
-
-        topic = f"rainmaker/nodes/{self.node_thing_name}/notify/{topic_suffix}"
+        topic = f"rainmaker/nodes/{self.node_thing_name}/notify/{self._group_topic_suffix()}"
         if basic_ingest:
             topic = f"$aws/rules/node_notify_rule/{topic}"
 
@@ -1041,14 +1038,7 @@ class Device:
         Returns:
             bool: True if successful, False otherwise
         """
-        # Build the topic suffix with group information
-        topic_suffix = f"{self.group_id}"
-        if hasattr(self, 'subgroup_ids') and self.subgroup_ids:
-            # Join subgroup IDs with commas
-            sub_group_str = ",".join(self.subgroup_ids)
-            topic_suffix += f"-{sub_group_str}"
-
-        topic = f"rainmaker/nodes/{self.node_thing_name}/ts/{topic_suffix}"
+        topic = f"rainmaker/nodes/{self.node_thing_name}/ts/{self._group_topic_suffix()}"
         if basic_ingest:
             topic = f"$aws/rules/node_ts_rule/{topic}"
 
@@ -1086,11 +1076,7 @@ class Device:
             device_log("Error: Timeseries batch cannot contain more than 100 data points.")
             return False
 
-        topic_suffix = f"{self.group_id}"
-        if hasattr(self, 'subgroup_ids') and self.subgroup_ids:
-            topic_suffix += f"-{','.join(self.subgroup_ids)}"
-
-        topic = f"rainmaker/nodes/{self.node_thing_name}/ts/{topic_suffix}/batch"
+        topic = f"rainmaker/nodes/{self.node_thing_name}/ts/{self._group_topic_suffix()}/batch"
         if basic_ingest:
             topic = f"$aws/rules/node_ts_batch_rule/{topic}"
 

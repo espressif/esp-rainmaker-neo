@@ -1095,6 +1095,77 @@ def test_app_sim_prov_focuses_on_nothing_until_it_knows_the_node(app_sim, monkey
     assert app_sim.shadow_focus is None
 
 
+class _AutomationApi:
+    """Records the trigger and automation writes AppSim makes, in place of the REST API."""
+
+    def __init__(self, automation, node_triggers=None):
+        self.automation = automation
+        self.node_triggers = node_triggers or {}
+        self.put_triggers = {}
+        self.put_automation = None
+        self.deleted = False
+
+    def get_automation(self, group_id, automation_id):
+        return json.loads(json.dumps(self.automation))
+
+    def get_node_trigger(self, group_id, node_id):
+        return {'triggers': list(self.node_triggers.get(node_id, []))}
+
+    def set_node_trigger(self, group_id, node_id, body):
+        self.put_triggers[node_id] = json.loads(body)['triggers']
+        return True
+
+    def update_automation(self, group_id, automation_id, body):
+        self.put_automation = body
+        return {'message': 'success'}
+
+    def delete_automation(self, group_id, automation_id):
+        self.deleted = True
+        return True
+
+
+def _automation_sim(app_sim, monkeypatch, api):
+    app_sim.selected_group = {'group_id': 'g1', 'node_ids': ['n1', 'n2']}
+    for name in ('get_automation', 'get_node_trigger', 'set_node_trigger', 'update_automation', 'delete_automation'):
+        monkeypatch.setattr(app_sim.user, name, getattr(api, name))
+    return app_sim
+
+
+def test_add_trigger_writes_the_firmware_trigger_shape_and_keeps_the_automation(app_sim, monkeypatch):
+    api = _AutomationApi({'id': 'a1b', 'name': 'Dim', 'description': 'd', 'status': 'disabled',
+                          'conditions': {'or': ['n2~a1b~000']}, 'actions': {'targets': []}})
+    _automation_sim(app_sim, monkeypatch, api)
+
+    app_sim.handle_automation_command(['add-trigger', 'a1b', 'n1', 'Light', 'Brightness', 'GT', '50'])
+
+    assert api.put_triggers == {'n1': [{'id': 'n1~a1b~000', 'path': 'Light.Brightness', 'operator': 'gt', 'value': 50}]}
+    assert api.put_automation == {'name': 'Dim', 'description': 'd', 'status': 'disabled',
+                                  'conditions': {'or': ['n2~a1b~000'], 'and': ['n1~a1b~000']}, 'actions': {'targets': []}}
+
+
+@pytest.mark.parametrize('operator', ['>', 'gte', '=='])
+def test_add_trigger_refuses_an_operator_the_firmware_rejects(app_sim, monkeypatch, capsys, operator):
+    api = _AutomationApi({'id': 'a1b', 'name': 'Dim'})
+    _automation_sim(app_sim, monkeypatch, api)
+
+    app_sim.handle_automation_command(['add-trigger', 'a1b', 'n1', 'Light', 'Brightness', operator, '50'])
+
+    assert api.put_triggers == {} and api.put_automation is None
+    assert 'eq, ne, gt, lt, ge, le' in capsys.readouterr().out
+
+
+def test_delete_removes_only_its_own_triggers_from_each_node(app_sim, monkeypatch):
+    api = _AutomationApi(
+        {'id': 'a1b', 'name': 'Dim', 'conditions': {'and': ['n1~a1b~000'], 'or': ['n2~a1b~000']}},
+        node_triggers={'n1': [{'id': 'n1~a1b~000'}, {'id': 'n1~zzz~000'}], 'n2': [{'id': 'n2~a1b~000'}]})
+    _automation_sim(app_sim, monkeypatch, api)
+
+    app_sim.handle_automation_command(['delete', 'a1b'])
+
+    assert api.put_triggers == {'n1': [{'id': 'n1~zzz~000'}], 'n2': []}
+    assert api.deleted
+
+
 def test_use_group_reads_no_shadow(app_sim, monkeypatch):
     groups = {'groups': [{'group_id': 'g1', 'node_ids': ['n1', 'n2']}, {'group_id': 'g2', 'node_ids': []}]}
     response = type('Response', (), {'json': lambda self: groups, '__bool__': lambda self: True})()
@@ -1244,6 +1315,21 @@ def test_a_blocked_call_returns_what_it_always_returned(method, blocked, args):
     node = _unready_node()
     assert getattr(node, method)(*args) is blocked
     assert node.not_ready is not None
+
+
+@pytest.mark.parametrize('subgroups, suffix', [(None, 'g1'), ([], 'g1'), (['s1'], 'g1-s1'), (['s1', 's2'], 'g1-s1-s2')])
+def test_a_node_topic_joins_subgroups_with_a_dash(subgroups, suffix):
+    """The backend splits the group part of the notify topic on "-", as the firmware writes it."""
+    node = _unready_node(mqtt_connection=object(), group_id='g1', subgroup_ids=subgroups, node_thing_name='n1')
+    topics = []
+    node._publish_to_topic = lambda topic, payload, kind: topics.append(topic) or True
+
+    node.send_direct_notification({}, basic_ingest=False)
+    node.publish_timeseries_data('k', 'int', 1, basic_ingest=False)
+    node.publish_timeseries_batch([{'k': 'a'}], basic_ingest=False)
+
+    assert topics == [f'rainmaker/nodes/n1/notify/{suffix}', f'rainmaker/nodes/n1/ts/{suffix}',
+                      f'rainmaker/nodes/n1/ts/{suffix}/batch']
 
 
 def test_a_refusal_is_never_silent_by_default():
