@@ -184,8 +184,7 @@ pip install -e ./cli          # from a checkout; `pip install esp-morpheus` othe
 esp-morpheus user user@example.com
 ```
 
-`pip install -r requirements.txt` already does the editable install, so skip it if
-you set up the backend environment above.
+The make targets need no install: `make itest-setup` and `make destroy` run it from `cli/src` through [`scripts/esp-morpheus`](scripts/esp-morpheus). Install it only to use the command yourself.
 
 It needs AWS credentials for the target account and region for some commands, plus the deployment's outputs — either a local `rmng-outputs.json` or a published URL via `--client-outputs`.
 
