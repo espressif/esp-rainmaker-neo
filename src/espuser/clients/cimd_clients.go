@@ -147,13 +147,22 @@ func isValidMetadataDocumentURL(clientID string) bool {
 
 // metadataDocument is the part of a client's document this server reads; the two secret fields are kept raw only to detect them.
 type metadataDocument struct {
-	ClientID                string          `json:"client_id"`
-	RedirectURIs            []string        `json:"redirect_uris"`
-	TokenEndpointAuthMethod string          `json:"token_endpoint_auth_method"`
-	GrantTypes              []string        `json:"grant_types"`
-	ResponseTypes           []string        `json:"response_types"`
-	ClientSecret            json.RawMessage `json:"client_secret"`
-	ClientSecretExpiresAt   json.RawMessage `json:"client_secret_expires_at"`
+	ClientID                 string          `json:"client_id"`
+	RedirectURIs             []string        `json:"redirect_uris"`
+	TokenEndpointAuthMethod  string          `json:"token_endpoint_auth_method"`
+	TokenEndpointAuthMethods []string        `json:"token_endpoint_auth_methods_supported"`
+	GrantTypes               []string        `json:"grant_types"`
+	ResponseTypes            []string        `json:"response_types"`
+	ClientSecret             json.RawMessage `json:"client_secret"`
+	ClientSecretExpiresAt    json.RawMessage `json:"client_secret_expires_at"`
+}
+
+// offersPublicAuth reports whether the client can sign in as a public client. A client that lists none beside other methods uses none here, because discovery advertises none alone: {"token_endpoint_auth_method": "private_key_jwt", "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"]} -> true.
+func (doc *metadataDocument) offersPublicAuth() bool {
+	if len(doc.TokenEndpointAuthMethods) > 0 {
+		return slices.Contains(doc.TokenEndpointAuthMethods, oidc.TokenAuthNone)
+	}
+	return doc.TokenEndpointAuthMethod == "" || doc.TokenEndpointAuthMethod == oidc.TokenAuthNone
 }
 
 // fetchMetadataDocument reads the document over the SSRF-safe client, which follows no redirect and dials no private address, since the URL comes from an unauthenticated request (draft s6, s10.7). It makes one attempt: a second 10 s attempt would not fit API Gateway's 29 s, and the person can reload the sign-in.
@@ -182,7 +191,7 @@ func parseMetadataDocument(clientID string, body []byte) (*metadataDocument, err
 		return nil, invalid("client_id is not the document's URL")
 	case doc.ClientSecret != nil || doc.ClientSecretExpiresAt != nil:
 		return nil, invalid("a document may not carry a client secret")
-	case doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != oidc.TokenAuthNone:
+	case !doc.offersPublicAuth():
 		return nil, invalid("only a public client, token_endpoint_auth_method none, is supported")
 	case len(doc.GrantTypes) > 0 && !slices.Contains(doc.GrantTypes, oidc.GrantAuthorizationCode):
 		return nil, invalid("grant_types lacks authorization_code")

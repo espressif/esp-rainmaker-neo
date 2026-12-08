@@ -37,7 +37,7 @@ The document is never fetched again after sign-in. Draft §6 asks the server to 
 | Size | at most 5 KiB | §10.11 |
 | Identity | the document's `client_id` equals the URL | §4 |
 | No secret | `client_secret` or `client_secret_expires_at` present is refused | §4.1 |
-| Authentication | `token_endpoint_auth_method` absent or `none` | §5 |
+| Authentication | `none` offered: `token_endpoint_auth_methods_supported` holds `none`, or, when that list is absent, `token_endpoint_auth_method` is absent or `none`. A document that also offers `private_key_jwt`, as ChatGPT's does, signs in as a public client, because discovery advertises `none` alone | §5 |
 | Grants | `grant_types` absent or holding `authorization_code`; `response_types` absent or holding `code` | §6 |
 | Redirects | at least one; each passes the registration rules for `redirect_uris` | §4.2 |
 
