@@ -39,7 +39,7 @@ CONTEXT_SETTINGS = {'help_option_names': ['-h', '--help'], 'max_content_width': 
 @click.group(context_settings=CONTEXT_SETTINGS)
 @click.option('--client-outputs', envvar='MORPHEUS_OUTPUTS', metavar='SOURCE',
               help='Deployment outputs: a file path or an http(s) URL, such as a published '
-                   'rmng-client-outputs.json. Default: rmng-outputs.json.')
+                   'rmng-client-outputs.json. Default: rmng-outputs.json, else Neo Public.')
 @click.option('--json', 'json_mode', is_flag=True, envvar='MORPHEUS_JSON',
               help='Put the payload on stdout and everything else on stderr.')
 @click.option('--raw', is_flag=True,

@@ -30,6 +30,9 @@ REPO_ROOT = str(paths.repo_root()) if paths.repo_root() else None
 # by an older checkout still resolves.
 DEFAULT_OUTPUTS_FILE = 'rmng-outputs.json'
 
+# Used when no source is named and DEFAULT_OUTPUTS_FILE does not exist.
+NEO_PUBLIC_OUTPUTS_URL = 'https://rmng-public-assets-415091216266.s3.us-east-1.amazonaws.com/us-east-1/rmng-client-outputs.json'
+
 
 # The RainMaker Home app's client, which the password API issues to; used when the outputs lack HomeAppClientId.
 DEFAULT_HOME_APP_CLIENT_ID = 'rainmaker-neo-home-app-client'
@@ -59,8 +62,15 @@ def resolve_source(source=None):
 
     Inside a checkout, relative paths anchor to the repo root so the tool behaves identically from
     any directory in it; installed, they anchor to the CWD. URLs and absolute paths pass through.
+    No source and no local DEFAULT_OUTPUTS_FILE resolves to Neo Public.
     """
-    source = source or DEFAULT_OUTPUTS_FILE
+    if not source:
+        local = _anchor(DEFAULT_OUTPUTS_FILE)
+        return local if os.path.exists(local) else NEO_PUBLIC_OUTPUTS_URL
+    return _anchor(source)
+
+
+def _anchor(source):
     if source.startswith(_URL_SCHEMES):
         return source
     if os.path.isabs(source):

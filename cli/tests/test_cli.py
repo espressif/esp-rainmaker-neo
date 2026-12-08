@@ -318,6 +318,16 @@ def test_unreadable_outputs_fail_the_command_not_the_process(monkeypatch):
         _ = Session(outputs_source='rmng-outputs.json').settings
 
 
+def test_no_outputs_named_and_no_local_file_targets_neo_public(tmp_path, monkeypatch):
+    from esp_morpheus import outputs
+    local = tmp_path / 'rmng-outputs.json'
+    monkeypatch.setattr(outputs, 'DEFAULT_OUTPUTS_FILE', str(local))
+    assert outputs.resolve_source() == outputs.NEO_PUBLIC_OUTPUTS_URL
+    assert outputs.resolve_source(str(tmp_path / 'named.json')) == str(tmp_path / 'named.json')
+    local.write_text('{}')
+    assert outputs.resolve_source() == str(local)
+
+
 # --- the admin context banner -----------------------------------------------
 
 class BannerUser:

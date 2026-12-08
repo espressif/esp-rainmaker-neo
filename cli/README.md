@@ -45,7 +45,7 @@ Needs Python 3.12 or later.
 The outputs are a JSON file keyed by stack name (`espuser-base`, `espuser-core`, `rmng-base`,
 `rmng-core`, ...). Give `esp-morpheus` a path or a URL.
 
-**A local file (default).** With no flag, `esp-morpheus` reads `rmng-outputs.json`. A relative path resolves against the repo root when run from anywhere inside a checkout (`MORPHEUS_REPO_ROOT` overrides the detected root), and against the working directory outside one.
+**A local file (default).** With no flag, `esp-morpheus` reads `rmng-outputs.json`. A relative path resolves against the repo root when run from anywhere inside a checkout (`MORPHEUS_REPO_ROOT` overrides the detected root), and against the working directory outside one. When that file does not exist, it uses Neo Public's published outputs.
 
 ```bash
 esp-morpheus user someone@example.com
