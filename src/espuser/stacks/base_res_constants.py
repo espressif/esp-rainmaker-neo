@@ -69,6 +69,8 @@ USER_SSM_PARAMETERS = {
 HOME_APP_CLIENT_ID = 'rainmaker-neo-home-app-client'
 # The app returns here from both sign-in and sign-out.
 HOME_APP_REDIRECT_URI = 'rainmaker://com.espressif.novahome/success'
+# The Home web app: a browser cannot keep a secret, and a native client cannot redirect to https.
+HOME_WEB_CLIENT_ID = 'rainmaker-neo-home-web-client'
 
 
 def asset_data_uri(relative_path: str) -> str:
@@ -77,13 +79,13 @@ def asset_data_uri(relative_path: str) -> str:
     return f'data:image/{path.suffix.lstrip(".")};base64,' + base64.b64encode(path.read_bytes()).decode()
 
 
-# Shown beside the app's name on the consent screen and in a person's session lists; a logo stays near 2 KB because the seed hands its Lambda every client in one environment variable, which Lambda caps at 4 KB.
+# Shown beside the app's name on the consent screen and in a person's session lists; the registry caps a logo at 4 KiB decoded.
 HOME_APP_LOGO_URI = asset_data_uri('rainmaker_home_logo.png')
 
 
 def first_party_client_ids(home_app_client_id: str) -> list:
-    """The apps the identity pool federates and USER_CLIENT_ID pins for /v1/user/credentials, listed once so the two cannot drift: the Home app client espuser-base publishes, which is HOME_APP_CLIENT_ID."""
-    return [home_app_client_id]
+    """The apps the identity pool federates and USER_CLIENT_ID pins for /v1/user/credentials, listed once so the two cannot drift: the Home app client espuser-base publishes, then every other seeded first-party client. "rainmaker-neo-home-app-client" -> ["rainmaker-neo-home-app-client", "rainmaker-neo-home-web-client"]."""
+    return [home_app_client_id] + [c['client_id'] for c in SEEDED_OAUTH_CLIENTS if c.get('first_party') and c['client_id'] != HOME_APP_CLIENT_ID]
 
 
 # The scopes of a client that acts while the person is away (an assistant link, an MCP connector); offline_access keeps its grant through every sign-out (OIDC Core 1.0 s11).
@@ -104,6 +106,10 @@ SEEDED_OAUTH_CLIENTS = [
     {'client_id': HOME_APP_CLIENT_ID, 'client_name': 'RainMaker Home', 'client_type': 'public', 'application_type': 'native',
      'grant_types': ['authorization_code', 'refresh_token'], 'require_pkce': True, 'first_party': True,
      'redirect_uris': [HOME_APP_REDIRECT_URI], 'logo_uri': HOME_APP_LOGO_URI},
+    # Its redirect is the deployment's own web host, which the operator adds through the admin API.
+    {'client_id': HOME_WEB_CLIENT_ID, 'client_name': 'RainMaker Home', 'client_type': 'public', 'application_type': 'web',
+     'grant_types': ['authorization_code', 'refresh_token'], 'require_pkce': True, 'first_party': True,
+     'logo_uri': HOME_APP_LOGO_URI},
     # Not a client: what every metadata-document client may have, its scopes, resources, providers and sign-up choice; each client's own document supplies its redirect URIs.
     {'client_id': CIMD_CLIENT_SETTINGS_ID, 'client_name': 'CIMD client settings', 'client_type': 'public', 'application_type': 'web',
      'grant_types': ['authorization_code', 'refresh_token'], 'require_pkce': True, 'scopes': OFFLINE_CLIENT_SCOPES + [SMART_HOME_SCOPE]},
@@ -112,6 +118,7 @@ SEEDED_OAUTH_CLIENTS = [
 # The APIs each seeded client calls, its default first. Each API's own stack grants its resource once the API is discovered, since neo and MCP only exist after espuser deploys.
 SEEDED_CLIENT_APIS = {
     HOME_APP_CLIENT_ID: ['neo', 'espuser'],
+    HOME_WEB_CLIENT_ID: ['neo', 'espuser'],
     CIMD_CLIENT_SETTINGS_ID: ['mcp'],
 }
 

@@ -130,14 +130,13 @@ def seed(monkeypatch):
     monkeypatch.setenv("TABLE_NAME", "espuser-oauth-clients")
 
     def run(table, ssm=None, clients=SEEDED_OAUTH_CLIENTS, secret_params=None):
-        monkeypatch.setenv("SEEDED_CLIENTS", json.dumps(clients))
         monkeypatch.setenv("SECRET_PARAMS", json.dumps(secret_params or {}))
         namespace = {}
         exec(_SEED_OAUTH_CLIENTS_CODE, namespace)
         namespace["_table"] = lambda: table
         namespace["_ssm"] = lambda: ssm or FakeSSM()
         namespace["send"] = lambda event, ctx, status: sent.append(status)
-        namespace["handler"]({"RequestType": "Update"}, None)
+        namespace["handler"]({"RequestType": "Update", "ResourceProperties": {"Clients": json.dumps(clients)}}, None)
         return sent[-1]
 
     return run
@@ -269,14 +268,14 @@ def test_every_seeded_logo_is_one_the_registry_accepts():
     from src.rmneo.stacks import base_res_constants as rmng
     clients = SEEDED_OAUTH_CLIENTS + [rmng.ALEXA_OAUTH_CLIENT, rmng.GVA_OAUTH_CLIENT, rmng.SMART_THINGS_OAUTH_CLIENT]
     logos = [c["logo_uri"] for c in clients if "logo_uri" in c]
-    assert len(logos) == 4, "the Home app and each assistant carry a logo"
+    assert len(logos) == 5, "the Home apps and each assistant carry a logo"
     for uri in logos:
         match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})", uri)
         assert match and len(base64.b64decode(match.group(2))) <= 4 * 1024
 
 
 def test_the_seed_lambda_environment_stays_under_lambdas_4_kb_limit():
-    """The seed hands its Lambda every client in one environment variable, so a larger logo would fail the espuser-base deploy."""
+    """The clients, logos included, travel as a custom resource property, so the environment stays small however many clients carry a logo."""
     from aws_cdk import App, Environment, Stack
     from aws_cdk.assertions import Template
 
@@ -290,9 +289,21 @@ def test_the_seed_lambda_environment_stays_under_lambdas_4_kb_limit():
     assert sum(len(k) + len(v) for k, v in variables.items()) <= 4 * 1024
 
 
+def test_a_delete_from_an_older_seed_without_the_clients_property_succeeds(monkeypatch):
+    """Negative: CloudFormation deletes with the old properties, which before seed version 5 carried no Clients."""
+    from app_common import _SEED_OAUTH_CLIENTS_CODE
+    monkeypatch.setenv("TABLE_NAME", "espuser-oauth-clients")
+    monkeypatch.setenv("SECRET_PARAMS", "{}")
+    sent, namespace = [], {}
+    exec(_SEED_OAUTH_CLIENTS_CODE, namespace)
+    namespace["send"] = lambda event, ctx, status: sent.append(status)
+    namespace["handler"]({"RequestType": "Delete", "ResourceProperties": {"ClientsHash": "old"}}, None)
+    assert sent == ["SUCCESS"]
+
+
 @pytest.mark.parametrize("client_name", ["ALEXA_OAUTH_CLIENT", "GVA_OAUTH_CLIENT", "SMART_THINGS_OAUTH_CLIENT"])
 def test_an_assistant_seed_lambda_environment_stays_under_lambdas_4_kb_limit(client_name):
-    """Each assistant stack seeds its one client, logo included, through the same environment variable, so a larger logo would fail that stack's deploy."""
+    """Each assistant stack seeds its one client through the same custom resource, so its environment stays small too."""
     from aws_cdk import App, Environment, Stack
     from aws_cdk.assertions import Template
 
@@ -415,14 +426,15 @@ def test_only_the_assistants_and_the_metadata_document_settings_are_declared_wit
 
 
 def test_only_the_assistants_and_the_metadata_document_settings_are_declared_with_offline_access():
-    """Negative: the Home app signs in through a browser session, so its grants end with that session."""
+    """Negative: the Home apps sign in through a browser session, so their grants end with that session."""
     from src.espuser.stacks.base_res_constants import (
         HOME_APP_CLIENT_ID,
+        HOME_WEB_CLIENT_ID,
         SEEDED_OAUTH_CLIENTS,
     )
     from src.rmneo.stacks import base_res_constants as rmng
     declared = {c["client_id"]: c.get("scopes", []) for c in SEEDED_OAUTH_CLIENTS + [rmng.ALEXA_OAUTH_CLIENT, rmng.GVA_OAUTH_CLIENT, rmng.SMART_THINGS_OAUTH_CLIENT]}
-    assert {cid for cid, scopes in declared.items() if "offline_access" in scopes} == set(declared) - {HOME_APP_CLIENT_ID}
+    assert {cid for cid, scopes in declared.items() if "offline_access" in scopes} == set(declared) - {HOME_APP_CLIENT_ID, HOME_WEB_CLIENT_ID}
 
 
 def test_the_seed_fails_on_a_confidential_client_with_no_secret(seed):
@@ -519,6 +531,20 @@ def test_each_api_a_seeded_client_uses_is_declared_once_with_the_default_first()
     seeded = {c["client_id"] for c in SEEDED_OAUTH_CLIENTS}
     assert set(SEEDED_CLIENT_APIS) == seeded
     assert SEEDED_CLIENT_APIS["rainmaker-neo-home-app-client"] == ["neo", "espuser"]
+    assert SEEDED_CLIENT_APIS["rainmaker-neo-home-web-client"] == ["neo", "espuser"]
+
+
+def test_the_seed_creates_the_home_web_app_as_a_public_first_party_web_client(seed):
+    table, ssm = FakeClientsTable(), FakeSSM()
+    assert seed(table, ssm) == "SUCCESS"
+    web = table.rows["rainmaker-neo-home-web-client"]
+    fields = ("client_type", "application_type", "first_party", "require_pkce", "grant_types", "scopes")
+    assert {f: web[f] for f in fields} == {
+        "client_type": "public", "application_type": "web", "first_party": True, "require_pkce": True,
+        "grant_types": ["authorization_code", "refresh_token"], "scopes": ["openid", "email", "phone", "profile"],
+    }
+    assert "redirect_uris" not in web, "the web host differs per deployment, so the operator registers it"
+    assert "secret" not in web
 
 
 def test_espuser_seeds_neither_user_pool_client_nor_va_client():
@@ -531,10 +557,13 @@ def test_espuser_seeds_neither_user_pool_client_nor_va_client():
     assert not declared & {"user-pool-client", "va-client"}
 
 
-def test_the_first_party_list_is_the_published_esp_user_client_alone():
-    """The identity pool and /v1/user/credentials trust the one client espuser-base publishes, with no duplicate entry."""
+def test_the_first_party_list_is_the_published_esp_user_client_and_the_seeded_first_party_clients():
+    """The identity pool and /v1/user/credentials trust the client espuser-base publishes and every seeded first-party client, with no duplicate entry; the metadata-document settings are not first party."""
     from src.espuser.stacks.base_res_constants import (
+        CIMD_CLIENT_SETTINGS_ID,
         HOME_APP_CLIENT_ID,
+        HOME_WEB_CLIENT_ID,
         first_party_client_ids,
     )
-    assert first_party_client_ids(HOME_APP_CLIENT_ID) == [HOME_APP_CLIENT_ID]
+    assert first_party_client_ids(HOME_APP_CLIENT_ID) == [HOME_APP_CLIENT_ID, HOME_WEB_CLIENT_ID]
+    assert CIMD_CLIENT_SETTINGS_ID not in first_party_client_ids(HOME_APP_CLIENT_ID)
