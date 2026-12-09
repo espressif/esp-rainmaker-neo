@@ -241,7 +241,7 @@ esp-morpheus admin                             # a prompt over the same tree
 people in, and the identity providers the sign-in page offers. `clients update` and `providers
 update` change only the fields they are given; every other field is kept. `clients apply` registers
 every client in a JSON file, by the API's field names, and replaces whole any client already registered:
-a field the file leaves out is cleared, except `application_type` and `allow_sign_up`, which keep their stored value. It refuses a field the API does not take, before writing anything. [`oauth_clients.example.json`](src/esp_morpheus/data/examples/oauth_clients.example.json) shows the format, with one public app and one confidential client: copy it and replace every `example` value.
+a field the file leaves out is cleared, except `application_type` and `allow_sign_up`, which keep their stored value. It refuses a field the API does not take, before writing anything. `src/esp_morpheus/data/examples/oauth_clients.example.json` shows the format, with one public app and one confidential client: copy it and replace every `example` value.
 `clients update --clear` (repeatable: `redirect-uri`, `post-logout-redirect-uri`, `grant`, `scope`, `resource`, `provider`, `default-resource`, `logo`) empties a list or drops the default resource or logo; the name cannot be cleared.
 A client needs at least one `--resource` to get a token, and `--default-resource` for a sign-in that names none. `--application-type native` is for an app on a device: it must be public and redirect to its own scheme or a loopback address. `--logo FILE` is a PNG, JPEG or WebP of at most 4 KiB shown on the consent screen, and `--no-sign-up` hides account creation on the client's sign-in page.
 
