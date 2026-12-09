@@ -222,7 +222,6 @@ cdk_synth:
     # requirements.txt is installed in the image, so this is a no-op unless the branch
     # changes it, in which case only the delta is fetched.
     - pip3 install -r requirements.txt
-    - pip3 install -e ./cli --no-deps
   script:
     - make go_build
     - CDK_OUTDIR=cdk.out.rmng python3 cdk/apps/rmng.py
@@ -341,7 +340,7 @@ cli_test:
         - tools/**/*
         - test/helpers/**/*
   before_script:
-    # ./cli itself is installed in the image via requirements.txt; this adds the test extra.
+    # The image strips editable entries, so ./cli is installed here, with its test extra.
     - pip3 install -e "./cli[test]"
   script:
     - pytest cli/tests -q
@@ -388,7 +387,6 @@ py_unittest:
     when: always
   before_script:
     - pip3 install -r requirements.txt
-    - pip3 install -e ./cli --no-deps
     - curl -o resource-pool-cli.py ${RMNG_RESOURCE_POOL}/download-cli
     - python3 resource-pool-cli.py status
     - python3 resource-pool-cli.py grab --user-id ${CI_JOB_ID} --resource-type

@@ -1,0 +1,9 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Runs esp-morpheus from this checkout's cli/src, so make targets need no `pip install ./cli`.
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHONPATH="$repo_root/cli/src${PYTHONPATH:+:$PYTHONPATH}" exec python3 -c \
+    'import sys; sys.argv[0] = "esp-morpheus"; from esp_morpheus.cli.main import main; main()' "$@"

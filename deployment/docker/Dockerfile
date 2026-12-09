@@ -86,8 +86,7 @@ RUN python3.12 -m pip install --upgrade pip
 COPY requirements*.txt ./
 
 # Install Python requirements
-# Editable entries are stripped: requirements.txt carries `-e ./cli`, whose source is not
-# in the image, and every job that needs it installs it from its own checkout anyway.
+# Editable entries are stripped: their source is not in the image, and every job that needs one installs it from its own checkout.
 RUN for f in requirements.txt requirements-dev.txt requirements-test.txt; do \
         if [ -f "$f" ]; then grep -v '^[[:space:]]*-e[[:space:]]' "$f" > /tmp/req.txt && pip3 install -r /tmp/req.txt; fi; \
     done && rm -f /tmp/req.txt
