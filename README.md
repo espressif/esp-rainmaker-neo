@@ -32,7 +32,7 @@ ESP RainMaker Neo is a serverless, open-source IoT cloud for ESP devices that yo
 | ------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | [esp-rainmaker-neo](https://github.com/espressif/esp-rainmaker-neo)                   | (this repository) Cloud backend, admin dashboard |
 | [esp-rainmaker-neo-firmware](https://github.com/espressif/esp-rainmaker-neo-firmware) | Device firmware SDK                              |
-| [esp-rainmaker-home](https://github.com/espressif/esp-rainmaker-home)<br>[esp-rainmaker-neo-app-sdk-ts](https://github.com/espressif/esp-rainmaker-neo-app-sdk-ts) | ESP RainMaker Home phone app (iOS and Android)<br>ESP RainMaker Neo App SDK (TypeScript) |
+| [esp-rainmaker-home](https://github.com/espressif/esp-rainmaker-home)<br>[esp-rainmaker-neo-app-sdk-ts](https://github.com/espressif/esp-rainmaker-neo-app-sdk-ts)<br>[esp-rainmaker-neo-matter-app-sdk-ts](https://github.com/espressif/esp-rainmaker-neo-matter-app-sdk-ts) | ESP RainMaker Home phone app (iOS and Android)<br>ESP RainMaker Neo App SDK (TypeScript)<br>ESP RainMaker Neo Matter App SDK (TypeScript) |
 
 ---
 
