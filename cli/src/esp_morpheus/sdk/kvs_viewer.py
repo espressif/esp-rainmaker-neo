@@ -14,6 +14,8 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from . import kvs_cache
+
 # Suppress FFmpeg duplicate library warnings from cv2 and av (Issue #9)
 # On macOS, cv2 and av ship duplicate AV libraries causing Objective-C runtime warnings.
 # These are written to stderr by the ObjC runtime, so we suppress stderr during import.
@@ -352,7 +354,6 @@ class KVSStreamingClient:
         self.stats = VideoStatistics()
         self.peer_connection = None
         self.video_track_handler = None
-        self.kvs_client = None
         self.running = False
         self._frame_task = None
         self._stream_start_time = None
@@ -366,13 +367,27 @@ class KVSStreamingClient:
 
         # Initialize KVS client - boto3 handles sigv4 signing automatically
         # Following Python SDK reference pattern
-        self.kvs_client = boto3.client(
-            'kinesisvideo',
-            region_name=credentials.region,
-            aws_access_key_id=credentials.access_key_id,
-            aws_secret_access_key=credentials.secret_access_key,
-            aws_session_token=credentials.session_token
-        )
+        # Created on first use: with cached channel lookups it is not needed.
+        self._kvs_client = None
+        # Set by connect(): the channel lookups came from the cache, and the offer was sent.
+        self.used_cached_channel = False
+        self.offer_sent = False
+        self.fresh_lookup = False
+
+    @property
+    def kvs_client(self):
+        if self._kvs_client is None:
+            self._kvs_client = boto3.client(
+                'kinesisvideo',
+                region_name=self.credentials.region,
+                aws_access_key_id=self.credentials.access_key_id,
+                aws_secret_access_key=self.credentials.secret_access_key,
+                aws_session_token=self.credentials.session_token
+            )
+        return self._kvs_client
+
+    def channel_cache_key(self):
+        return f"channel/{self.credentials.region}/{self.channel_arn}"
 
     def _create_wss_url(self, wss_endpoint, channel_arn, client_id=None):
         """
@@ -673,47 +688,55 @@ class KVSStreamingClient:
         try:
             # Resolve channel name to ARN if needed
             # Following Python SDK reference pattern - use boto3 which handles sigv4 automatically
-            actual_channel_arn = self.channel_arn
+            cached = None if self.fresh_lookup else kvs_cache.get(self.channel_cache_key())
+            if cached:
+                actual_channel_arn, wss_endpoint, https_endpoint = cached['arn'], cached['wss'], cached['https']
+                self.used_cached_channel = True
+                log.info(f"Using the cached channel ARN and endpoints: {actual_channel_arn}")
+            else:
+                actual_channel_arn = self.channel_arn
 
-            if not actual_channel_arn.startswith('arn:aws:kinesisvideo:'):
-                log.info(f"Channel name provided, resolving to ARN: {self.channel_arn}")
-                try:
-                    # Use boto3 client - it handles sigv4 signing automatically
-                    describe_response = self.kvs_client.describe_signaling_channel(
-                        ChannelName=self.channel_arn
-                    )
-                    actual_channel_arn = describe_response['ChannelInfo']['ChannelARN']
-                    log.info(f"Resolved channel ARN: {actual_channel_arn}")
-                except Exception as e:
-                    log.error(f"Failed to resolve channel name to ARN: {e}")
-                    raise Exception(f"Failed to resolve channel name '{self.channel_arn}' to ARN: {e}") from e
+                if not actual_channel_arn.startswith('arn:aws:kinesisvideo:'):
+                    log.info(f"Channel name provided, resolving to ARN: {self.channel_arn}")
+                    try:
+                        # Use boto3 client - it handles sigv4 signing automatically
+                        describe_response = self.kvs_client.describe_signaling_channel(
+                            ChannelName=self.channel_arn
+                        )
+                        actual_channel_arn = describe_response['ChannelInfo']['ChannelARN']
+                        log.info(f"Resolved channel ARN: {actual_channel_arn}")
+                    except Exception as e:
+                        log.error(f"Failed to resolve channel name to ARN: {e}")
+                        raise Exception(f"Failed to resolve channel name '{self.channel_arn}' to ARN: {e}") from e
 
-            # Get signaling channel endpoint using boto3
-            # Following Python SDK reference pattern - boto3 handles all sigv4 signing
-            response = self.kvs_client.get_signaling_channel_endpoint(
-                ChannelARN=actual_channel_arn,
-                SingleMasterChannelEndpointConfiguration={
-                    'Protocols': ['WSS', 'HTTPS'],
-                    'Role': 'VIEWER'
-                }
-            )
+                # Get signaling channel endpoint using boto3
+                # Following Python SDK reference pattern - boto3 handles all sigv4 signing
+                response = self.kvs_client.get_signaling_channel_endpoint(
+                    ChannelARN=actual_channel_arn,
+                    SingleMasterChannelEndpointConfiguration={
+                        'Protocols': ['WSS', 'HTTPS'],
+                        'Role': 'VIEWER'
+                    }
+                )
 
-            endpoints = response['ResourceEndpointList']
-            wss_endpoint = None
-            https_endpoint = None
-            for endpoint in endpoints:
-                if endpoint['Protocol'] == 'WSS':
-                    wss_endpoint = endpoint['ResourceEndpoint']
-                elif endpoint['Protocol'] == 'HTTPS':
-                    https_endpoint = endpoint['ResourceEndpoint']
+                endpoints = response['ResourceEndpointList']
+                wss_endpoint = None
+                https_endpoint = None
+                for endpoint in endpoints:
+                    if endpoint['Protocol'] == 'WSS':
+                        wss_endpoint = endpoint['ResourceEndpoint']
+                    elif endpoint['Protocol'] == 'HTTPS':
+                        https_endpoint = endpoint['ResourceEndpoint']
 
-            if not wss_endpoint:
-                raise Exception("WSS endpoint not found")
-            if not https_endpoint:
-                raise Exception("HTTPS endpoint not found")
+                if not wss_endpoint:
+                    raise Exception("WSS endpoint not found")
+                if not https_endpoint:
+                    raise Exception("HTTPS endpoint not found")
 
-            log.info(f"WSS endpoint: {wss_endpoint}")
-            log.info(f"HTTPS endpoint: {https_endpoint}")
+                log.info(f"WSS endpoint: {wss_endpoint}")
+                log.info(f"HTTPS endpoint: {https_endpoint}")
+                kvs_cache.put(self.channel_cache_key(),
+                              {'arn': actual_channel_arn, 'wss': wss_endpoint, 'https': https_endpoint})
 
             # Generate client ID (needed for both ICE server config and WebSocket URL)
             client_id = str(uuid.uuid4())
@@ -1120,6 +1143,7 @@ class KVSStreamingClient:
                 # Queue ICE candidates received before setRemoteDescription
                 # ICE agent needs remote description (with ICE ufrag/pwd) to respond to STUN requests
                 queued_ice_candidates = []
+                self.offer_sent = True
                 log.info("Waiting for SDP answer and ICE candidates from KVS...")
 
                 try:
@@ -2030,13 +2054,29 @@ async def start_kvs_streaming(credentials: AWSCredentials, channel_arn: str,
 
     # Run streaming with Ctrl+C support and duration timeout.
     # Use asyncio.wait_for for reliable duration enforcement.
-    try:
+    async def _run(client):
         if duration:
             # Add extra time for connection setup (ICE/DTLS handshake)
             total_timeout = duration + 60
             await asyncio.wait_for(client.run(duration=duration), timeout=total_timeout)
         else:
             await client.run(duration=duration)
+
+    try:
+        try:
+            await _run(client)
+        except Exception as e:
+            # A cached channel lookup may be stale: look it up again once, but only when
+            # the failure came before the offer, so a call that reached the camera is not repeated.
+            if not client.used_cached_channel or client.offer_sent:
+                raise
+            log.info(f"Connecting with the cached channel lookups failed ({e}); looking them up again")
+            kvs_cache.drop(client.channel_cache_key())
+            await client.stop()
+            client = KVSStreamingClient(credentials=credentials, channel_arn=channel_arn,
+                                        show_video=show_video, save_path=save_path)
+            client.fresh_lookup = True
+            await _run(client)
     except TimeoutError:
         print(f"\nStream duration ({duration}s) reached.")
     except (KeyboardInterrupt, asyncio.CancelledError):

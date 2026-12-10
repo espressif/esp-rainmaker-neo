@@ -2059,9 +2059,13 @@ def test_a_given_group_skips_the_group_lookup():
 
 class _StreamUser:
     region = 'us-east-1'
+    username = 'someone'
 
     def __init__(self):
         self.requests = []
+
+    def node_group(self, node_id):
+        return 'g-1'
 
     def get_node_service_credentials(self, node_id, services, group_id=None):
         self.requests.append((node_id, services, group_id))
@@ -2069,8 +2073,9 @@ class _StreamUser:
 
 
 @pytest.fixture
-def stream_user(outputs_file, monkeypatch):
+def stream_user(outputs_file, monkeypatch, tmp_path):
     user = _StreamUser()
+    monkeypatch.setattr('esp_morpheus.sdk.kvs_cache._path', lambda: tmp_path / 'kvs_cache.json')
     monkeypatch.setenv('MORPHEUS_OUTPUTS', outputs_file)
     monkeypatch.setattr(Session, 'authenticated_user', lambda self, on_failure='raise': user)
     return user
@@ -2087,7 +2092,7 @@ def test_stream_views_the_nodes_channel_with_its_kvs_credentials(run, stream_use
 
     result = run('user', 'someone', 'node', 'camera-stream', 'n-1', '--duration', '5', '--stats-only')
     assert result.exit_code == 0, result.output
-    assert stream_user.requests == [('n-1', ['kvs'], None)]
+    assert stream_user.requests == [('n-1', ['kvs'], 'g-1')]
     credentials, channel, kwargs = started[0]
     assert channel == 'rmng-v1-n-1'
     assert (credentials.access_key_id, credentials.region, credentials.expiration) == ('a', 'us-east-1', 7)

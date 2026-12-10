@@ -121,7 +121,7 @@ def camera_stream(user, node_id, group_id, channel, duration, stats_only, save_p
     from ..sdk import kvs_viewer
 
     user.verify_cors = False  # viewing a stream does not need the deployment's CORS setup checked
-    assumed = user.get_node_service_credentials(node_id, ['kvs'], group_id=group_id)
+    assumed = _kvs_credentials(user, node_id, group_id)
     credentials = kvs_viewer.AWSCredentials(assumed['access_key'], assumed['secret_key'],
                                             assumed['session_token'], user.region, assumed.get('expiration'))
     channel = channel or f"rmng-v1-{node_id}"
@@ -132,6 +132,29 @@ def camera_stream(user, node_id, group_id, channel, duration, stats_only, save_p
     except KeyboardInterrupt:
         output.info("Stream stopped")
 
+
+
+def _kvs_credentials(user, node_id, group_id):
+    """KVS credentials for node_id. The node's group comes from the cache when it is
+    there, since finding it lists every group; a cached group that is refused is
+    looked up again once."""
+    from ..sdk import kvs_cache
+    group_key = f"group/{user.region}/{user.username}/{node_id}"
+    group = group_id or kvs_cache.get(group_key)
+    from_cache = group is not None and not group_id
+    if group is None:
+        group = user.node_group(node_id)
+    try:
+        assumed = user.get_node_service_credentials(node_id, ['kvs'], group_id=group)
+    except AssertionError:
+        if not from_cache:
+            raise
+        kvs_cache.drop(group_key)
+        group, from_cache = user.node_group(node_id), False
+        assumed = user.get_node_service_credentials(node_id, ['kvs'], group_id=group)
+    if group and not group_id and not from_cache:
+        kvs_cache.put(group_key, group)
+    return assumed
 
 def _stream_local(user, node_id, group_id, host, port, pop, duration, stats_only, save_path):
     """Stream NODE_ID over Local Control signaling; raises LocalControlError when no stream was set up."""
