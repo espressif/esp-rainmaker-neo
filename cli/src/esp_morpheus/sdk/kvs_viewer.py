@@ -118,6 +118,18 @@ class AWSCredentials:
     expiration: int | None = None
 
 
+def inbound_rtp_stats(report):
+    """Return the inbound-rtp entry of an aiortc stats report, or None.
+
+    The transport and candidate-pair entries also have packetsReceived, so a
+    counter must come from this entry only.
+    """
+    for stat in report.values():
+        if getattr(stat, 'type', None) == 'inbound-rtp':
+            return stat
+    return None
+
+
 class VideoStatistics:
     """Class to track video streaming statistics."""
 
@@ -132,8 +144,10 @@ class VideoStatistics:
         # RTP-level stats from aiortc (updated via update_rtp_stats)
         self._last_packets = 0
         self._last_packets_lost = 0
+        self._last_bytes = 0
         self._interval_packets = 0
         self._interval_packets_lost = 0
+        self._interval_bytes = 0
         self._rtp_bitrate_mbps = 0.0
 
     def update_frame(self, resolution=None, codec=None):
@@ -145,14 +159,14 @@ class VideoStatistics:
         if codec:
             self.codec = codec
 
-    def update_rtp_stats(self, packets_received, packets_lost):
-        """Update with RTP-level stats from aiortc receiver.getStats()."""
-        new_packets = packets_received - self._last_packets
-        new_lost = packets_lost - self._last_packets_lost
-        self._interval_packets += new_packets
-        self._interval_packets_lost += new_lost
+    def update_rtp_stats(self, packets_received, packets_lost, bytes_received=0):
+        """Update with the cumulative counters of the video inbound-rtp stats."""
+        self._interval_packets += max(0, packets_received - self._last_packets)
+        self._interval_packets_lost += max(0, packets_lost - self._last_packets_lost)
+        self._interval_bytes += max(0, bytes_received - self._last_bytes)
         self._last_packets = packets_received
         self._last_packets_lost = packets_lost
+        self._last_bytes = bytes_received
 
     def get_stats_string(self):
         """Get formatted statistics string with instantaneous FPS and RTP bitrate."""
@@ -160,8 +174,7 @@ class VideoStatistics:
         interval = now - self._interval_start
         if interval > 0:
             fps = self._interval_frames / interval
-            # Estimate bitrate from RTP packets (avg ~1200 bytes per RTP packet)
-            self._rtp_bitrate_mbps = (self._interval_packets * 1200 * 8) / interval / 1000000
+            self._rtp_bitrate_mbps = (self._interval_bytes * 8) / interval / 1000000
         else:
             fps = 0
 
@@ -173,6 +186,7 @@ class VideoStatistics:
         self._interval_frames = 0
         self._interval_packets = 0
         self._interval_packets_lost = 0
+        self._interval_bytes = 0
         self._interval_start = now
 
         resolution_str = f"{self.resolution[0]}x{self.resolution[1]}" if self.resolution else "Unknown"
@@ -605,12 +619,11 @@ class KVSStreamingClient:
                         try:
                             for receiver in self.peer_connection.getReceivers():
                                 if receiver.track and receiver.track.kind == "video":
-                                    stats = await receiver.getStats()
-                                    for stat in stats.values():
-                                        if hasattr(stat, 'packetsReceived'):
-                                            self.stats.update_rtp_stats(
-                                                stat.packetsReceived,
-                                                getattr(stat, 'packetsLost', 0))
+                                    stat = inbound_rtp_stats(await receiver.getStats())
+                                    if stat is not None:
+                                        self.stats.update_rtp_stats(stat.packetsReceived,
+                                                                    getattr(stat, 'packetsLost', 0),
+                                                                    getattr(stat, 'bytesReceived', 0))
                         except Exception:
                             pass
                     print(self.stats.get_stats_string(), flush=True)
