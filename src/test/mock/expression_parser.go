@@ -6,6 +6,8 @@ package mock
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -252,6 +254,51 @@ func avComparable(a, b types.AttributeValue) bool {
 	return a != nil && b != nil && fmt.Sprintf("%T", a) == fmt.Sprintf("%T", b)
 }
 
+// documentEqual compares the types DynamoDB supports only = and <> on; ok is false for S, N and B, which CompareAttributeValues orders.
+func documentEqual(a, b types.AttributeValue) (equal, ok bool) {
+	switch av := a.(type) {
+	case *types.AttributeValueMemberM:
+		bv := b.(*types.AttributeValueMemberM)
+		return maps.EqualFunc(av.Value, bv.Value, avEqual), true
+	case *types.AttributeValueMemberL:
+		bv := b.(*types.AttributeValueMemberL)
+		return slices.EqualFunc(av.Value, bv.Value, avEqual), true
+	case *types.AttributeValueMemberSS:
+		return sameSet(av.Value, b.(*types.AttributeValueMemberSS).Value), true
+	case *types.AttributeValueMemberNS:
+		return sameSet(av.Value, b.(*types.AttributeValueMemberNS).Value), true
+	case *types.AttributeValueMemberBS:
+		as := make([]string, len(av.Value))
+		for i, v := range av.Value {
+			as[i] = string(v)
+		}
+		bs := make([]string, 0, len(as))
+		for _, v := range b.(*types.AttributeValueMemberBS).Value {
+			bs = append(bs, string(v))
+		}
+		return sameSet(as, bs), true
+	case *types.AttributeValueMemberBOOL:
+		return av.Value == b.(*types.AttributeValueMemberBOOL).Value, true
+	case *types.AttributeValueMemberNULL:
+		return true, true
+	}
+	return false, false
+}
+
+func avEqual(a, b types.AttributeValue) bool {
+	if !avComparable(a, b) {
+		return false
+	}
+	if equal, ok := documentEqual(a, b); ok {
+		return equal
+	}
+	return CompareAttributeValues(a, b) == 0
+}
+
+func sameSet(a, b []string) bool {
+	return len(a) == len(b) && slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
 type cmpNode struct {
 	lhs, rhs operand
 	op       string
@@ -268,6 +315,15 @@ func (c cmpNode) eval(e *Mexpression, item map[string]types.AttributeValue) (boo
 	}
 	if !avComparable(lv, rv) {
 		return false, nil
+	}
+	if equal, ok := documentEqual(lv, rv); ok {
+		switch c.op {
+		case "=":
+			return equal, nil
+		case "<>":
+			return !equal, nil
+		}
+		return false, fmt.Errorf("operator %q does not apply to %s", c.op, avTypeCode(lv))
 	}
 	cv := CompareAttributeValues(lv, rv)
 	switch c.op {

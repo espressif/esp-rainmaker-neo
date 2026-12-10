@@ -6,6 +6,7 @@ package dynamodbutil_test
 
 import (
 	"context"
+	"maps"
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/dynamodbutil"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
@@ -176,6 +177,88 @@ var _ = Describe("Item operations", func() {
 		})
 	})
 
+	Describe("Lock", func() {
+		var (
+			locked *dynamodbutil.Table[lockedRow]
+			cur    lockedRow
+		)
+
+		set := func(name string, v any) expression.UpdateBuilder {
+			return expression.Set(expression.Name(name), expression.Value(v))
+		}
+		lockOn := func(attr string, read any) dynamodbutil.WriteOpts {
+			return dynamodbutil.WriteOpts{Lock: &dynamodbutil.Lock{AttrName: attr, ReadAttr: read}}
+		}
+
+		BeforeEach(func() {
+			locked = dynamodbutil.NewTable[lockedRow](m, dynamodbutil.Schema{Name: rowsTable, HashKey: "pk", RangeKey: "sk"})
+			cur = lockedRow{PK: "a", SK: "1", Status: "on", Version: 3, Config: map[string]string{"mode": "auto", "fan": "low"}}
+			Expect(locked.Put(ctx, cur)).To(Succeed())
+		})
+
+		It("writes when a version still holds its read value", func() {
+			got, err := locked.Update(ctx, locked.Key("a", "1"), set("status", "off").Set(expression.Name("version"), expression.Value(4)), lockOn("version", cur.Version))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(Equal(lockedRow{PK: "a", SK: "1", Status: "off", Version: 4, Config: cur.Config}))
+		})
+
+		It("fails with a condition error when the lock attribute moved since the read, leaving the item unchanged", func() {
+			_, err := locked.Update(ctx, locked.Key("a", "1"), set("version", 9))
+			Expect(err).NotTo(HaveOccurred())
+			opts := lockOn("version", cur.Version)
+			opts.ReturnOld = true
+			_, err = locked.Update(ctx, locked.Key("a", "1"), set("status", "off").Set(expression.Name("version"), expression.Value(4)), opts)
+			Expect(dynamodbutil.IsConditionFailed(err)).To(BeTrue())
+			old, ok := dynamodbutil.OldItem[lockedRow](err)
+			Expect(ok).To(BeTrue())
+			Expect(old).To(Equal(lockedRow{PK: "a", SK: "1", Status: "on", Version: 9, Config: cur.Config}))
+		})
+
+		It("locks on the attribute being written, such as a map read, edited and written back", func() {
+			edited := maps.Clone(cur.Config)
+			edited["mode"] = "eco"
+			got, err := locked.Update(ctx, locked.Key("a", "1"), set("config", edited), lockOn("config", cur.Config))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Config).To(Equal(edited))
+
+			_, err = locked.Update(ctx, locked.Key("a", "1"), set("config", map[string]string{"mode": "off"}), lockOn("config", cur.Config))
+			Expect(dynamodbutil.IsConditionFailed(err)).To(BeTrue(), "config moved to the edited map since cur was read")
+		})
+
+		It("matches an absent attribute with a zero read value", func() {
+			Expect(locked.Put(ctx, lockedRow{PK: "a", SK: "2", Status: "on"})).To(Succeed())
+			got, err := locked.Update(ctx, locked.Key("a", "2"), set("version", 1), lockOn("version", 0))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Version).To(Equal(int64(1)))
+
+			_, err = locked.Update(ctx, locked.Key("a", "2"), set("version", 1), lockOn("version", 0))
+			Expect(dynamodbutil.IsConditionFailed(err)).To(BeTrue(), "version is now stored as 1")
+		})
+
+		It("locks UpdateFrom too", func() {
+			next := cur
+			next.Status = "off"
+			next.Version = cur.Version + 1
+			_, err := locked.UpdateFrom(ctx, next, lockOn("version", cur.Version))
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = locked.UpdateFrom(ctx, next, lockOn("version", cur.Version))
+			Expect(dynamodbutil.IsConditionFailed(err)).To(BeTrue(), "the first write moved version to 4")
+		})
+
+		It("refuses a lock with no attribute", func() {
+			_, err := locked.Update(ctx, locked.Key("a", "1"), set("status", "off"), lockOn("", "on"))
+			Expect(rmerror.FormatErrorChain(err)).To(ContainSubstring("lock has no attribute"))
+		})
+
+		It("is refused by the other writes", func() {
+			_, err := locked.Upsert(ctx, locked.Key("a", "1"), set("status", "off"), lockOn("status", "on"))
+			Expect(rmerror.FormatErrorChain(err)).To(ContainSubstring("Update and UpdateFrom only"))
+			Expect(rmerror.FormatErrorChain(locked.Put(ctx, cur, lockOn("status", "on")))).To(ContainSubstring("Update and UpdateFrom only"))
+			Expect(rmerror.FormatErrorChain(locked.Delete(ctx, locked.Key("a", "1"), lockOn("status", "on")))).To(ContainSubstring("Update and UpdateFrom only"))
+		})
+	})
+
 	Describe("Delete", func() {
 		It("removes an existing item", func() {
 			Expect(singles.Put(ctx, single{ID: "x"})).To(Succeed())
@@ -200,6 +283,14 @@ var _ = Describe("Item operations", func() {
 		Expect(err.Error()).To(ContainSubstring("dynamodbutil: create rows"))
 	})
 })
+
+type lockedRow struct {
+	PK      string            `dynamodbav:"pk"`
+	SK      string            `dynamodbav:"sk"`
+	Status  string            `dynamodbav:"status,omitempty"`
+	Version int64             `dynamodbav:"version,omitempty"`
+	Config  map[string]string `dynamodbav:"config,omitempty"`
+}
 
 // countedRow has a field without omitempty, so its zero value is written like any other.
 type countedRow struct {

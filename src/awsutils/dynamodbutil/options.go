@@ -5,7 +5,9 @@
 package dynamodbutil
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
@@ -21,6 +23,35 @@ type ReadOpts struct {
 type WriteOpts struct {
 	If        expression.ConditionBuilder // default unset: only the operation's own condition; set: ANDed with it
 	ReturnOld bool                        // default false: a condition failure carries no item; true: read it with OldItem, and Update/Upsert return the item as it was before the write (the zero T when it did not exist)
+	Lock      *Lock                       // Update and UpdateFrom only, default nil: no optimistic lock
+}
+
+// Lock fails the write's condition unless Attr still holds Read, its value when the item was read; the write itself sets the new value.
+type Lock struct {
+	AttrName string
+	ReadAttr any // a zero value also matches an absent Attr, as omitempty does not store it
+}
+
+func (l *Lock) condition() (expression.ConditionBuilder, error) {
+	if l == nil {
+		return expression.ConditionBuilder{}, nil
+	}
+	if l.AttrName == "" {
+		return expression.ConditionBuilder{}, errors.New("lock has no attribute")
+	}
+	attr := expression.Name(l.AttrName)
+	cond := attr.Equal(expression.Value(l.ReadAttr))
+	if l.ReadAttr == nil || reflect.ValueOf(l.ReadAttr).IsZero() {
+		cond = expression.AttributeNotExists(attr).Or(cond)
+	}
+	return cond, nil
+}
+
+func (o WriteOpts) rejectLock(op string) error {
+	if o.Lock != nil {
+		return fmt.Errorf("lock is supported by Update and UpdateFrom only, not %s", op)
+	}
+	return nil
 }
 
 // TxOpts tunes CreateOp, PutOp, UpdateOp, DeleteOp and CheckOp.
