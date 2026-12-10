@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import string
+import time
 
 import click
 
@@ -48,6 +49,30 @@ def generate_password(length=16):
                 and any(c.isdigit() for c in password) and any(c in specials for c in password)):
             return password
 
+
+
+# A deployment with no test config in S3, or a machine without access to it, is not
+# asked again for this long: each try creates an S3 client and costs about 2 s.
+CONFIG_FETCH_RETRY_SECONDS = 24 * 3600
+
+
+def _miss_marker(path):
+    return path.with_name(path.name + '.missing')
+
+
+def _recently_missed(path):
+    try:
+        return time.time() - _miss_marker(path).stat().st_mtime < CONFIG_FETCH_RETRY_SECONDS
+    except OSError:
+        return False
+
+
+def _note_miss(path):
+    try:
+        _miss_marker(path).parent.mkdir(parents=True, exist_ok=True)
+        _miss_marker(path).touch()
+    except OSError:
+        pass
 
 class Session:
     """Deployment settings, test_config.json, and the identities resolved against them."""
@@ -214,9 +239,11 @@ class Session:
         """This deployment's test_config.json, fetched from S3 the first time this machine uses the deployment."""
         if self._config_path is None:
             self._config_path = paths.test_config_path(self.settings.account_id, self.settings.region)
-            if not self._config_path.exists():
+            if not self._config_path.exists() and not _recently_missed(self._config_path):
                 from .admin import configsync  # late: configsync imports this module
                 configsync.fetch(self)
+                if not self._config_path.exists():
+                    _note_miss(self._config_path)
         return self._config_path
 
     def _read_config(self):

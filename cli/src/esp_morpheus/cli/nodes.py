@@ -120,6 +120,7 @@ def camera_stream(user, node_id, group_id, channel, duration, stats_only, save_p
 
     from ..sdk import kvs_viewer
 
+    user.verify_cors = False  # viewing a stream does not need the deployment's CORS setup checked
     assumed = user.get_node_service_credentials(node_id, ['kvs'], group_id=group_id)
     credentials = kvs_viewer.AWSCredentials(assumed['access_key'], assumed['secret_key'],
                                             assumed['session_token'], user.region, assumed.get('expiration'))

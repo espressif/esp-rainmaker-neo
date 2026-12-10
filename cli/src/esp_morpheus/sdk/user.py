@@ -175,6 +175,9 @@ class User:
     def __init__(self, username, password, region, identity_pool_id, api_gateway_url, user_api_gateway_url, iot_endpoint, admin_user_pool_id="", admin_client_id="", is_admin=False, end_user_pool_id="", user_api_resource=""):
         self.username = username
         self.password = password
+        # False skips the CORS preflight checks: they test the deployment's browser
+        # setup and cost one OPTIONS request per API path.
+        self.verify_cors = True
         self.region = region
         # Admin pool for admin sign-in; end_user_pool_id is the provider pool an end
         # user is provisioned into. Each caller sets only the one it needs.
@@ -559,6 +562,8 @@ class User:
             expected_cors_origin: Expected CORS origin (default: "*")
             api_gateway_url: Optional API gateway URL (defaults to self.api_gateway_url)
         """
+        if not getattr(self, 'verify_cors', True):
+            return
         api_url = api_gateway_url or self.api_gateway_url
 
         # Track verified paths per API gateway URL and HTTP method

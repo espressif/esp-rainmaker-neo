@@ -70,10 +70,31 @@ def _import_aiortc():
     from aiortc.sdp import candidate_from_sdp
     return RTCPeerConnection, RTCSessionDescription, VideoStreamTrack, RTCIceCandidate, RTCConfiguration, RTCIceServer, MediaPlayer, MediaRelay, candidate_from_sdp
 
+# Longest wait for STUN and TURN answers while gathering ICE candidates. aioice waits
+# up to 5 s for every local interface, and an interface with no route to the STUN
+# server (a VPN such as Tailscale) costs all 5 s before the offer goes out. Real
+# answers take well under a second.
+ICE_GATHER_TIMEOUT_S = 2
+
+
+def _cap_ice_gathering():
+    import aioice
+    gather = aioice.Connection.get_component_candidates
+    if getattr(gather, 'morpheus_capped', False):
+        return
+
+    async def capped(self, component, addresses, timeout=ICE_GATHER_TIMEOUT_S):
+        return await gather(self, component, addresses, timeout=min(timeout, ICE_GATHER_TIMEOUT_S))
+
+    capped.morpheus_capped = True
+    aioice.Connection.get_component_candidates = capped
+
+
 try:
     (RTCPeerConnection, RTCSessionDescription, VideoStreamTrack, RTCIceCandidate,
      RTCConfiguration, RTCIceServer, MediaPlayer, MediaRelay,
      candidate_from_sdp) = _import_with_suppressed_stderr(_import_aiortc)
+    _cap_ice_gathering()
     AIORTC_AVAILABLE = True
     AIORTC_IMPORT_ERROR = None
 except (ImportError, TypeError) as e:
