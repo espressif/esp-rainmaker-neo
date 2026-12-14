@@ -1106,8 +1106,8 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 
 	// If the item doesn't exist and we have a condition expression that checks for attribute_exists,
 	// we should return a ConditionalCheckFailedException
+	condition := NewMexpression(input.ConditionExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues)
 	if item == nil && input.ConditionExpression != nil {
-		condition := NewMexpression(input.ConditionExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues)
 		valid, err := condition.Evaluate(make(map[string]types.AttributeValue))
 		if err != nil {
 			return nil, err
@@ -1117,6 +1117,8 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 		}
 	}
 
+	// A missing item is checked above, before its key is filled in: attribute_not_exists(<key>) must hold for it.
+	valid := true
 	if item == nil {
 		// If the item doesn't exist, we need to create it
 		item = make(map[string]types.AttributeValue)
@@ -1124,12 +1126,11 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 		if m.tables[tableName].SortKey != "" {
 			item[m.tables[tableName].SortKey] = input.Key[m.tables[tableName].SortKey]
 		}
-	}
-
-	condition := NewMexpression(input.ConditionExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues)
-	valid, err := condition.Evaluate(item)
-	if err != nil {
-		return nil, err
+	} else {
+		valid, err = condition.Evaluate(item)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if valid {
 		// Split the update expression into REMOVE and SET parts
@@ -1154,8 +1155,13 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 			// Process SET operation
 			setExpr := NewMexpression(aws.String(setPart), input.ExpressionAttributeNames, input.ExpressionAttributeValues)
 			err = setExpr.ProcessUpdate(func(op UpdateOp, name string, value types.AttributeValue) {
-				if op == Set {
+				switch op {
+				case Set:
 					item[name] = value
+				case SetIfNotExists:
+					if _, ok := item[name]; !ok {
+						item[name] = value
+					}
 				}
 			})
 			if err != nil {
@@ -1169,6 +1175,10 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 				case Set:
 					// Overwrite specific values and maintain it in item
 					item[name] = value
+				case SetIfNotExists:
+					if _, ok := item[name]; !ok {
+						item[name] = value
+					}
 				case SetDone:
 				case Delete:
 					delete(item, name)

@@ -206,7 +206,10 @@ const (
 	Add
 	ListAppend
 	ListRemove
+	SetIfNotExists
 )
+
+var ifNotExistsRegex = regexp.MustCompile(`^if_not_exists\s*\(\s*(\S+)\s*,\s*(\S+)\s*\)$`)
 
 // ProcessUpdate processes the update expression, if the expression is an UpdateExpr
 // The function f is called for each update operation, with the operation type, the name of the attribute and the value
@@ -263,6 +266,18 @@ func (e *Mexpression) ProcessUpdate(f func(UpdateOp, string, types.AttributeValu
 						if len(parts) == 2 {
 							name := strings.TrimSpace(parts[0])
 							valueExpr := strings.TrimSpace(parts[1])
+							if m := ifNotExistsRegex.FindStringSubmatch(valueExpr); m != nil {
+								// SET a = if_not_exists(b, :v) with b != a would read another attribute; nothing here needs that yet.
+								if e.getName(m[1]) != e.getName(name) {
+									return fmt.Errorf("if_not_exists on another attribute is not supported: %s", assignment)
+								}
+								value, err := e.getValue(m[2])
+								if err != nil {
+									return err
+								}
+								f(SetIfNotExists, e.getName(name), value)
+								continue
+							}
 							value, err := e.getValue(valueExpr)
 							if err != nil {
 								return err
