@@ -820,6 +820,58 @@ var _ = Describe("Dynamodb", func() {
 				Expect(list.Value[2].(*types.AttributeValueMemberS).Value).To(Equal("item4"))
 			})
 
+			It("sets an attribute through if_not_exists only when it is missing", func() {
+				update := expression.Set(expression.Name("data"), expression.IfNotExists(expression.Name("data"), expression.Value("first")))
+				expr, err := expression.NewBuilder().WithUpdate(update).Build()
+				Expect(err).To(BeNil())
+				run := func(key TestValB) *TestValB {
+					q, _ := ToUpdateItemInput(table2, key)
+					q.UpdateExpression = expr.Update()
+					q.ExpressionAttributeNames = expr.Names()
+					q.ExpressionAttributeValues = expr.Values()
+					q.ReturnValues = types.ReturnValueAllNew
+					out, err := dbMock.UpdateItem(context.TODO(), q)
+					Expect(err).To(BeNil())
+					got, err := NewTestValBFromAV(out.Attributes)
+					Expect(err).To(BeNil())
+					return got
+				}
+
+				Expect(run(TestValB{Name: "name1", Count: 101})).To(Equal(&TestValB{Name: "name1", Count: 101, Data: "data101"}), "an existing value is kept")
+				Expect(run(TestValB{Name: "fresh", Count: 1})).To(Equal(&TestValB{Name: "fresh", Count: 1, Data: "first"}), "a missing value is set")
+			})
+
+			It("creates a missing item when the condition is attribute_not_exists on its key OR another clause", func() {
+				update := expression.Set(expression.Name("data"), expression.Value("created"))
+				cond := expression.AttributeNotExists(expression.Name("name")).Or(expression.Name("data").Equal(expression.Value("never")))
+				expr, err := expression.NewBuilder().WithUpdate(update).WithCondition(cond).Build()
+				Expect(err).To(BeNil())
+				run := func(key TestValB) error {
+					q, _ := ToUpdateItemInput(table2, key)
+					q.UpdateExpression = expr.Update()
+					q.ConditionExpression = expr.Condition()
+					q.ExpressionAttributeNames = expr.Names()
+					q.ExpressionAttributeValues = expr.Values()
+					_, err := dbMock.UpdateItem(context.TODO(), q)
+					return err
+				}
+
+				Expect(run(TestValB{Name: "fresh", Count: 1})).To(Succeed())
+				Expect(run(TestValB{Name: "name1", Count: 101})).To(MatchError(ContainSubstring("Condition not met")), "an existing item fails both clauses")
+			})
+
+			It("refuses if_not_exists that reads another attribute (negative)", func() {
+				update := expression.Set(expression.Name("data"), expression.IfNotExists(expression.Name("other"), expression.Value("x")))
+				expr, err := expression.NewBuilder().WithUpdate(update).Build()
+				Expect(err).To(BeNil())
+				q, _ := ToUpdateItemInput(table2, TestValB{Name: "name1", Count: 101})
+				q.UpdateExpression = expr.Update()
+				q.ExpressionAttributeNames = expr.Names()
+				q.ExpressionAttributeValues = expr.Values()
+				_, err = dbMock.UpdateItem(context.TODO(), q)
+				Expect(err).To(HaveOccurred())
+			})
+
 			It("should handle combined REMOVE and SET operations in UpdateItem", func() {
 				// First create an item with multiple fields
 				initialItem := TestValB{
