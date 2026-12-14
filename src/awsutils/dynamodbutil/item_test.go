@@ -11,7 +11,10 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -66,6 +69,12 @@ var _ = Describe("Item operations", func() {
 	})
 
 	Describe("Create", func() {
+		It("leaves an empty set out of the item instead of storing NULL", func() {
+			tagged := dynamodbutil.NewTable[taggedRow](m, dynamodbutil.Schema{Name: rowsTable, HashKey: "pk", RangeKey: "sk"})
+			Expect(tagged.Create(ctx, taggedRow{PK: "a", SK: "1", Tags: []string{}})).To(Succeed())
+			Expect(rawItem(ctx, m, "a", "1")).NotTo(HaveKey("tags"))
+		})
+
 		It("writes a new item", func() {
 			Expect(rows.Create(ctx, row{PK: "a", SK: "1"})).To(Succeed())
 			_, found, _ := rows.Get(ctx, rows.Key("a", "1"))
@@ -164,6 +173,14 @@ var _ = Describe("Item operations", func() {
 			Expect(got).To(Equal(row{PK: "a", SK: "1", Owner: "o", Status: "on", N: 5}))
 		})
 
+		It("removes a set emptied to NULL instead of storing NULL, so the set can be added to again", func() {
+			tagged := dynamodbutil.NewTable[taggedRow](m, dynamodbutil.Schema{Name: rowsTable, HashKey: "pk", RangeKey: "sk"})
+			Expect(tagged.Put(ctx, taggedRow{PK: "a", SK: "1", Tags: []string{"x"}})).To(Succeed())
+			_, err := tagged.UpdateFrom(ctx, taggedRow{PK: "a", SK: "1", Tags: []string{}, Note: "n"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rawItem(ctx, m, "a", "1")).NotTo(HaveKey("tags"))
+		})
+
 		It("fails with a condition error when the item does not exist", func() {
 			_, err := rows.UpdateFrom(ctx, row{PK: "a", SK: "missing", Owner: "o"})
 			Expect(dynamodbutil.IsConditionFailed(err)).To(BeTrue())
@@ -206,4 +223,20 @@ type countedRow struct {
 	PK    string `dynamodbav:"pk"`
 	SK    string `dynamodbav:"sk"`
 	Count int    `dynamodbav:"count"`
+}
+
+// taggedRow holds a string set, which the SDK marshals as NULL when empty even with omitempty.
+type taggedRow struct {
+	PK   string   `dynamodbav:"pk"`
+	SK   string   `dynamodbav:"sk"`
+	Tags []string `dynamodbav:"tags,stringset,omitempty"`
+	Note string   `dynamodbav:"note,omitempty"`
+}
+
+func rawItem(ctx context.Context, m *mock.DynamoDBMock, pk, sk string) map[string]types.AttributeValue {
+	out, err := m.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(rowsTable), Key: map[string]types.AttributeValue{
+		"pk": &types.AttributeValueMemberS{Value: pk}, "sk": &types.AttributeValueMemberS{Value: sk},
+	}})
+	Expect(err).NotTo(HaveOccurred())
+	return out.Item
 }

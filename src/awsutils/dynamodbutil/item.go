@@ -56,7 +56,7 @@ func (t *Table[T]) Put(ctx context.Context, item T, opts ...WriteOpts) error {
 }
 
 func (t *Table[T]) put(ctx context.Context, op string, item T, cond expression.ConditionBuilder, o WriteOpts) error {
-	av, err := attributevalue.MarshalMap(item)
+	av, err := marshalItemWithoutNulls(item)
 	if err != nil {
 		return t.wrap(op, err)
 	}
@@ -120,7 +120,7 @@ func (t *Table[T]) update(ctx context.Context, op string, key Key, update expres
 	return item, nil
 }
 
-// UpdateFrom SETs every non-key attribute item marshals to, leaving attributes it omits untouched: {id:"a", name:"x"} with omitempty on an empty age updates name only.
+// UpdateFrom SETs every non-key attribute item marshals to, leaving attributes it omits untouched: {id:"a", name:"x"} with omitempty on an empty age updates name only. An attribute that marshals to NULL, such as an emptied set, is removed.
 func (t *Table[T]) UpdateFrom(ctx context.Context, item T, opts ...WriteOpts) (T, error) {
 	var zero T
 	av, err := attributevalue.MarshalMap(item)
@@ -139,7 +139,11 @@ func (t *Table[T]) UpdateFrom(ctx context.Context, item T, opts ...WriteOpts) (T
 		if slices.Contains(keyNames, name) {
 			continue
 		}
-		update = update.Set(expression.Name(name), expression.Value(av[name]))
+		if isNullAttribute(av[name]) {
+			update = update.Remove(expression.Name(name))
+		} else {
+			update = update.Set(expression.Name(name), expression.Value(av[name]))
+		}
 		fields++
 	}
 	if fields == 0 {
@@ -203,4 +207,19 @@ func StringListAttr(item map[string]types.AttributeValue, name string) []string 
 		return out
 	}
 	return nil
+}
+
+// marshalItemWithoutNulls drops NULL attributes because the SDK marshals an empty set as NULL even with omitempty, and a stored NULL makes a later ADD to that set fail.
+func marshalItemWithoutNulls(item any) (map[string]types.AttributeValue, error) {
+	av, err := attributevalue.MarshalMap(item)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(av, func(_ string, v types.AttributeValue) bool { return isNullAttribute(v) })
+	return av, nil
+}
+
+func isNullAttribute(v types.AttributeValue) bool {
+	_, ok := v.(*types.AttributeValueMemberNULL)
+	return ok
 }

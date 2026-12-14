@@ -12,7 +12,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
-	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
@@ -75,7 +74,7 @@ func (t *Table[T]) BatchGet(ctx context.Context, keys []Key, opts ...ReadOpts) (
 func (t *Table[T]) BatchPut(ctx context.Context, items []T, opts ...BatchWriteOpts) error {
 	avs := make([]map[string]types.AttributeValue, 0, len(items))
 	for _, item := range items {
-		av, err := attributevalue.MarshalMap(item)
+		av, err := marshalItemWithoutNulls(item)
 		if err != nil {
 			return t.wrap("batch put", err)
 		}
