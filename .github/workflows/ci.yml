@@ -69,7 +69,7 @@ jobs:
           # '*.go' covers top-level files too — '**/*.go' would miss them.
           check() { git diff --quiet "$base" -- "$@" && echo false || echo true; }
           echo "go=$(check '*.go' go.mod go.sum go.work go.work.sum Makefile .golangci.yml src/esp-cloud-common)" >> "$GITHUB_OUTPUT"
-          echo "python_cdk=$(check '*.py' requirements.txt cdk.json Stackfile.yaml deployment/docker/Dockerfile Makefile)" >> "$GITHUB_OUTPUT"
+          echo "python_cdk=$(check '*.py' requirements.txt cdk.json cdk/Stackfile.yaml deployment/docker/Dockerfile Makefile src/esp-cloud-common src/rmneo/node/node_policy.json)" >> "$GITHUB_OUTPUT"
           echo "dashboard=$(check 'dashboard/**')" >> "$GITHUB_OUTPUT"
           echo "api_docs=$(check 'docs/api/**')" >> "$GITHUB_OUTPUT"
           echo "mqtt=$(check docs/api/MQTT_*.yaml docs/api/Push_*.yaml)" >> "$GITHUB_OUTPUT"
