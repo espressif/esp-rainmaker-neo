@@ -486,7 +486,7 @@ var _ = Describe("Admin Nodes Registration", func() {
 			verifyCertificateRegistration(nodeCert, offset)
 		})
 
-		It("returns 400 when the bridge capability is not available on this deployment", func() {
+		It("returns 400 when the bridge role is not available on this deployment", func() {
 			getIoTClientMock().MissingPolicies = map[string]bool{"rmng-bridge-policy": true}
 			reqBodyBytes, err := json.Marshal(map[string]interface{}{
 				"cert":         nodeCert,
@@ -498,7 +498,7 @@ var _ = Describe("Admin Nodes Registration", func() {
 			response, err := handleRequest(ctx.Context, request)
 			Expect(err).To(BeNil())
 			Expect(response.StatusCode).To(Equal(http.StatusBadRequest), response.Body)
-			Expect(response.Body).To(ContainSubstring(`capability \"bridge\" is not available on this deployment`))
+			Expect(response.Body).To(ContainSubstring(`role \"bridge\" is not available on this deployment`))
 		})
 
 		It("returns 400 without creating its admin groups when the certificate CN contains \"--\"", func() {

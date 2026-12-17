@@ -142,6 +142,8 @@ type Result struct {
 // Issuer produces a certificate for pub under the given profile.
 type Issuer interface {
 	Issue(ctx context.Context, pub crypto.PublicKey, p Profile) (*Result, error)
+	// CACertPEM is the issuing CA certificate, the chain a certificate issued earlier is returned with.
+	CACertPEM() string
 }
 
 // SigningIssuer signs with any crypto.Signer against a fixed CA certificate.

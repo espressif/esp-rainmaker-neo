@@ -444,9 +444,9 @@ var _ = Describe("Bulk Container", func() {
 				seederCtx.SetAllow(utils.NodeAdminAdd, "*")
 				seederCtx.SetAllow(utils.NodeAll, "*")
 				seederCtx.SetAllow(utils.NodeWriteShadow, "*")
-				_, err := node.RegisterNodeInRmng(seederCtx, testCert1, "", nil, nil, "test-user", nil)
+				_, err := node.RegisterNodeInRmng(seederCtx, testCert1, "", nil, nil, "test-user", node.Registration{})
 				Expect(err).NotTo(HaveOccurred())
-				_, err = node.RegisterNodeInRmng(seederCtx, testCert2, "", nil, nil, "test-user", nil)
+				_, err = node.RegisterNodeInRmng(seederCtx, testCert2, "", nil, nil, "test-user", node.Registration{})
 				Expect(err).NotTo(HaveOccurred())
 
 				var buf bytes.Buffer
@@ -523,7 +523,7 @@ var _ = Describe("Bulk Container", func() {
 				seederCtx.SetAllow(utils.NodeAdminAdd, "*")
 				seederCtx.SetAllow(utils.NodeAll, "*")
 				seederCtx.SetAllow(utils.NodeWriteShadow, "*")
-				_, err := node.RegisterNodeInRmng(seederCtx, testCert1, "", nil, nil, "test-user", nil)
+				_, err := node.RegisterNodeInRmng(seederCtx, testCert1, "", nil, nil, "test-user", node.Registration{})
 				Expect(err).NotTo(HaveOccurred())
 
 				var buf bytes.Buffer

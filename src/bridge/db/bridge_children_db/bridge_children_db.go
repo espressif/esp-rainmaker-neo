@@ -136,7 +136,7 @@ func (db *BridgeChildrenDB) GetChild(parent, child string) (*ChildEntry, error) 
 // (not a user context) — the ID in the context is used as the node to look up.
 // The remove flow chains GetGroupNode → getGroupNodeEntry which gates
 // on GroupGet, GetGroupNode itself gates on GroupListSubEntities, and
-// RemoveNodeAuthorized explicitly checks GroupEditNodes. The add flow
+// group.RemoveNode explicitly checks GroupEditNodes. The add flow
 // only needs GroupEditNodes, but the extra read-only grants don't
 // widen any meaningful surface (still nowhere near GroupAll, which
 // would include Share/Delete/Update/etc.).

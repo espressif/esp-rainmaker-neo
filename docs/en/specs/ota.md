@@ -4,7 +4,7 @@
 
 An admin ships a firmware image to a node, a group of nodes, or a query-defined
 fleet, and watches the rollout land. The mechanism is **AWS IoT Jobs** for
-orchestration and **AWS IoT Streams** for delivering the image over MQTT.
+orchestration and **AWS IoT Streams** for sending the image over MQTT.
 
 The distinguishing property of this feature is that **there is no backend for
 it**. Every other admin capability in this deployment goes through an API
@@ -129,7 +129,7 @@ Two sections, one standard and one this platform's own:
 ```
 
 `afr_ota` is the AFR-OTA format the device-side agent already understands.
-**`protocols` is `["MQTT"]` only** — delivery is always over the IoT stream, so
+**`protocols` is `["MQTT"]` only** — the image always goes over the IoT stream, so
 the HTTP-mode fields (`update_data_url`, `auth_scheme`) are never populated and
 no pre-signed URL is minted.
 
@@ -207,7 +207,7 @@ half a story.
 
 The node subscribes to `$aws/things/{thing}/jobs/notify-next` on startup and
 receives the pending execution with its document inline. It fetches blocks by
-publishing GetStream requests and reading the data topic, then reports progress
+publishing GetStream requests and reading the data topic, then publishes progress
 on `jobs/update` — `IN_PROGRESS` while downloading, then `SUCCEEDED`,
 `FAILED`, or `REJECTED`. Those five states (`QUEUED` included) are what every
 dashboard view of a rollout is rendering.

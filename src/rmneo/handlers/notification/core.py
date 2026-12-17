@@ -29,9 +29,10 @@ from arn_utils import (
 )
 from src.rmneo.stacks.base_res_constants import (
     FUNCTION_NAMES,
-    NODE_LIFECYCLE_HOOKS,
+    NODE_LIFECYCLE_HOOK_EVENTS,
     S3_BUCKETS,
     TABLE_NAMES,
+    node_lifecycle_hook_pattern,
 )
 
 
@@ -158,8 +159,6 @@ class NotificationCore(Construct):
         # (node.EmitGroupMembershipChangeAsync) so Alexa/GVA drop the node. The
         # self-invoke permission is granted after the function is created below.
         environment["NOTIFICATIONS_FUNCTION_NAME"] = FUNCTION_NAMES["NOTIFICATIONS"]
-        # node_reset fires the node-left-group hook, as the user-flow remove does.
-        environment["NODE_LEFT_GROUP_HOOK_FUNCTION_NAME"] = NODE_LIFECYCLE_HOOKS["NODE_LEFT_GROUP"]
 
         self.notifications_function = create_lambda_function(
             self,
@@ -192,7 +191,7 @@ class NotificationCore(Construct):
             actions=["lambda:InvokeFunction"],
             resources=[
                 f"arn:aws:lambda:{region}:{Stack.of(self).account}:function:"
-                f"{NODE_LIFECYCLE_HOOKS['NODE_LEFT_GROUP']}"
+                f"{node_lifecycle_hook_pattern(NODE_LIFECYCLE_HOOK_EVENTS['NODE_LEFT_GROUP'])}",
             ],
         ))
 

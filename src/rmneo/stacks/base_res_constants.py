@@ -10,6 +10,8 @@ This file contains constants for resources defined in the base stack
 that need to be referenced in the core stack.
 """
 
+import re
+
 from src.espuser.stacks.base_res_constants import (
     OFFLINE_CLIENT_SCOPES,
     SMART_HOME_SCOPE,
@@ -59,7 +61,6 @@ INDEX_NAMES = {
     # Name MUST match espuser/base_res_constants.py['USER_DETAILS_PHONE'].
     'USER_DETAILS_PHONE': 'espuser-user-details-by-phone',
     'GROUP_DEVICE_MAPPING_NODE_ID': 'rmng-group-node-assoc-by-node-id',
-    'GROUP_DEVICE_MAPPING_ALIAS_INDEX': 'rmng-group-node-assoc-by-alias',
     'SHARING_REQUESTS_GROUP': 'rmng-sharing-requests-by-group',
     'NODE_REG_REQS_LIST': 'rmng-node-reg-reqs-list',
     # rmng-node-id-reservations has no GSIs: claimant_id is its partition key,
@@ -72,7 +73,6 @@ INDEX_TO_TABLE = {
     'USER_DETAILS_EMAIL': 'USER_DETAILS',
     'USER_DETAILS_PHONE': 'USER_DETAILS',
     'GROUP_DEVICE_MAPPING_NODE_ID': 'GROUP_DEVICE_MAPPING',
-    'GROUP_DEVICE_MAPPING_ALIAS_INDEX': 'GROUP_DEVICE_MAPPING',
     'SHARING_REQUESTS_GROUP': 'SHARING_REQUESTS',
     'NODE_REG_REQS_LIST': 'NODE_REG_REQS',
 }
@@ -91,11 +91,45 @@ IOT_RESOURCES = {
     'DEVICE_VIDEO_ROLE_ALIAS': 'rmng-node-video-role-v1',
 }
 
-# Node-lifecycle hook Lambda names (see rmneo/node/nodelifecycle). Core owns the names by convention and async-invokes them if they exist; an optional stack creates the actual Lambdas. Absent => the hook is a no-op.
-NODE_LIFECYCLE_HOOKS = {
-    'NODE_LEFT_GROUP': 'rmng-node-left-group-hook',
-    'NODE_TYPE_CHANGED': 'rmng-node-type-changed-hook',
+# Lifecycle hooks invoked for each of the node's roles, then its plugin transport. Go twin: hooks.FunctionName.
+NODE_LIFECYCLE_HOOK_EVENTS = {
+    'NODE_ASSOCIATED': 'node-associated',
+    'NODE_CONFIG_UPLOADED': 'node-config-uploaded',
+    'NODE_LEFT_GROUP': 'node-left-group',
+    'NODE_ROLES_CHANGED': 'node-roles-changed',
+    'NODE_DISCONNECTED': 'node-disconnected',
 }
+
+_NAME_TOKEN = re.compile(r'^[a-z][a-z0-9]{1,15}$')
+
+
+def node_lifecycle_hook_name(name: str, hook: str) -> str:
+    """Name a role or plugin transport deploys its handler for hook under: ('custom', 'node-left-group') -> 'rmng-custom-node-left-group-hook'."""
+    if not _NAME_TOKEN.match(name or ''):
+        raise ValueError(f'{name!r} is not a transport or role name')
+    if hook not in NODE_LIFECYCLE_HOOK_EVENTS.values():
+        raise ValueError(f'unknown lifecycle hook {hook!r}')
+    return f'rmng-{name}-{hook}-hook'
+
+
+def transport_to_node_function_name(transport: str) -> str:
+    """Name a plugin deploys its to-node Lambda under, which core's group control invokes: 'custom' -> 'rmng-custom-to-node'. Go twin: transport.ToNodeFunctionName."""
+    if not _NAME_TOKEN.match(transport or ''):
+        raise ValueError(f'transport {transport!r} names no plugin')
+    return f'rmng-{transport}-to-node'
+
+
+def transport_to_node_function_pattern() -> str:
+    """IAM resource pattern covering every plugin's to-node Lambda."""
+    return 'rmng-*-to-node'
+
+
+def node_lifecycle_hook_pattern(hook: str) -> str:
+    """IAM resource pattern covering hook for every role and plugin transport."""
+    if hook not in NODE_LIFECYCLE_HOOK_EVENTS.values():
+        raise ValueError(f'unknown lifecycle hook {hook!r}')
+    return f'rmng-*-{hook}-hook'
+
 
 # SSM Parameter Names (kebab path segments)
 SSM_PARAMETERS = {
@@ -158,6 +192,10 @@ S3_BUCKETS = {
 # cross-lambda async invokes without a CFN cross-stack dependency.
 FUNCTION_NAMES = {
     'NOTIFICATIONS': 'rmng-notifications',
+    # Core handlers a transport plugin's stack points a rule or an invoke at by name (cdk/utils/transport_plugin.py).
+    'NODE_CONN': 'rmng-node-conn',
+    'NODE_TO_CLOUD': 'rmng-node-to-cloud',
+    'GROUP_CONTROL': 'rmng-group-control',
 }
 
 
@@ -182,3 +220,6 @@ VOICE_ASSISTANT_CLIENT_SECRET_PARAMS = {
     GVA_CLIENT_ID: '/rmng/gva/esp-user-client-secret',
     SMART_THINGS_CLIENT_ID: '/rmng/smartthings/esp-user-client-secret',
 }
+
+# The issuing-CA id every claim records on its reservation (CLAIMING_CA_ID, claim.CAIDEnv). A value, not a path.
+CLAIMING_CA_ID = 'claiming-ca-1'

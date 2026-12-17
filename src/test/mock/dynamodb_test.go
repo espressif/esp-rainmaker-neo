@@ -130,6 +130,121 @@ var _ = Describe("Dynamodb", func() {
 
 		})
 
+		Context("UpdateItem against an absent item", func() {
+			update := func(cond *expression.ConditionBuilder, set expression.UpdateBuilder) error {
+				builder := expression.NewBuilder().WithUpdate(set)
+				if cond != nil {
+					builder = builder.WithCondition(*cond)
+				}
+				expr, err := builder.Build()
+				Expect(err).To(BeNil())
+				_, err = dbMock.UpdateItem(context.TODO(), &dynamodb.UpdateItemInput{
+					TableName:                 aws.String(table1),
+					Key:                       map[string]types.AttributeValue{"id": &types.AttributeValueMemberS{Value: "new"}},
+					ConditionExpression:       expr.Condition(),
+					UpdateExpression:          expr.Update(),
+					ExpressionAttributeNames:  expr.Names(),
+					ExpressionAttributeValues: expr.Values(),
+				})
+				return err
+			}
+
+			It("judges attribute_not_exists on the key against the item as it was", func() {
+				cond := expression.AttributeNotExists(expression.Name("id"))
+				set := expression.Set(expression.Name("val"), expression.Value(1))
+
+				Expect(update(&cond, set)).To(Succeed())
+				var ccfe *types.ConditionalCheckFailedException
+				Expect(update(&cond, set)).To(BeAssignableToTypeOf(ccfe))
+			})
+
+			It("sets if_not_exists only when the attribute is absent", func() {
+				set := func(value int) expression.UpdateBuilder {
+					return expression.Set(expression.Name("val"),
+						expression.IfNotExists(expression.Name("val"), expression.Value(value)))
+				}
+				Expect(update(nil, set(1))).To(Succeed())
+				Expect(update(nil, set(2))).To(Succeed())
+
+				getval, _ := ToGetItemInput(table1, map[string]string{"id": "new"})
+				output, err := dbMock.GetItem(context.TODO(), getval)
+				Expect(err).To(BeNil())
+				Expect(output.Item["val"]).To(Equal(&types.AttributeValueMemberN{Value: "1"}))
+			})
+		})
+
+		Context("UpdateItem on nested attributes", func() {
+			update := func(cond *expression.ConditionBuilder, upd expression.UpdateBuilder) error {
+				builder := expression.NewBuilder().WithUpdate(upd)
+				if cond != nil {
+					builder = builder.WithCondition(*cond)
+				}
+				expr, err := builder.Build()
+				Expect(err).To(BeNil())
+				_, err = dbMock.UpdateItem(context.TODO(), &dynamodb.UpdateItemInput{
+					TableName:                 aws.String(table1),
+					Key:                       map[string]types.AttributeValue{"id": &types.AttributeValueMemberS{Value: "n"}},
+					ConditionExpression:       expr.Condition(),
+					UpdateExpression:          expr.Update(),
+					ExpressionAttributeNames:  expr.Names(),
+					ExpressionAttributeValues: expr.Values(),
+				})
+				return err
+			}
+			stored := func() map[string]types.AttributeValue {
+				getval, _ := ToGetItemInput(table1, map[string]string{"id": "n"})
+				output, err := dbMock.GetItem(context.TODO(), getval)
+				Expect(err).To(BeNil())
+				return output.Item
+			}
+			inner := func() map[string]types.AttributeValue {
+				return stored()["m"].(*types.AttributeValueMemberM).Value
+			}
+			emptyMap := &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{}}
+			bump := expression.Set(expression.Name("m.count"),
+				expression.Plus(expression.IfNotExists(expression.Name("m.count"), expression.Value(0)), expression.Value(1)))
+
+			It("refuses a nested write whose parent map does not exist, as the service does", func() {
+				err := update(nil, expression.Set(expression.Name("m.a"), expression.Value("x")))
+				Expect(err).To(MatchError(ContainSubstring("document path provided in the update expression is invalid")))
+			})
+
+			It("sets and removes nested attributes inside an existing map", func() {
+				Expect(update(nil, expression.Set(expression.Name("m"), expression.Value(emptyMap)))).To(Succeed())
+				Expect(update(nil, expression.Set(expression.Name("m.a"), expression.Value("x")).
+					Set(expression.Name("m.b"), expression.Value("y")))).To(Succeed())
+				Expect(inner()).To(Equal(map[string]types.AttributeValue{
+					"a": &types.AttributeValueMemberS{Value: "x"}, "b": &types.AttributeValueMemberS{Value: "y"}}))
+
+				Expect(update(nil, expression.Remove(expression.Name("m.a")))).To(Succeed())
+				Expect(inner()).To(Equal(map[string]types.AttributeValue{"b": &types.AttributeValueMemberS{Value: "y"}}))
+			})
+
+			It("adds to a number with if_not_exists and judges a nested condition", func() {
+				Expect(update(nil, expression.Set(expression.Name("m"), expression.Value(emptyMap)))).To(Succeed())
+				capped := expression.AttributeNotExists(expression.Name("m.count")).
+					Or(expression.Name("m.count").LessThan(expression.Value(2)))
+
+				Expect(update(&capped, bump)).To(Succeed())
+				Expect(update(&capped, bump)).To(Succeed())
+				var ccfe *types.ConditionalCheckFailedException
+				Expect(update(&capped, bump)).To(BeAssignableToTypeOf(ccfe))
+				Expect(inner()["count"]).To(Equal(&types.AttributeValueMemberN{Value: "2"}))
+			})
+
+			It("subtracts, reading the operand from the item as it was", func() {
+				Expect(update(nil, expression.Set(expression.Name("val"), expression.Value(5)))).To(Succeed())
+				Expect(update(nil, expression.Set(expression.Name("val"),
+					expression.Name("val").Minus(expression.Value(2))))).To(Succeed())
+				Expect(stored()["val"]).To(Equal(&types.AttributeValueMemberN{Value: "3"}))
+			})
+
+			It("fails arithmetic on an attribute the item does not have", func() {
+				err := update(nil, expression.Set(expression.Name("val"), expression.Name("missing").Plus(expression.Value(1))))
+				Expect(err).To(MatchError(ContainSubstring("does not exist")))
+			})
+		})
+
 		Context("GetItem", func() {
 			BeforeEach(func() {
 				dbMock.PutItem(context.TODO(), putval1)

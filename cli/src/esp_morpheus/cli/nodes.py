@@ -47,12 +47,14 @@ def remove(ctx, device_id, group_id):
 
 @node.command('claim')
 @click.argument('mac_addr', required=False)
-@click.option('--capability', 'capabilities', multiple=True,
-              help='Capability to request. Repeat for several.')
+@click.option('--service', 'services', multiple=True,
+              help='AWS service the certificate may use (s3, kvs). Repeat for several.')
+@click.option('--role', 'roles', multiple=True,
+              help='Role the node serves (bridge, controller). Repeat for several.')
 @click.option('--out-dir', type=click.Path(file_okay=False), default='.', show_default=True,
               help='Where to write the issued certificate, key and CA.')
 @pass_user
-def claim(user, mac_addr, capabilities, out_dir):
+def claim(user, mac_addr, services, roles, out_dir):
     """Run an assisted claim for MAC_ADDR, generating one when it is omitted.
 
     Writes <node_id>.crt, <node_id>.key and <node_id>-ca.crt so a device can use them.
@@ -60,7 +62,7 @@ def claim(user, mac_addr, capabilities, out_dir):
     import os
 
     try:
-        result = user.claim(mac_addr, capabilities=list(capabilities) or None)
+        result = user.claim(mac_addr, services=list(services) or None, roles=list(roles) or None)
     except RuntimeError as e:
         output.fail(f"Claim failed: {e}")
 

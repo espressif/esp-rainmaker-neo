@@ -78,7 +78,7 @@ func wellKnownDocument(ctx context.Context, path string) ([]byte, string, error)
 
 // currentJWKS returns the JWKS the publisher wrote to SSM, read once per container like every token verifier reads it, so a key change reaches this endpoint and the verifiers on a cold start.
 func currentJWKS(ctx context.Context) (string, error) {
-	value, err := ssmutil.GetParameterWithCaching(ctx, os.Getenv("USER_JWKS_PARA_NAME"), false)
+	value, err := ssmutil.GetParameterEnvCached(ctx, os.Getenv("USER_JWKS_PARA_NAME"), false)
 	if err != nil {
 		return "", rmerror.NewRMError(err, "failed to read the JWKS")
 	}

@@ -52,7 +52,7 @@ var _ = Describe("User Node Tags Main", func() {
 
 		// Create a group owned by testUser1
 		var err error
-		testGroup, err = group.CreateGroupForUser(userContext, "Test Group")
+		testGroup, err = group.CreateGroupForUserWithOptions(userContext, "Test Group", nil)
 		Expect(err).To(BeNil())
 		Expect(testGroup).ToNot(BeNil())
 

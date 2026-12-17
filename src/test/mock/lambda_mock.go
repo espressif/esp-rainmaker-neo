@@ -7,6 +7,7 @@ package mock
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
@@ -26,6 +27,7 @@ type LambdaMock struct {
 	Permissions map[string]lambda.AddPermissionInput
 	InvokeError error
 	InvokeCalls []lambda.InvokeInput
+	invokeMu    sync.Mutex
 }
 
 // PermissionKey is the Permissions key for a function's statement: ("fn", "Stmt") -> "fn/Stmt".
@@ -89,20 +91,20 @@ func (m *LambdaMock) Invoke(ctx context.Context, params *lambda.InvokeInput, opt
 		return nil, m.InvokeError
 	}
 
-	if m.InvokeCalls == nil {
-		m.InvokeCalls = make([]lambda.InvokeInput, 0)
-	}
+	m.invokeMu.Lock()
 	m.InvokeCalls = append(m.InvokeCalls, *params)
+	m.invokeMu.Unlock()
 
 	handler, exists := LambdaHandlerMap[*params.FunctionName]
 	if !exists {
-		// Match real Lambda: invoking a function that does not exist returns a
-		// ResourceNotFoundException error, not a FunctionError response. Callers
-		// that treat an absent function as a no-op (e.g. optional lifecycle hooks
-		// via lambdautil.InvokeSync) depend on this shape.
+		// Real Lambda answers a missing function with ResourceNotFoundException, not a FunctionError response, and lambdautil.IsNotDeployed depends on that.
 		return nil, &types.ResourceNotFoundException{
 			Message: aws.String("Function not found: " + *params.FunctionName),
 		}
+	}
+
+	if params.InvocationType == types.InvocationTypeDryRun {
+		return &lambda.InvokeOutput{StatusCode: 204}, nil
 	}
 
 	responsePayload, err := handler(ctx, params.Payload)

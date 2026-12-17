@@ -9,6 +9,10 @@ import (
 	"errors"
 	"net/http"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/sharing_request_db"
@@ -41,13 +45,13 @@ type ListGroupsResponse struct {
 }
 
 type GroupInfo struct {
-	GroupID     string                        `json:"group_id"`
-	GroupName   string                        `json:"group_name"`
-	AccessType  string                        `json:"access_type"`
-	NodeIDs     []string                      `json:"node_ids,omitempty"`
-	NodeDetails map[string]NodeCapabilityInfo `json:"node_details,omitempty"`
-	Subgroups   []SubGroupInfo                `json:"subgroups,omitempty"`
-	Matter      map[string]interface{}        `json:"matter,omitempty"`
+	GroupID     string                       `json:"group_id"`
+	GroupName   string                       `json:"group_name"`
+	AccessType  string                       `json:"access_type"`
+	NodeIDs     []string                     `json:"node_ids,omitempty"`
+	NodeDetails map[string]NodeTransportInfo `json:"node_details,omitempty"`
+	Subgroups   []SubGroupInfo               `json:"subgroups,omitempty"`
+	Matter      map[string]interface{}       `json:"matter,omitempty"`
 }
 
 type SubGroupInfo struct {
@@ -56,8 +60,14 @@ type SubGroupInfo struct {
 	NodeIDs      []string `json:"node_ids,omitempty"`
 }
 
-type NodeCapabilityInfo struct {
-	Capabilities      []string               `json:"capabilities,omitempty"`
+type NodeTransportInfo struct {
+	CloudTransport   string                 `json:"cloud_transport,omitempty"`
+	Transports       []string               `json:"transports"`
+	Roles            []string               `json:"roles"`
+	TransportDetails map[string]interface{} `json:"transport_details,omitempty"`
+	// Legacy handling: Transports under the name an app of the previous release reads, with mqtt as rmng.
+	Capabilities []string `json:"capabilities,omitempty"`
+	// Legacy handling: TransportDetails under the name an app of the previous release reads, keyed as Capabilities.
 	CapabilityDetails map[string]interface{} `json:"capability_details,omitempty"`
 }
 
@@ -211,10 +221,7 @@ type AddGroupCapabilitiesResponse struct {
 	Matter map[string]interface{} `json:"matter,omitempty"`
 }
 
-// handleAddGroupCapabilities enables the capabilities listed in the request body on an
-// existing group. Enabling "matter" turns the group into a Matter fabric. The request is
-// rejected when the group already has a requested capability or when the caller is not
-// the group owner.
+// handleAddGroupCapabilities enables the capabilities listed in the request body on an existing group. Enabling "matter" turns the group into a Matter fabric. The request is rejected when the group already has a requested capability or when the caller is not the group owner.
 func handleAddGroupCapabilities(context context.Context, request events.APIGatewayProxyRequest, groupID string) (events.APIGatewayProxyResponse, error) {
 	ctx := principal.FromAPIRequest(context, request)
 
@@ -242,19 +249,7 @@ func handleAddGroupCapabilities(context context.Context, request events.APIGatew
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to update group capabilities")), nil
 	}
 
-	response := AddGroupCapabilitiesResponse{}
-
-	// Include matter data only when the matter capability is now present.
-	if _, hasMatter := updatedGroup.CapabilityData[group.MatterCapabilityName]; hasMatter {
-		if cap, ok := group.GetCapability(group.MatterCapabilityName); ok {
-			matterData, mErr := cap.GetResponseData(ctx, updatedGroup)
-			if mErr != nil {
-				rlog.Error(ctx).Err(mErr).Msg("Failed to get matter capability data for group")
-			} else {
-				response.Matter = matterData
-			}
-		}
-	}
+	response := AddGroupCapabilitiesResponse{Matter: matterResponse(ctx, updatedGroup)}
 
 	return utils.APIGwRespJSON(http.StatusOK, response), nil
 }
@@ -405,20 +400,7 @@ func handleCreateGroup(context context.Context, request events.APIGatewayProxyRe
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to create group")), nil
 	}
 
-	response := CreateGroupResponse{
-		GroupID: createdGroup.GroupID,
-	}
-
-	// If matter capability is present, populate response.Matter
-	if _, hasMatter := createdGroup.CapabilityData[group.MatterCapabilityName]; hasMatter {
-		cap, _ := group.GetCapability(group.MatterCapabilityName)
-		matterData, err := cap.GetResponseData(ctx, createdGroup)
-		if err != nil {
-			rlog.Error(ctx).Err(err).Msg("Failed to get matter capability data for group")
-		} else {
-			response.Matter = matterData
-		}
-	}
+	response := CreateGroupResponse{GroupID: createdGroup.GroupID, Matter: matterResponse(ctx, createdGroup)}
 
 	return utils.APIGwRespJSON(http.StatusCreated, response), nil
 }
@@ -455,9 +437,11 @@ func handleListGroups(context context.Context, request events.APIGatewayProxyReq
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to list groups")), nil
 	}
 
+	roles := group.RolesOfNodes(ctx, groups...)
+
 	groupInfos := make([]GroupInfo, 0, len(groups))
 	for _, grp := range groups {
-		groupInfo, err := convertToGroupInfo(ctx, &grp)
+		groupInfo, err := convertToGroupInfo(ctx, &grp, roles)
 		if err != nil {
 			rlog.Error(ctx).Err(err).Send()
 			continue
@@ -498,7 +482,8 @@ func handleGetGroup(context context.Context, request events.APIGatewayProxyReque
 		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("Group not found")), nil
 	}
 
-	groupInfo, err := convertToGroupInfo(ctx, &groups[0])
+	roles := group.RolesOfNodes(ctx, groups[0])
+	groupInfo, err := convertToGroupInfo(ctx, &groups[0], roles)
 	if err != nil {
 		rlog.Error(ctx).Err(err).Send()
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to build group")), nil
@@ -507,7 +492,7 @@ func handleGetGroup(context context.Context, request events.APIGatewayProxyReque
 	return utils.APIGwRespJSON(http.StatusOK, groupInfo), nil
 }
 
-func convertToGroupInfo(ctx *rmngctx.RmngContext, grp *group.Group) (GroupInfo, error) {
+func convertToGroupInfo(ctx *rmngctx.RmngContext, grp *group.Group, roles map[string][]string) (GroupInfo, error) {
 	subgroupInfos := make([]SubGroupInfo, 0, len(grp.SubGroups))
 	for _, subgroup := range grp.SubGroups {
 		subgroupInfos = append(subgroupInfos, SubGroupInfo{
@@ -527,72 +512,57 @@ func convertToGroupInfo(ctx *rmngctx.RmngContext, grp *group.Group) (GroupInfo, 
 		GroupName:   grp.GroupName,
 		AccessType:  accessType,
 		NodeIDs:     group_node_db.GetNodeIDs(grp.NodeGroupEntries),
-		NodeDetails: make(map[string]NodeCapabilityInfo),
+		NodeDetails: make(map[string]NodeTransportInfo),
 		Subgroups:   subgroupInfos,
 	}
 
-	// Populate node_details: the node's capability names plus per-capability detail data.
 	for nodeID, groupNode := range grp.NodeGroupEntries {
-		capabilities := groupNode.Capabilities
-		if len(capabilities) == 0 {
-			// the pure-Matter node id format (16-hex) implies "matter"
-			if group.IsMatterNodeIDFormat(groupNode.NodeID) {
-				capabilities = []string{group.MatterCapabilityName}
-			} else {
-				// No way to know if a node is pure rmng or rmng+matter, so assume rmng only
-				capabilities = []string{group.NodeCapabilityRMNG}
+		info := NodeTransportInfo{
+			CloudTransport: groupNode.CloudTransport,
+			Transports:     groupNode.Transports,
+			Roles:          roles[nodeID],
+		}
+		if info.Transports == nil {
+			info.Transports = []string{}
+		}
+		if info.Roles == nil {
+			info.Roles = []string{}
+		}
+		details := make(map[string]interface{})
+		for _, name := range info.Transports {
+			if transportDetail := transportDetails(groupNode, name); transportDetail != nil {
+				details[name] = transportDetail
 			}
 		}
-
-		capabilityInfo := NodeCapabilityInfo{
-			Capabilities:      capabilities,
-			CapabilityDetails: make(map[string]interface{}),
+		if len(details) > 0 {
+			info.TransportDetails = details
+			info.CapabilityDetails = legacyDetails(details)
 		}
-
-		for _, capName := range capabilities {
-			capData, err := getCapabilityData(groupNode, capName)
-			if err != nil {
-				rlog.Error(ctx).Err(err).Str("capability", capName).Str("node_id", nodeID).Msg("Failed to parse capability data")
-				continue
-			}
-			if capData != nil {
-				capabilityInfo.CapabilityDetails[capName] = capData
-			}
-		}
-
-		if len(capabilityInfo.CapabilityDetails) == 0 {
-			capabilityInfo.CapabilityDetails = nil
-		}
-		groupInfo.NodeDetails[nodeID] = capabilityInfo
+		// Legacy handling: an app of the previous release reads capabilities and capability_details.
+		info.Capabilities = group_node_db.LegacyCapabilitiesOf(info.Transports)
+		groupInfo.NodeDetails[nodeID] = info
 	}
 
-	// If matter capability is present, populate Matter data
-	if _, hasMatter := grp.CapabilityData[group.MatterCapabilityName]; hasMatter {
-		cap, _ := group.GetCapability(group.MatterCapabilityName)
-		matterData, err := cap.GetResponseData(ctx, grp)
-		if err != nil {
-			rlog.Error(ctx).Err(err).Msg("Failed to get matter capability data for group")
-		} else {
-			groupInfo.Matter = matterData
-		}
-	}
+	groupInfo.Matter = matterResponse(ctx, grp)
 
 	return groupInfo, nil
 }
 
-func getCapabilityData(groupNode *group_node_db.GroupNode, capabilityName string) (map[string]interface{}, error) {
-	switch capabilityName {
-	case group.MatterCapabilityName:
-		// matter_node_id is derived from the node_id, not stored.
-		return map[string]interface{}{
-			"matter_node_id": group.MatterNodeIDFromThingName(groupNode.NodeID),
-		}, nil
-	default:
-		// Detail for non-core capabilities is supplied verbatim by the optional
-		// module that owns the capability (written to capability_data at
-		// association time); core does not interpret it.
-		return groupNode.CapabilityData[capabilityName], nil
+// Legacy handling: legacyDetails lists details under the capability names the previous release's app reads: {"mqtt": d} -> {"rmng": d}.
+func legacyDetails(details map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(details))
+	for name, detail := range details {
+		out[group_node_db.LegacyCapabilitiesOf([]string{name})[0]] = detail
 	}
+	return out
+}
+
+// transportDetails is the detail of one of the node's transports: Matter's node id is derived from the node id, and any other transport's is what its plugin stored on the row.
+func transportDetails(groupNode *group_node_db.GroupNode, name string) map[string]interface{} {
+	if name == transport.TransportMatter {
+		return map[string]interface{}{"matter_node_id": group.MatterNodeIDFromThingName(groupNode.NodeID)}
+	}
+	return groupNode.TransportDetails[name]
 }
 
 func handlePostGroup(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
@@ -1086,4 +1056,21 @@ func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 
 func main() {
 	lambda.Start(handleRequest)
+}
+
+// matterResponse is the group's Matter fabric data for a response; nil when the group is not a Matter group.
+func matterResponse(ctx *rmngctx.RmngContext, grp *group.Group) map[string]interface{} {
+	if _, ok := grp.CapabilityData[transport.TransportMatter]; !ok {
+		return nil
+	}
+	matterCapability, ok := group.GetCapability(transport.TransportMatter)
+	if !ok {
+		return nil
+	}
+	data, err := matterCapability.GetResponseData(ctx, grp)
+	if err != nil {
+		rlog.Error(ctx).Err(err).Msg("failed to get the group's Matter data")
+		return nil
+	}
+	return data
 }

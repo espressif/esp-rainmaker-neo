@@ -18,15 +18,46 @@ from app_common import (
     create_lambda_function,
     get_or_create_api_resource,
 )
-from arn_utils import get_kvs_channel_arn, get_ssm_parameter_arn, get_table_arn
-from src.bridge.stacks.base_res_constants import BRIDGE_RESOURCES
+from arn_utils import (
+    get_index_arn,
+    get_kvs_channel_arn,
+    get_ssm_parameter_arn,
+    get_table_arn,
+)
 from src.espuser.stacks.base_res_constants import USER_TABLE_NAMES
 from src.rmneo.stacks.base_res_constants import (
+    CLAIMING_CA_ID,
     IOT_RESOURCES,
-    NODE_LIFECYCLE_HOOKS,
+    NODE_LIFECYCLE_HOOK_EVENTS,
     SSM_PARAMETERS,
     TABLE_NAMES,
+    node_lifecycle_hook_pattern,
 )
+
+
+def grant_claim_chain(scope: Construct, role: iam.Role, region: str) -> str:
+    """Grant what claim.Reserve and claim.BuildIssuer need: the reservation table, the claiming config and CA material in SSM, and signing with the CA key. Returns the CA key ARN."""
+    # Point read, conditional create and the quota count (a base-table Query on claimant_id); no path removes a reservation.
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"],
+        resources=[get_table_arn(TABLE_NAMES['NODE_ID_RESERVATIONS'], region)]
+    ))
+    # The claiming config (quota, leaf subject and validity), the CA key ARN and the public CA certificate. The private key is never in SSM.
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["ssm:GetParameter"],
+        resources=[
+            get_ssm_parameter_arn(SSM_PARAMETERS['CLAIMING_CONFIG'], region),
+            get_ssm_parameter_arn(SSM_PARAMETERS['CLAIMING_CA_KEY_ARN'], region),
+            get_ssm_parameter_arn(SSM_PARAMETERS['CLAIMING_CA_CERT_PEM'], region),
+        ]
+    ))
+    # The key ARN comes from rmng-claim-base through SSM, not a cross-stack export, so the stacks deploy independently. Only Sign and GetPublicKey: nothing here can export the key or widen its use.
+    ca_key_arn = ssm.StringParameter.value_for_string_parameter(scope, SSM_PARAMETERS['CLAIMING_CA_KEY_ARN'])
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["kms:Sign", "kms:GetPublicKey"],
+        resources=[ca_key_arn],
+    ))
+    return ca_key_arn
 
 
 class ClaimCore(Construct):
@@ -52,15 +83,8 @@ class ClaimCore(Construct):
         function_name = "claim_handler"
         lambda_role = create_base_lambda_role(self, function_name, common_resources)
 
-        # Reservation table. initiate does a point read plus a conditional
-        # create; verify reads the claim key and stamps the issuing CA. Query is
-        # the quota count — a base-table partition query on claimant_id, no GSI,
-        # so the grant is the table ARN, not an index ARN. No DeleteItem — no
-        # path here removes a reservation.
-        lambda_role.add_to_policy(iam.PolicyStatement(
-            actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"],
-            resources=[get_table_arn(TABLE_NAMES['NODE_ID_RESERVATIONS'], region)]
-        ))
+        # Initiate runs under a role that can sign though it never does; folding both routes into one function and role is the reason that is acceptable.
+        ca_key_arn = grant_claim_chain(self, lambda_role, region)
 
         # Resolving the caller's user context reads the user-details row.
         lambda_role.add_to_policy(iam.PolicyStatement(
@@ -68,46 +92,9 @@ class ClaimCore(Construct):
             resources=[get_table_arn(USER_TABLE_NAMES['USER_DETAILS'], region)]
         ))
 
-        # Certificate binding reuses the shared node register/update helpers,
-        # so the role needs the same IoT and node-table grants registration
-        # uses (create thing, register/attach/detach certs, attach policies).
+        # Certificate binding reuses the shared node register/update helpers, so the role needs the IoT and node-table grants registration uses (create thing, register/attach/detach certs, attach policies).
         if node_register_policy is not None:
             lambda_role.attach_inline_policy(node_register_policy)
-
-        # The CA material: the key ARN and the CA certificate, both published
-        # to SSM by the base stack and the CA bootstrap. The certificate is
-        # public; the private key is never in SSM.
-        lambda_role.add_to_policy(iam.PolicyStatement(
-            actions=["ssm:GetParameter"],
-            resources=[
-                get_ssm_parameter_arn(SSM_PARAMETERS['CLAIMING_CA_KEY_ARN'], region),
-                get_ssm_parameter_arn(SSM_PARAMETERS['CLAIMING_CA_CERT_PEM'], region),
-                # Leaf subject/validity are read from the certificate config (§3.9).
-                get_ssm_parameter_arn(SSM_PARAMETERS['CLAIMING_CONFIG'], region),
-            ]
-        ))
-
-        # The signing grant, scoped to the one CA key.
-        #
-        # The CA key is created in the base stack; its ARN comes across through
-        # SSM rather than a cross-stack export, keeping the two stacks
-        # independently deployable — same pattern as the API Gateway wiring.
-        #
-        # Only Sign and GetPublicKey: no kms:Decrypt and no key-policy
-        # administration, so nothing here can export the key or widen its use.
-        # The ability to mint device identities therefore lives in exactly one
-        # Lambda role and nowhere else (Req 11.5). The trade-off of folding
-        # initiate into this same Lambda is that the initiate path now runs
-        # under a role that *can* sign even though it never does; the reduction
-        # to a single function/role is the reason it is acceptable.
-        ca_key_arn = ssm.StringParameter.value_for_string_parameter(
-            self, SSM_PARAMETERS['CLAIMING_CA_KEY_ARN']
-        )
-        if ca_key_arn:
-            lambda_role.add_to_policy(iam.PolicyStatement(
-                actions=["kms:Sign", "kms:GetPublicKey"],
-                resources=[ca_key_arn],
-            ))
 
         # The claiming variant and per-claimant quota are runtime configuration,
         # read from the claiming-config SSM document set through the admin API —
@@ -115,36 +102,33 @@ class ClaimCore(Construct):
         # CA-material SSM parameter paths are likewise ca_bootstrap Go constants
         # (matching the gva/alexa admin config handlers). CLAIMING_CA_ID is a
         # value, not a parameter path, so it stays an env var.
+        # A Wi-Fi re-claim of a plugin node moves its group row onto MQTT (node.ReplaceNodeInRmng): find the row by node id, then update it.
+        lambda_role.add_to_policy(iam.PolicyStatement(
+            actions=["dynamodb:Query"],
+            resources=[get_index_arn('GROUP_DEVICE_MAPPING_NODE_ID', region)],
+        ))
+        lambda_role.add_to_policy(iam.PolicyStatement(
+            actions=["dynamodb:UpdateItem"],
+            resources=[get_table_arn(TABLE_NAMES['GROUP_DEVICE_MAPPING'], region)],
+        ))
+
         environment = {
-            "CLAIMING_CA_ID": "claiming-ca-1",
+            "CLAIMING_CA_ID": CLAIMING_CA_ID,
             "DEFAULT_THING_POLICY_NAME": IOT_RESOURCES['DEFAULT_THING_POLICY_NAME'],
             "DEVICE_FILE_POLICY_NAME": IOT_RESOURCES['DEVICE_FILE_POLICY_NAME'],
             "DEVICE_VIDEO_POLICY_NAME": IOT_RESOURCES['DEVICE_VIDEO_POLICY_NAME'],
-            "BRIDGE_POLICY_NAME": BRIDGE_RESOURCES['BRIDGE_POLICY_NAME'],
-            "NODE_TYPE_CHANGED_HOOK_FUNCTION_NAME": NODE_LIFECYCLE_HOOKS['NODE_TYPE_CHANGED'],
         }
 
-        # A re-claim that changes or clears a non-empty node_type async-invokes the node-type-changed hook (e.g. the bridge module deletes a demoted bridge's children). Granted by name: the Lambda belongs to an optional stack, and when it is absent the failed invoke is only logged.
+        # A re-claim that drops a role async-invokes the node-roles-changed hook (e.g. a module deletes what a demoted node owned). Granted by name: the Lambda belongs to an optional stack, and when it is absent the failed invoke is only logged.
         lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["lambda:InvokeFunction"],
             resources=[
-                f"arn:aws:lambda:{region}:{Aws.ACCOUNT_ID}:function:{NODE_LIFECYCLE_HOOKS['NODE_TYPE_CHANGED']}",
+                f"arn:aws:lambda:{region}:{Aws.ACCOUNT_ID}:function:{node_lifecycle_hook_pattern(NODE_LIFECYCLE_HOOK_EVENTS['NODE_ROLES_CHANGED'])}",
             ],
         ))
 
-        # Registration fires the bridge node-register hook in-process
-        # (src/bridge/hooks): a node registering with the "bridge" capability
-        # gets the bridge IoT policy attached to its cert. iot:AttachPolicy
-        # authorizes against the attach target, so the cert ARN is in scope too.
-        lambda_role.add_to_policy(iam.PolicyStatement(
-            actions=["iot:AttachPolicy"],
-            resources=[
-                f"arn:aws:iot:{region}:{Aws.ACCOUNT_ID}:policy/{BRIDGE_RESOURCES['BRIDGE_POLICY_NAME']}",
-                f"arn:aws:iot:{region}:{Aws.ACCOUNT_ID}:cert/*",
-            ],
-        ))
 
-        # A claim requesting the "kvs" capability creates the node's signaling
+        # A claim requesting the "kvs" service creates the node's signaling
         # channel (rmng-v1-{node_id}), as admin registration does: the device
         # video role can connect to it but not create it.
         lambda_role.add_to_policy(iam.PolicyStatement(
@@ -238,11 +222,10 @@ class ClaimCore(Construct):
             resources=[get_table_arn(USER_TABLE_NAMES['USER_DETAILS'], region)]
         ))
         # Minting signs the CA with the one key; GetPublicKey builds the cert.
-        if ca_key_arn:
-            admin_role.add_to_policy(iam.PolicyStatement(
-                actions=["kms:Sign", "kms:GetPublicKey"],
-                resources=[ca_key_arn],
-            ))
+        admin_role.add_to_policy(iam.PolicyStatement(
+            actions=["kms:Sign", "kms:GetPublicKey"],
+            resources=[ca_key_arn],
+        ))
 
         # No custom env: the CA-material parameter paths are ca_bootstrap Go
         # constants, and create_lambda_function supplies the user-pool/JWKS env

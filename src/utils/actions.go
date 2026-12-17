@@ -43,6 +43,8 @@ const (
 	GroupGetAutomation    GroupActions = "group:getautomation"
 	GroupEditAutomation   GroupActions = "group:editautomation"
 	GroupDeleteAutomation GroupActions = "group:deleteautomation"
+	// Write a plugin node's config or reported params, which the plugin decodes and the group reads unchecked
+	GroupWriteNodeConfigParams GroupActions = "group:writenodeconfigparams"
 )
 
 func (g GroupActions) String() string {
@@ -64,7 +66,7 @@ func GetGroupPermissions(accessType GroupAccessType) []string {
 	case GroupPrimaryAccess:
 		return []string{GroupAll.String()}
 	case GroupSecondaryAccess:
-		// Primary minus group:editnodes, group:delete, group:share, group:updatecapabilities and group:listusers
+		// Primary minus group:editnodes, group:delete, group:share, group:updatecapabilities, group:listusers and group:writenodeconfigparams
 		return []string{GroupCreateSubGroup.String(), GroupGet.String(), GroupListSubEntities.String(), GroupUpdate.String(), GroupUpdateSubGroup.String(), GroupGetAutomation.String(), GroupEditAutomation.String(), GroupDeleteAutomation.String(), GroupDeleteSubGroup.String(), GroupListPrimaryUsers.String()}
 	case GroupSubEntityAccess:
 		return []string{GroupListSubEntities.String(), GroupUpdateSubGroup.String(), GroupListPrimaryUsers.String()}

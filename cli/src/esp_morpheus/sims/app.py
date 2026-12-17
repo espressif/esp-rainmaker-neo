@@ -15,9 +15,11 @@ from prompt_toolkit import PromptSession
 from .. import paths
 from ..outputs import RmngSettings
 from ..sdk.group import Group
+from ..sdk.sidewalk import provision_sidewalk
 from ..sdk.user import User, user_log
 from ..sdk.util import shadow_to_unstructured
 from . import prov_ble
+from .sidewalk_device import SidewalkDeviceSim, state_dir_for
 
 # Never CWD-anchored: a cache that looks empty from a new directory would re-fetch every node
 # config the app already had.
@@ -426,7 +428,7 @@ class AppSim:
 
     @staticmethod
     def _node_shadow_name(group, node_id):
-        """Name the params shadow a node reports to: "params-<group>", plus its sorted subgroup IDs, e.g. "params-ge5aq6-dpw"."""
+        """Name the params shadow a node publishes to: "params-<group>", plus its sorted subgroup IDs, e.g. "params-ge5aq6-dpw"."""
         subgroups = sorted(sg["subgroup_id"] for sg in group.get("subgroups", []) if node_id in sg.get("node_ids", []))
         return "-".join([f"params-{group['group_id']}", *subgroups])
 
@@ -601,6 +603,11 @@ class AppSim:
             self.user.mqtt_disconnect()
         print("Disconnected from MQTT")
 
+    def _node_transport(self, node_id):
+        """The node's cloud transport from GET /v1/groups, which picks the topic its to-node messages go on."""
+        details = (self.selected_group or {}).get('node_details', {}).get(node_id) or {}
+        return details.get('cloud_transport')
+
     def handle_device_command(self, sub_command, args):
         """Handle device-related commands"""
         if sub_command == "update":
@@ -625,7 +632,8 @@ class AppSim:
 
             topic_name = f"{self._node_shadow_name(self.selected_group, device_name)}/params"
 
-            success = self.user.mqtt_publish_to_topic(device_name, topic_name, payload)
+            success = self.user.mqtt_publish_to_topic(
+                device_name, topic_name, payload, transport=self._node_transport(device_name))
             if success:
                 print(f"Published update to device {device_name} on topic {topic_name}:")
                 print(json.dumps(payload, indent=2))
@@ -1237,7 +1245,7 @@ class AppSim:
 
         print(f"\nWaiting for node {node_id} to come online ({shadow_name})...")
         if not self._wait_node_online(node_id, shadow_name):
-            print(f"Node {node_id} did not report online in time.")
+            print(f"Node {node_id} did not come online in time.")
             return False
         print(f"Node {node_id} is online.")
 
@@ -1247,6 +1255,44 @@ class AppSim:
         print(f"\nProvisioning complete for node {node_id} in group {group_id}.")
         self._print_stats()
         return True
+
+    def handle_sidewalk_prov_command(self, args):
+        """Provision a Sidewalk device the way the phone app does: claim, write the credentials, the node id and
+        then the claim certificate to the device, associate, write the host timezone to the device, upload its config,
+        and wait for it to come online.
+
+        The timezone goes over Bluetooth, not as a command: tz is a string, which the radio codec cannot encode, so
+        the to-node message would refuse it.
+
+        Usage: sidewalk-prov DEVICE, where DEVICE names a `morpheus admin sidewalk-sim` state.
+        """
+        if not self.selected_group:
+            print("Error: No group selected. Use 'select' command first.")
+            return
+        if not args:
+            print("Usage: sidewalk-prov DEVICE")
+            return
+        group_id = self.selected_group['group_id']
+
+        try:
+            device = SidewalkDeviceSim(state_dir_for(args[0]))
+            record = provision_sidewalk(self.user, group_id, device, timezone=self._host_timezone())
+        except (OSError, KeyError, ValueError, RuntimeError) as e:
+            print(f"Sidewalk provisioning failed: {type(e).__name__}: {e}")
+            return
+        # claim, initiate and verify per association attempt, config
+        self.http_api_count += 2 + 2 * record['assoc_attempts']
+        node_id = record['node_id']
+        print(f"Associated node {node_id} with group {group_id}.")
+
+        print(f"\nWaiting for node {node_id} to come online...")
+        if not self._wait_node_online(node_id, f"params-{group_id}"):
+            print(f"Node {node_id} did not come online in time.")
+            return
+        print(f"\nProvisioning complete for node {node_id} in group {group_id}.")
+        # Refresh the group so `update` finds the node and its transports.
+        self.select_home(group_id)
+        self._print_stats()
 
     async def _prov_ble_phase(self, group_id, name_prefix, devname=None, pop=None, ssid=None, passphrase=None):
         """Run the BLE-dependent portion of provisioning. Returns the node_id on

@@ -1,0 +1,17 @@
+{
+  "Id": "00000000-0000-0000-0001-000000000002",
+  "Name": "golden-profile-2",
+  "Sidewalk": {
+    "ApplicationServerPublicKey": "56322E4150505352562E5055422E000102030405060708090A0B0C0D0E0F1011",
+    "DakCertificateMetadata": [
+      {
+        "CertificateId": "FAKE-DAK-CERT-2",
+        "FactorySupport": false,
+        "MaxAllowedSignature": 1000,
+        "DeviceTypeId": "FAKE-DEVICE-TYPE-ID-C3D4",
+        "ApId": "ZZ99"
+      }
+    ],
+    "QualificationStatus": false
+  }
+}

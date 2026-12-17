@@ -19,7 +19,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/bridge/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/hooks"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
@@ -96,7 +96,7 @@ var _ = Describe("handleDemoteCascade", func() {
 	}
 
 	demote := func() error {
-		return handleDemoteCascade(ctx, nodelifecycle.NodeTypeChangedEvent{NodeID: bridgeName})
+		return handleDemoteCascade(ctx, hooks.NodeRolesChangedEvent{Node: hooks.Node{NodeID: bridgeName}})
 	}
 
 	It("deletes a demoted bridge's children from its group, with their Things and bridge_children rows", func() {

@@ -5,8 +5,8 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
-	"sort"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/params"
@@ -64,17 +64,23 @@ func SetNodeParams(rmngCtx *rmngctx.RmngContext, groupID string, nodeIDs []strin
 	// Concurrent because "turn the kitchen off" arrives as one call over several devices, and
 	// nobody wants the last lamp to wait on the first. Safe because the group permissions are
 	// now granted above, before the fan-out: what runs concurrently only reads them.
-	outcomes, _, err := parallel.ProcessParallel(rmngCtx.Context, nodeIDs,
-		func(nodeID string) NodeResult { return publishParams(rmngCtx, groupID, nodeID, params) },
-		parallel.ParallelOptions{MaxRoutines: maxParamsFanout, CollectResults: true})
-	if err != nil {
+	outcomes, _, _, err := parallel.ProcessParallel(rmngCtx.Context, nodeIDs,
+		func(_ context.Context, nodeID string) (NodeResult, error) {
+			return publishParams(rmngCtx, groupID, nodeID, params), nil
+		},
+		parallel.ParallelOptions{MaxRoutines: maxParamsFanout})
+	if rmngCtx.Context.Err() != nil {
 		return SetParamsResult{}, err
 	}
-
-	// Report in the order the caller listed the devices, not the order the writes finished.
-	sort.SliceStable(outcomes, func(i, j int) bool {
-		return indexOf(nodeIDs, outcomes[i].NodeID) < indexOf(nodeIDs, outcomes[j].NodeID)
-	})
+	// publishParams reports its own failures in the row, so what is left is a panic, which leaves a zero row.
+	if err != nil {
+		rlog.Error(rmngCtx).Err(err).Msg("setting params panicked for some nodes")
+		for i, outcome := range outcomes {
+			if outcome.NodeID == "" {
+				outcomes[i] = NodeResult{NodeID: nodeIDs[i], Error: setParamsFailure(nodeIDs[i], groupID)}
+			}
+		}
+	}
 
 	result := SetParamsResult{Requested: len(nodeIDs), Results: outcomes}
 	for _, outcome := range outcomes {
@@ -97,12 +103,11 @@ func publishParams(rmngCtx *rmngctx.RmngContext, groupID, nodeID string, params 
 
 	// The shadow name is derived from the node's group and subgroups, which the authorization
 	// above already read off the node's own row. Handing them over spares a second read of that
-	// row through the by-node-id index: ensureGroups treats a populated GroupID as loaded. It is
+	// row through the by-node-id index. It is
 	// also the more precise answer — that index returns whichever row comes first, while this is
 	// the group the caller named and access was just checked against.
 	target := node.NewNode(nodeID)
-	target.GroupID = placement.Group
-	target.SubGroupIDs = placement.SubGroups
+	target.SetNodesGroups(placement.ToNodesGroups())
 
 	// Authorization comes first so a stranger never learns whether a node has a config.
 	guidance, err := paramsService.Publish(rmngCtx, target, params)
@@ -122,15 +127,6 @@ func publishParams(rmngCtx *rmngctx.RmngContext, groupID, nodeID string, params 
 func paramsFailed(rmngCtx *rmngctx.RmngContext, err error, nodeID, groupID string) NodeResult {
 	rlog.Warn(rmngCtx).Err(err).Str("node_id", nodeID).Msg("Failed to set params on node")
 	return NodeResult{NodeID: nodeID, Error: setParamsFailure(nodeID, groupID)}
-}
-
-func indexOf(values []string, wanted string) int {
-	for index, value := range values {
-		if value == wanted {
-			return index
-		}
-	}
-	return len(values)
 }
 
 // setParamsFailure is what the model sees. It never carries internal error detail — the

@@ -14,7 +14,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
@@ -30,27 +30,52 @@ import (
 )
 
 func ManuallyAddNodeToGroup(ctx context.Context, groupID, nodeID string) {
-	ManuallyAddNodeToGroupWithCapabilities(ctx, groupID, nodeID)
+	ManuallyAddNodeToGroupWithTransports(ctx, groupID, nodeID)
 }
 
-// ManuallyAddNodeToGroupWithCapabilities adds a group-node row tagged with capabilities.
-func ManuallyAddNodeToGroupWithCapabilities(ctx context.Context, groupID, nodeID string, capabilities ...string) {
-	dbMock := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+// ManuallyAddNodeToGroupWithTransports adds a group-node row listing transports, its cloud transport the first one that is not matter (none when there is no other); no transports seeds a bare row, which reads as a node on its own session.
+func ManuallyAddNodeToGroupWithTransports(ctx context.Context, groupID, nodeID string, transports ...string) {
+	item := map[string]types.AttributeValue{}
+	if len(transports) > 0 {
+		item["cloud_transport"] = &types.AttributeValueMemberS{Value: cloudTransportOf(transports)}
+		item["transports"] = stringList(transports)
+	}
+	seedGroupNode(ctx, groupID, nodeID, item)
+}
 
-	groupNodeItem := map[string]types.AttributeValue{
-		"group_id": &types.AttributeValueMemberS{Value: groupID},
-		"node_id":  &types.AttributeValueMemberS{Value: nodeID},
-	}
+// ManuallyAddLegacyNodeToGroup adds a group-node row as written before docs/en/specs/node_assoc.md#group-node-row, with its tags under capabilities.
+func ManuallyAddLegacyNodeToGroup(ctx context.Context, groupID, nodeID string, capabilities ...string) {
+	item := map[string]types.AttributeValue{}
 	if len(capabilities) > 0 {
-		capList := make([]types.AttributeValue, 0, len(capabilities))
-		for _, capability := range capabilities {
-			capList = append(capList, &types.AttributeValueMemberS{Value: capability})
-		}
-		groupNodeItem["capabilities"] = &types.AttributeValueMemberL{Value: capList}
+		item["capabilities"] = stringList(capabilities)
 	}
+	seedGroupNode(ctx, groupID, nodeID, item)
+}
+
+func cloudTransportOf(transports []string) string {
+	for _, transportName := range transports {
+		if transportName != transport.TransportMatter {
+			return transportName
+		}
+	}
+	return transport.TransportMatterBridge
+}
+
+func stringList(values []string) *types.AttributeValueMemberL {
+	list := make([]types.AttributeValue, 0, len(values))
+	for _, value := range values {
+		list = append(list, &types.AttributeValueMemberS{Value: value})
+	}
+	return &types.AttributeValueMemberL{Value: list}
+}
+
+func seedGroupNode(ctx context.Context, groupID, nodeID string, item map[string]types.AttributeValue) {
+	dbMock := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+	item["group_id"] = &types.AttributeValueMemberS{Value: groupID}
+	item["node_id"] = &types.AttributeValueMemberS{Value: nodeID}
 	dbMock.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: aws.String(group_node_db.GroupDeviceMappingTable),
-		Item:      groupNodeItem,
+		Item:      item,
 	})
 
 	// Add to node_groups table
@@ -66,22 +91,32 @@ func ManuallyAddNodeToGroupWithCapabilities(ctx context.Context, groupID, nodeID
 	})
 }
 
-// AssertNodeInGroup asserts the full group-node row for nodeID in groupID. Pass the
-// expected capability tags (e.g. "rmng", "matter"); pass none for a row stored without
-// a capabilities attribute (e.g. via ManuallyAddNodeToGroup).
-func AssertNodeInGroup(groupID, nodeID string, capabilities ...string) {
+// AssertNodeInGroup asserts the group-node row for nodeID in groupID. Pass the transports (e.g. "mqtt", "matter") the row should list; none means a plain RainMaker node. A row association wrote also carries the cloud transport they imply, which is asserted too; a row seeded bare (ManuallyAddNodeToGroup) carries neither and is compared on key alone.
+func AssertNodeInGroup(groupID, nodeID string, transports ...string) {
+	row := QuickGetItem(group_node_db.GroupDeviceMappingTable, map[string]types.AttributeValue{
+		"group_id": &types.AttributeValueMemberS{Value: groupID},
+		"node_id":  &types.AttributeValueMemberS{Value: nodeID},
+	})
+	Expect(row).NotTo(BeEmpty(), "Row should be in the database")
 	expected := map[string]types.AttributeValue{
 		"group_id": &types.AttributeValueMemberS{Value: groupID},
 		"node_id":  &types.AttributeValueMemberS{Value: nodeID},
 	}
-	if len(capabilities) > 0 {
-		capList := make([]types.AttributeValue, 0, len(capabilities))
-		for _, capability := range capabilities {
-			capList = append(capList, &types.AttributeValueMemberS{Value: capability})
+	if _, placed := row["cloud_transport"]; placed {
+		if len(transports) == 0 {
+			transports = []string{transport.TransportMQTT}
 		}
-		expected["capabilities"] = &types.AttributeValueMemberL{Value: capList}
+		expected["cloud_transport"] = &types.AttributeValueMemberS{Value: cloudTransportOf(transports)}
 	}
-	AssertRowInDB(group_node_db.GroupDeviceMappingTable, expected)
+	if len(transports) > 0 {
+		expected["transports"] = stringList(transports)
+	}
+	for column := range row {
+		if _, ok := expected[column]; !ok {
+			expected[column] = row[column] // subgroups and plugin data are not this helper's business
+		}
+	}
+	Expect(row).To(Equal(expected))
 }
 
 func AssertNodeNotInGroup(groupID, nodeID string) {
@@ -343,20 +378,6 @@ func sliceContains(slice []string, val string) bool {
 		}
 	}
 	return false
-}
-
-// AssertNoUserGroupMappingsForGroup checks that no user_group_mapping entries exist for the group.
-func AssertNoUserGroupMappingsForGroup(groupID string) {
-	dbMock := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
-	count := 0
-	dbMock.ForEachRow(user_group_db.UserGroupMappingTable, func(item map[string]types.AttributeValue) error {
-		gid, ok := item["group_id"].(*types.AttributeValueMemberS)
-		if ok && gid.Value == groupID {
-			count++
-		}
-		return nil
-	})
-	Expect(count).To(Equal(0), fmt.Sprintf("No user_group_mapping entries should exist for group '%s', but found %d", groupID, count))
 }
 
 // AssertEmptyGetGroupInfoNotification checks that an empty getGroupInfo notification was sent to the node.

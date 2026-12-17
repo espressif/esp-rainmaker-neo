@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/processed_ts_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/timeseries_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
@@ -556,7 +557,7 @@ func (s *TimeseriesService) handleRawDataRequest(tsDB *timeseries_db.TimeseriesD
 }
 
 // Put validates and stores a batch published through the timeseries IoT rule.
-func (s *TimeseriesService) Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}) error {
+func (s *TimeseriesService) Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}, _ *group_node_db.GroupNode) error {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to marshal timeseries batch payload")
@@ -641,37 +642,5 @@ func (s *TimeseriesService) GetLatest(rmngCtx *rmngctx.RmngContext, nodeID strin
 		Value:      entry.Value,
 		Timezone:   entry.Timezone,
 		Cumulative: entry.Cumulative,
-	}, nil
-}
-
-// GetTimeRange retrieves timeseries data for a specific time range
-func (s *TimeseriesService) GetTimeRange(rmngCtx *rmngctx.RmngContext, nodeID string, dataKey string, dataType string, startTime time.Time, endTime time.Time) (*TimeseriesQueryResponse, error) {
-	// Validate permissions
-	if err := rmngCtx.IsAuthorized(utils.NodeGet, nodeID); err != nil {
-		return nil, rmerror.NewRMError(err, "unauthorized access to node timeseries data")
-	}
-
-	// Create database connection
-	tsDB := timeseries_db.NewTimeseriesDB(rmngCtx)
-
-	// Query data by time range
-	entries, err := tsDB.GetTimeseriesDataByTimeRange(nodeID, dataKey, dataType, startTime, endTime)
-	if err != nil {
-		return nil, rmerror.NewRMError(err, "failed to get timeseries data by time range")
-	}
-
-	// Convert to response format
-	dataPoints := make([]TimeseriesDataPoint, len(entries))
-	for i, entry := range entries {
-		dataPoints[i] = TimeseriesDataPoint{
-			Timestamp:  entry.Timestamp,
-			Value:      entry.Value,
-			Timezone:   entry.Timezone,
-			Cumulative: entry.Cumulative,
-		}
-	}
-
-	return &TimeseriesQueryResponse{
-		Data: dataPoints,
 	}, nil
 }

@@ -5,8 +5,10 @@
 import csv
 import datetime
 import io
+import json
 import os
 import time
+import uuid
 
 import boto3
 import pytest
@@ -31,6 +33,33 @@ def test_register_node_basic(admin_user, test_device_new):
 
     # Verify the node can connect
     assert test_device_new.connect(), "Registered device failed to connect"
+
+@pytest.mark.parametrize("description, status", [
+    pytest.param("light", 201, id="names_no_transport"),
+    pytest.param("sidewalk", 400, id="names_a_plugin_transport"),
+])
+def test_register_node_by_what_its_certificate_description_names(admin_user, description, status):
+    """Only a plugin's own claim may issue a certificate naming its transport; any other description means nothing and the node is a Wi-Fi one."""
+    node_id = f"test-device-{uuid.uuid4()}"
+    key_pem, cert_pem = generate_key_and_cert(node_id, description=description)
+    device = Device(node_id, key_pem, cert_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
+    try:
+        response = admin_user.make_api_request(
+            "POST", "/v1/admin/nodes", data=json.dumps({"cert": device.node_cert, "ca_cert": device.node_ca_cert}))
+        assert response.status_code == status, response.text
+        record = boto3.resource("dynamodb", region_name=REGION).Table("rmng-nodes").get_item(
+            Key={"node_id": node_id}, ConsistentRead=True).get("Item", {})
+        if status == 201:
+            assert record.get("cloud_transport") == "mqtt", record
+        else:
+            assert response.json()["message"] == "The certificate belongs to a plugin's claim"
+            assert not record, record
+    finally:
+        try:
+            device.destroy_test_node()
+        except Exception as e:  # noqa: BLE001 - a refused node has nothing to delete
+            print(f"Warning: {node_id} not cleaned up: {e}")
+
 
 def test_register_node_with_admin_group(admin_user, test_device_new):
     """Test node registration with an admin group."""

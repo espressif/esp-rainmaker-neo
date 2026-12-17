@@ -16,9 +16,11 @@ import tomllib
 import types
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import click
 import pytest
+from botocore.credentials import Credentials
 from botocore.exceptions import ClientError, ProfileNotFound
 from click.testing import CliRunner
 from esp_morpheus.cli import output, shell
@@ -68,6 +70,7 @@ def isolated_config(tmp_path, monkeypatch):
     ['admin', 'providers', '--help'],
     ['admin', 'integrations', 'alexa', '--help'],
     ['admin', 'test-data', 'gen-device', '--help'],
+    ['admin', 'sidewalk-sim', '--help'],
     ['user', 'someone', 'api', '--help'],
     ['user', 'someone', 'group', '--help'],
     ['user', 'someone', 'group', 'subgroup', '--help'],
@@ -1277,6 +1280,857 @@ def test_neither_user_nor_app_sim_authenticates_against_the_admin_pool(run):
         assert '--password' in listing and '--admin' not in listing
 
 
+# --- sidewalk ---------------------------------------------------------------
+
+def _p256_xy(key):
+    nums = key.public_key().public_numbers()
+    return nums.x.to_bytes(32, 'big') + nums.y.to_bytes(32, 'big')
+
+
+def _tlv(tag, value):
+    """One record as sid_provision's make_tlv writes it: tag, length, value, 0xFF to a 4-byte boundary."""
+    record = tag.to_bytes(2, 'big') + len(value).to_bytes(2, 'big') + value
+    return record + b'\xff' * (-len(record) % 4)
+
+
+def _mfg_store(key, records=None, version=8, magic=b'SID0'):
+    if records is None:
+        scalar = key.private_numbers().private_value.to_bytes(32, 'big')
+        records = [(4, b'\xaa' * 32), (5, b'\x44' * 32), (9, scalar), (10, _p256_xy(key)), (38, b'ABCD')]
+    return magic + version.to_bytes(4, 'big') + b''.join(_tlv(t, v) for t, v in records)
+
+
+@pytest.fixture
+def p256():
+    from cryptography.hazmat.primitives.asymmetric import ec
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+def _cert_pem(key, cn='00000000-0000-4000-8000-000000000000'):
+    """A self-signed PEM certificate for key, standing in for the claiming CA's."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import NameOID
+
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now)
+            .not_valid_after(now + datetime.timedelta(days=1)).sign(key, hashes.SHA256()))
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def test_mfg_store_yields_the_device_key_and_serial(p256):
+    from esp_morpheus.sdk import sidewalk
+
+    values = sidewalk.parse_mfg_store(_mfg_store(p256))
+    assert sorted(values) == [4, 5, 9, 10, 38]
+    assert values[sidewalk.MFG_TAG_SMSN] == b'\xaa' * 32
+    assert values[38] == b'ABCD'
+    key = sidewalk.p256_private_key(values)
+    assert key.private_numbers().private_value == p256.private_numbers().private_value
+
+
+def test_mfg_store_reads_what_go_mfg_pack_writes():
+    """mfg_test.go asserts mfg.Pack writes this v4 store byte for byte, so this ties Go's writer to this reader."""
+    import base64
+
+    from cryptography.hazmat.primitives import serialization
+    from esp_morpheus.sdk import sidewalk
+
+    vector = Path(__file__).parents[2] / 'src' / 'sidewalk' / 'mfg' / 'testdata' / 'v4'
+    key = sidewalk.p256_private_key(sidewalk.parse_mfg_store((vector / 'mfg.bin').read_bytes()))
+    der = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    assert der == base64.b64decode((vector / 'device_public_key.b64').read_text())
+
+
+def test_mfg_store_stops_at_erased_flash(p256):
+    from esp_morpheus.sdk import sidewalk
+
+    values = sidewalk.parse_mfg_store(_mfg_store(p256) + b'\xff' * 64)
+    assert sorted(values) == [4, 5, 9, 10, 38]
+
+
+@pytest.mark.parametrize('blob, reason', [
+    (lambda k: _mfg_store(k, magic=b'SID1'), 'magic'),
+    (lambda k: _mfg_store(k, version=7), 'version 7'),
+    (lambda k: _mfg_store(k)[:-2], 'runs past the end'),
+    (lambda k: _mfg_store(k, records=[(4, b'\xaa' * 32), (4, b'\xbb' * 32)]), 'appears twice'),
+])
+def test_mfg_store_refuses_a_store_the_device_could_not_boot(p256, blob, reason):
+    from esp_morpheus.sdk import sidewalk
+
+    with pytest.raises(sidewalk.MfgError, match=reason):
+        sidewalk.parse_mfg_store(blob(p256))
+
+
+def test_mfg_key_refused_when_tag_9_does_not_derive_tag_10(p256):
+    """A wrong byte order for AWS's key material shows up here, before any signature is sent."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from esp_morpheus.sdk import sidewalk
+
+    other = ec.generate_private_key(ec.SECP256R1())
+    scalar = p256.private_numbers().private_value.to_bytes(32, 'big')
+    for records in ([(9, scalar), (10, _p256_xy(other))], [(9, scalar[::-1]), (10, _p256_xy(p256))]):
+        with pytest.raises(sidewalk.MfgError, match='does not derive'):
+            sidewalk.p256_private_key(sidewalk.parse_mfg_store(_mfg_store(p256, records=records)))
+
+
+@pytest.mark.parametrize('records, reason', [
+    ([(10, b'\x01' * 64)], 'tag 9'),
+    ([(9, b'\x01' * 31), (10, b'\x01' * 64)], 'tag 9'),
+    ([(9, b'\x01' * 32)], 'tag 10'),
+    ([(9, b'\x00' * 32), (10, b'\x01' * 64)], 'not a P-256 scalar'),
+])
+def test_mfg_key_refused_when_a_key_tag_is_missing_or_malformed(p256, records, reason):
+    from esp_morpheus.sdk import sidewalk
+
+    with pytest.raises(sidewalk.MfgError, match=reason):
+        sidewalk.p256_private_key(sidewalk.parse_mfg_store(_mfg_store(p256, records=records)))
+
+
+def test_sign_challenge_is_der_ecdsa_sha256_over_the_challenge_string(p256):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    from esp_morpheus.sdk import sidewalk
+
+    challenge = 'c' * 64
+    signature = bytes.fromhex(sidewalk.sign_challenge(p256, challenge))
+    decode_dss_signature(signature)
+    p256.public_key().verify(signature, challenge.encode(), ec.ECDSA(hashes.SHA256()))
+
+
+def _cfg(*devices, services=()):
+    """Owners of (param, type, data_type[, code[, valid_strs]]) tuples; a param with no fourth item carries no code, and
+    a data_type of None is left out."""
+    from esp_morpheus.sdk.sidewalk import CODE_FIELD
+
+    def param(entry):
+        p = {'id': entry[0], 'type': entry[1]}
+        if entry[2] is not None:
+            p['data_type'] = entry[2]
+        if len(entry) > 3:
+            p[CODE_FIELD] = entry[3]
+        if len(entry) > 4:
+            p['valid_strs'] = entry[4]
+        return p
+
+    def owner(entry):
+        name, params = entry
+        return {'id': name, 'params': [param(p) for p in params]}
+    return {'devices': [owner(d) for d in devices], 'services': [owner(s) for s in services]}
+
+
+# The firmware codec doc's reference config, codes in config order, so the frames below are its examples byte for byte.
+REFERENCE = _cfg(
+    ('Switch 1', [('Power', 'esp.param.power', 'bool', 1)]),
+    ('Switch 2', [('Power', 'esp.param.power', 'bool', 2)]),
+    ('Dimmer', [('Power', 'esp.param.power', 'bool', 3), ('Brightness', 'esp.param.brightness', 'int', 4)]),
+    ('Light', [('Power', 'esp.param.power', 'bool', 5), ('Brightness', 'esp.param.brightness', 'int', 6),
+               ('Hue', 'esp.param.hue', 'int', 7), ('Saturation', 'esp.param.saturation', 'int', 8)]),
+    ('Thermostat', [('Power', 'esp.param.power', 'bool', 9), ('Setpoint', 'esp.param.setpoint-temperature', 'float', 10),
+                    ('Temperature', 'esp.param.temperature', 'float', 11),
+                    ('Mode', 'esp.param.mode', 'string', 12, ['off', 'heat', 'cool', 'auto'])]),
+)
+# The doc's whole node, all 12 params: 33 bytes, so two radio frames.
+FULL_NODE = {'Switch 1': {'Power': False}, 'Switch 2': {'Power': True}, 'Dimmer': {'Power': True, 'Brightness': 60},
+             'Light': {'Power': True, 'Brightness': 80, 'Hue': 210, 'Saturation': 90},
+             'Thermostat': {'Power': True, 'Setpoint': 22.5, 'Temperature': 24.0, 'Mode': 'heat'}}
+FULL_NODE_CBOR = 'ac 01f4 02f5 03f5 04183c 05f5 061850 0718d2 08185a 09f5 0af94da0 0bf94e00 0c01'
+
+
+def test_key_table_uses_each_id_as_given_from_devices_and_services():
+    from esp_morpheus.sdk.sidewalk import KeyTable
+
+    table = KeyTable(_cfg(('Heater', [('Speed', '', 'int', 3)]), services=[('System', [('Factory-Reset', '', 'bool', 4)])]))
+    assert table.lookup('Heater', 'Speed') == (3, 'int')
+    assert table.lookup('System', 'Factory-Reset') == (4, 'bool')
+    assert KeyTable(_cfg(('D', [('A', '', 'bool', 0), ('B', '', 'bool', 255.0)]))).by_id == {
+        0: ('D', 'A', 'bool'), 255: ('D', 'B', 'bool')}
+
+
+def test_key_table_carries_no_param_without_an_id_and_never_a_name():
+    from esp_morpheus.sdk.sidewalk import KeyTable
+
+    table = KeyTable(_cfg(('Light', [('Name', 'esp.param.name', 'string', 7), ('Power', '', 'bool', 1),
+                                     ('Brightness', '', 'int'), ('Hue', '', 'int', None), ('Mode', '', 'string'),
+                                     ('Schedules', '', 'array')])))
+    for param in ('Name', 'Brightness', 'Hue', 'Mode', 'Schedules', 'Missing'):
+        assert table.lookup('Light', param) is None
+    assert table.by_id == {1: ('Light', 'Power', 'bool')}
+
+
+def test_key_table_skips_a_coded_param_the_radio_never_sends():
+    """Firmware codes every param. Name, a free-form string, an array and an object keep theirs off the radio, and
+    unchecked: another's, out of range, not an int."""
+    from esp_morpheus.sdk import sidewalk
+
+    table = sidewalk.KeyTable(_cfg(('Light', [
+        ('Name', 'esp.param.name', 'string', 1), ('Power', 'esp.param.power', 'bool', 2),
+        ('Effect', 'esp.param.mode', 'string', 2), ('Schedules', 'esp.param.schedules', 'array', 300),
+        ('Config', '', 'object', 'x'), ('Brightness', 'esp.param.brightness', 'int', 3)])))
+    assert table.by_id == {2: ('Light', 'Power', 'bool'), 3: ('Light', 'Brightness', 'int')}
+    assert sidewalk.encode_frame(table, {'Light': {'Power': True, 'Brightness': 60}}) == bytes.fromhex('a2 02f5 03183c')
+    for param in ('Name', 'Effect', 'Schedules', 'Config'):
+        with pytest.raises(sidewalk.UnsupportedType):
+            sidewalk.encode_frame(table, {'Light': {param: 'x'}})
+
+
+def test_key_table_carries_a_string_with_valid_strs_as_an_enum():
+    """valid_strs counts only on a coded string: an empty or null list leaves it off the radio, an int dropdown stays an
+    int, and a malformed list anywhere else breaks nothing."""
+    from esp_morpheus.sdk.sidewalk import KeyTable
+
+    table = KeyTable(_cfg(('Fan', [
+        ('Mode', '', 'string', 1, ['low', 'high']), ('Effect', '', 'string', 2, []), ('Scene', '', 'string', 3, None),
+        ('Speed', '', 'int', 4, ['1', '2']), ('On', '', 'bool', 5, 'low'), ('Label', '', 'string', None, 'low'),
+        ('Name', 'esp.param.name', 'string', 6, [1]), ('Rules', '', 'array', 7, {'low': 1})])))
+    assert table.by_id == {1: ('Fan', 'Mode', 'enum'), 4: ('Fan', 'Speed', 'int'), 5: ('Fan', 'On', 'bool')}
+    assert table.valid_strs == {1: ['low', 'high']}
+
+
+@pytest.mark.parametrize('config, error', [
+    (_cfg(('Light', [('Power', '', 'bool', 1), ('On', '', 'bool', 1)])), 'DuplicateId'),
+    (_cfg(('Light', [('Power', '', 'bool', 1), ('Mode', '', 'string', 1, ['heat'])])), 'DuplicateId'),
+    (_cfg(('Light', [('Power', '', 'bool', 256)])), 'InvalidId'),
+    (_cfg(('Light', [('Power', '', 'bool', -1)])), 'InvalidId'),
+    (_cfg(('Light', [('Power', '', 'bool', 1.5)])), 'InvalidId'),
+    (_cfg(('Light', [('Power', '', 'bool', True)])), 'InvalidId'),
+    (_cfg(('Light', [('Mode', '', 'string', 256, ['heat'])])), 'InvalidId'),
+    (_cfg(('Light', [('Power', '', 'bool', '1'), ('On', '', 'bool', 1)])), 'DuplicateId'),
+    (_cfg(('Light', [('Power', '', 'bool', '01'), ('On', '', 'bool', '1')])), 'DuplicateId'),
+    (_cfg(('Light', [('Mode', '', 'string', '256', ['heat'])])), 'InvalidId'),
+    (_cfg(('Light', [('Level', '', 'blob', 3)])), 'UnsupportedType'),
+    (_cfg(('Light', [('Level', '', '', 3)])), 'UnsupportedType'),
+    (_cfg(('Light', [('Level', '', None, 3)])), 'UnsupportedType'),
+    (_cfg(('Light', [('Mode', '', 'string', 3, 'heat')])), 'InvalidStrs'),
+    (_cfg(('Light', [('Mode', '', 'string', 3, ['heat', 1])])), 'InvalidStrs'),
+    (_cfg(('Light', [('Mode', '', 'string', 3, ['heat', None])])), 'InvalidStrs'),
+    (_cfg(('Light', [('Mode', '', 'string', 3, {'heat': 1})])), 'InvalidStrs'),
+    (_cfg(('Light', [('Power', '', 'bool'), ('Power', '', 'bool')])), 'DuplicateParam'),
+    (_cfg(('notify', [('version', 'esp.param.name', 'string'), ('push', '', 'int', 9)])), 'ReservedOwner'),
+    (_cfg(('notify', [('version', 'esp.param.name', 'string')])), 'ReservedOwner'),
+    (_cfg(('Light', [('Power', '', 'bool', 1)]), services=[('notify', [('push', '', 'int', 9)])]), 'ReservedOwner'),
+    (_cfg(('Light', [('Power', '', 'bool', 1)]), services=[('notify', [('push', '', 'int')])]), 'ReservedOwner'),
+])
+def test_key_table_refusals(config, error):
+    """codec_test.go's refusals: a device or service named notify, with or without codes, a repeated id in either
+    spelling, one out of range or not an integer, a code on a data type the codec does not know, and malformed
+    valid_strs on a string that would travel."""
+    from esp_morpheus.sdk import sidewalk
+
+    with pytest.raises(getattr(sidewalk, error)):
+        sidewalk.KeyTable(config)
+
+
+@pytest.mark.parametrize('code, ident', [('0', 0), ('6', 6), ('06', 6), ('006', 6), ('255', 255), (6, 6)])
+def test_key_table_reads_a_code_given_as_a_string(code, ident):
+    """Firmware writes each code as a JSON string of 1 to 3 ASCII digits; an int is read the same."""
+    from esp_morpheus.sdk.sidewalk import KeyTable
+
+    assert KeyTable(_cfg(('Light', [('Power', '', 'bool', code)]))).by_id == {ident: ('Light', 'Power', 'bool')}
+
+
+@pytest.mark.parametrize('code', [
+    '', ' 6', '6 ', '6\n', '+6', '-1', '6.0', '1e2', '0x6', '256', '999', '0006', '٦', '６', 'six', [6]])
+def test_key_table_refuses_a_string_code_that_is_not_1_to_3_ascii_digits_up_to_255(code):
+    from esp_morpheus.sdk import sidewalk
+
+    with pytest.raises(sidewalk.InvalidId):
+        sidewalk.KeyTable(_cfg(('Light', [('Power', '', 'bool', code)])))
+
+
+def test_sim_config_codes_its_params_as_firmware_does():
+    """The sim's config carries string codes, and builds the table its int-coded copy builds."""
+    from esp_morpheus.sdk.sidewalk import CODE_FIELD, KeyTable
+    from esp_morpheus.sims.sidewalk_device import SidewalkDeviceSim
+
+    config = SidewalkDeviceSim.default_config()
+    params = [p for owner in config['devices'] + config['services'] for p in owner['params']]
+    assert all(isinstance(p[CODE_FIELD], str) for p in params)
+    int_coded = json.loads(json.dumps(config))
+    for owner in int_coded['devices'] + int_coded['services']:
+        for p in owner['params']:
+            p[CODE_FIELD] = int(p[CODE_FIELD])
+    assert KeyTable(config).by_id == KeyTable(int_coded).by_id == {2: ('Light', 'Power', 'bool'),
+                                                                   3: ('Light', 'Brightness', 'int')}
+
+
+def test_key_table_refuses_an_id_shared_by_a_device_and_a_service():
+    from esp_morpheus.sdk import sidewalk
+
+    with pytest.raises(sidewalk.DuplicateId, match='Light.Power and System.Reboot'):
+        sidewalk.KeyTable(_cfg(('Light', [('Power', '', 'bool', 1)]), services=[('System', [('Reboot', '', 'bool', 1)])]))
+
+
+def test_key_table_folds_only_ascii_case_in_a_data_type():
+    from esp_morpheus.sdk import sidewalk
+
+    table = sidewalk.KeyTable(_cfg(('Light', [('Power', '', 'BOOL', 1), ('Brightness', '', 'Int', 2),
+                                              ('Hue', '', 'Float', 3), ('Mode', '', 'STRING', 4, ['a']),
+                                              ('Schedules', '', 'Array', 5)])))
+    assert table.lookup('Light', 'Power')[1] == 'bool'
+    assert table.lookup('Light', 'Brightness')[1] == 'int'
+    assert table.lookup('Light', 'Hue')[1] == 'float'
+    assert table.lookup('Light', 'Mode')[1] == 'enum'
+    assert table.lookup('Light', 'Schedules') is None
+    with pytest.raises(sidewalk.UnsupportedType):
+        sidewalk.KeyTable(_cfg(('Light', [('X', '', '\u0130NT', 4)])))
+
+
+def test_key_table_keeps_apart_names_that_join_to_the_same_string():
+    from esp_morpheus.sdk.sidewalk import KeyTable
+
+    table = KeyTable(_cfg(('A.B', [('C', '', 'bool', 1)]), ('A', [('B.C', '', 'int', 2)])))
+    assert table.lookup('A.B', 'C') == (1, 'bool')
+    assert table.lookup('A', 'B.C') == (2, 'int')
+
+
+@pytest.mark.parametrize('params, encoded', [
+    ({'Switch 1': {'Power': True}}, 'a1 01f5'),
+    ({'Light': {'Brightness': 60}}, 'a1 06183c'),
+    ({'Light': {'Brightness': 80, 'Hue': 210, 'Saturation': 90}}, 'a3 061850 0718d2 08185a'),
+    ({'Thermostat': {'Setpoint': 22.5, 'Mode': 'heat'}}, 'a2 0af94da0 0c01'),
+    pytest.param(FULL_NODE, FULL_NODE_CBOR, id='full-node'),
+])
+def test_codec_matches_the_firmware_vectors(params, encoded):
+    """The firmware codec doc's examples. A single frame is a bare map: no header byte, so it starts with the map head.
+    The codec does not size frames, so the 33-byte full node encodes; the to-node function refuses it."""
+    from esp_morpheus.sdk.sidewalk import KeyTable, encode_frame
+
+    assert encode_frame(KeyTable(REFERENCE), params) == bytes.fromhex(encoded)
+
+
+@pytest.mark.parametrize('value, encoded', [
+    (0, '00'), (23, '17'), (24, '1818'), (256, '190100'), (65536, '1a00010000'), (-1, '20'), (-25, '3818'),
+    (-300, '39012b'), (2**31 - 1, '1a7fffffff'), (-2**31, '3a7fffffff'), (60.0, '183c'),
+    (60, '183c'), (80, '1850'), (210, '18d2'),
+])
+def test_encode_frame_writes_integers_in_shortest_form(value, encoded):
+    from esp_morpheus.sdk.sidewalk import KeyTable, encode_frame
+
+    assert encode_frame(KeyTable(REFERENCE), {'Light': {'Brightness': value}})[2:] == bytes.fromhex(encoded)
+
+
+def test_booleans_fit_one_long_range_message():
+    """With no header byte, six booleans with two-byte ids (24 and up) fill the 19 bytes exactly."""
+    from esp_morpheus.sdk.sidewalk import KeyTable, encode_frame
+
+    table = KeyTable(_cfg(('Switch', [(p, '', 'bool', 24 + i) for i, p in enumerate('ABCDEF')])))
+    assert len(encode_frame(table, {'Switch': {p: True for p in 'ABCDE'}})) <= 19
+    assert len(encode_frame(table, {'Switch': {p: True for p in 'ABCDEF'}})) == 19
+
+
+@pytest.mark.parametrize('value, encoded', [
+    (22.5, '4da0'), (26.0, '4e80'), (26, '4e80'), (60, '5380'), (-22.5, 'cda0'), (0, '0000'), (0.0, '0000'),
+    (-0.0, '8000'), (0.1, '2e66'), (21.7, '4d6d'), (1 + 2**-11 + 2**-30, '3c01'), (65504, '7bff'),
+    (-65504, 'fbff'), (2**-24, '0001'), (1e-10, '0000'), (-1e-10, '8000'),
+    # Ties go to the even neighbour.
+    (1 + 2**-11, '3c00'), (1 + 3 * 2**-11, '3c02'), (-(1 + 2**-11), 'bc00'), (2047.5, '6800'), (2049, '6800'),
+    (2051, '6802'), (65488, '7bfe'), (2**-25, '0000'), (3 * 2**-25, '0002'), (2**-14 - 2**-25, '0400'),
+])
+def test_encode_frame_writes_a_float_as_half_precision(value, encoded):
+    """22.5 and 26.0 are the firmware team's vectors; the rest were checked against exact rationals."""
+    from esp_morpheus.sdk.sidewalk import KeyTable, encode_frame
+
+    frame = encode_frame(KeyTable(REFERENCE), {'Thermostat': {'Setpoint': value}})
+    assert frame == bytes.fromhex('a10af9' + encoded)
+
+
+@pytest.mark.parametrize('value, error', [
+    (65505, 'ValueOutOfRange'), (-65505, 'ValueOutOfRange'), (65504.5, 'ValueOutOfRange'),
+    (float('nan'), 'ValueOutOfRange'), (float('inf'), 'ValueOutOfRange'), (float('-inf'), 'ValueOutOfRange'),
+    pytest.param(10**400, 'ValueOutOfRange', id='int-past-double'),
+    (True, 'TypeMismatch'), ('22.5', 'TypeMismatch'), (None, 'TypeMismatch'),
+])
+def test_encode_frame_refuses_a_float_half_precision_cannot_carry(value, error):
+    """Past 65504 is refused, not rounded down to it or sent as infinity."""
+    from esp_morpheus.sdk import sidewalk
+
+    with pytest.raises(getattr(sidewalk, error)):
+        sidewalk.encode_frame(sidewalk.KeyTable(REFERENCE), {'Thermostat': {'Setpoint': value}})
+
+
+@pytest.mark.parametrize('params, error', [
+    ({'Brightness': 1.5}, 'ValueOutOfRange'),
+    ({'Brightness': 2**31}, 'ValueOutOfRange'),
+    ({'Brightness': -2**31 - 1}, 'ValueOutOfRange'),
+    ({'Brightness': float('nan')}, 'ValueOutOfRange'),
+    ({'Power': 1}, 'TypeMismatch'),
+    ({'Brightness': True}, 'TypeMismatch'),
+    ({'Brightness': '60'}, 'TypeMismatch'),
+    ({'Missing': True}, 'UnsupportedType'),
+])
+def test_encode_frame_refuses_a_value_the_codec_cannot_carry(params, error):
+    from esp_morpheus.sdk import sidewalk
+
+    with pytest.raises(getattr(sidewalk, error)):
+        sidewalk.encode_frame(sidewalk.KeyTable(REFERENCE), {'Light': params})
+
+
+@pytest.mark.parametrize('value, encoded', [('s0', '00'), ('s23', '17'), ('s24', '1818'), ('s29', '181d')])
+def test_enum_travels_as_its_index_in_shortest_form(value, encoded):
+    from esp_morpheus.sdk.sidewalk import KeyTable, encode_frame
+
+    table = KeyTable(_cfg(('Fan', [('Mode', '', 'string', 1, [f's{i}' for i in range(30)])])))
+    assert encode_frame(table, {'Fan': {'Mode': value}}) == bytes.fromhex('a101' + encoded)
+
+
+def test_enum_listed_twice_travels_as_its_first_index():
+    from esp_morpheus.sdk.sidewalk import KeyTable, encode_frame
+
+    table = KeyTable(_cfg(('Fan', [('Mode', '', 'string', 1, ['low', 'high', 'low'])])))
+    assert encode_frame(table, {'Fan': {'Mode': 'low'}}) == bytes.fromhex('a10100')
+
+
+@pytest.mark.parametrize('value, error', [
+    ('Heat', 'ValueOutOfRange'), ('fan', 'ValueOutOfRange'), ('', 'ValueOutOfRange'),
+    (1, 'TypeMismatch'), (True, 'TypeMismatch'), (None, 'TypeMismatch'), (['heat'], 'TypeMismatch'),
+])
+def test_encode_frame_refuses_an_enum_value_outside_valid_strs(value, error):
+    """Matched exactly, case included; anything but a string is the wrong type, its index included."""
+    from esp_morpheus.sdk import sidewalk
+
+    with pytest.raises(getattr(sidewalk, error)):
+        sidewalk.encode_frame(sidewalk.KeyTable(REFERENCE), {'Thermostat': {'Mode': value}})
+
+
+class FakeIotData:
+    def __init__(self):
+        self.published = []
+
+    def publish(self, **kwargs):
+        self.published.append(kwargs)
+
+
+def _radio():
+    """A SidewalkRadio past __init__, so it needs no AWS."""
+    from esp_morpheus.sdk.sidewalk import SidewalkRadio
+
+    radio = SidewalkRadio.__new__(SidewalkRadio)
+    radio.topic, radio.data, radio._seq = 'rmng/sidewalk/example-region/from_node', FakeIotData(), 0
+    return radio
+
+
+def test_from_node_event_is_what_the_from_node_handler_parses():
+    import base64
+    import datetime
+
+    radio = _radio()
+    sent_at = datetime.datetime(2026, 1, 2, 3, 4, 5, 6000, tzinfo=datetime.UTC)
+    event = radio.publish_from_node('00000000-0000-0000-0000-000000000000', bytes.fromhex('a101f5'), sent_at)
+
+    published = radio.data.published[0]
+    assert published['topic'] == 'rmng/sidewalk/example-region/from_node' and published['qos'] == 1
+    assert json.loads(published['payload']) == event
+    assert event == {
+        'PayloadData': base64.b64encode(b'a101f5').decode(),
+        'WirelessDeviceId': '00000000-0000-0000-0000-000000000000',
+        'WirelessMetadata': {'Sidewalk': {'Seq': 1, 'MessageType': 'CUSTOM_COMMAND_ID_NOTIFY',
+                                          'Timestamp': '2026-01-02T03:04:05.006000Z', 'Rssi': -60,
+                                          'LinkType': 'LoRa'}},
+    }
+    assert radio.publish_from_node('x', b'\xa0')['WirelessMetadata']['Sidewalk']['Seq'] == 2
+
+
+class FakeWireless:
+    class exceptions:
+        class ResourceNotFoundException(Exception):
+            pass
+
+    def __init__(self, missing=()):
+        self.missing, self.deleted = set(missing), []
+
+    def delete_wireless_device(self, Id):
+        if Id in self.missing:
+            raise self.exceptions.ResourceNotFoundException(Id)
+        self.deleted.append(Id)
+
+
+def test_radio_deletes_a_device_and_tolerates_one_already_gone():
+    radio = _radio()
+    radio.wireless = FakeWireless(missing={'gone'})
+    radio.delete_device('00000000-0000-0000-0000-000000000000')
+    radio.delete_device('gone')
+    assert radio.wireless.deleted == ['00000000-0000-0000-0000-000000000000']
+
+
+def test_radio_refuses_to_start_without_its_outputs():
+    from esp_morpheus.sdk.sidewalk import SidewalkRadio
+
+    with pytest.raises(RuntimeError, match='SidewalkRadioRegion'):
+        SidewalkRadio.from_outputs({'rmng-base': {'StackRegion': 'example-region'}})
+
+
+def test_radio_reads_only_this_homes_wireless_stack(monkeypatch):
+    from esp_morpheus.sdk import sidewalk
+
+    seen = []
+    monkeypatch.setattr(sidewalk.SidewalkRadio, '__init__', lambda self, region, name: seen.append((region, name)))
+    radio = {'SidewalkRadioRegion': 'us-east-1'}
+    sidewalk.SidewalkRadio.from_outputs({
+        'rmng-base': {'StackRegion': 'home-b'},
+        'rmng-sidewalk-wireless-home-a': {'regions': {'us-east-1': {**radio, 'SidewalkDestinationName': 'dest-a'}}},
+        'rmng-sidewalk-wireless-home-b': {'regions': {'us-east-1': {**radio, 'SidewalkDestinationName': 'dest-b'}}},
+    })
+    assert seen == [('us-east-1', 'dest-b')]
+
+
+@pytest.mark.parametrize('mac, normalized', [
+    ('aa:bb:cc:dd:ee:ff', 'AABBCCDDEEFF'), ('AA-BB-CC-DD-EE-FF-00-11', 'AABBCCDDEEFF0011'),
+    ('aabb.ccdd.eeff', 'AABBCCDDEEFF'),
+])
+def test_normalize_mac(mac, normalized):
+    from esp_morpheus.sims.sidewalk_device import normalize_mac
+
+    assert normalize_mac(mac) == normalized
+
+
+@pytest.mark.parametrize('mac', ['ZZ:BB:CC:DD:EE:FF', 'AABBCCDDEE', ''])
+def test_normalize_mac_refuses_a_non_mac(mac):
+    from esp_morpheus.sims.sidewalk_device import normalize_mac
+
+    with pytest.raises(ValueError):
+        normalize_mac(mac)
+
+
+@pytest.mark.parametrize('name', ['../escape', '.hidden', 'a/b', ''])
+def test_sidewalk_sim_name_cannot_leave_the_cache(name):
+    from esp_morpheus.sims.sidewalk_device import state_dir_for
+
+    with pytest.raises(ValueError):
+        state_dir_for(name)
+
+
+@pytest.fixture
+def sidewalk_device(tmp_path):
+    from esp_morpheus.sims.sidewalk_device import SidewalkDeviceSim
+
+    return SidewalkDeviceSim.create(tmp_path / 'dev', SidewalkDeviceSim.default_config(), 'aa:bb:cc:dd:ee:01',
+                                    radio=_radio())
+
+
+def test_sidewalk_sim_writes_credentials_owner_only(sidewalk_device, p256):
+    import stat
+
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    assert stat.S_IMODE(sidewalk_device.state_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((sidewalk_device.state_dir / 'mfg.bin').stat().st_mode) == 0o600
+    assert not list(sidewalk_device.state_dir.glob('*.tmp'))
+
+
+def test_sidewalk_sim_takes_credentials_before_the_node_id(sidewalk_device, p256):
+    with pytest.raises(RuntimeError, match='credentials before the node id'):
+        sidewalk_device.write_node_id('00000000-0000-4000-8000-000000000000')
+    assert sidewalk_device.node_thing_name is None
+    assert sidewalk_device.sign_challenge('c' * 64) is None
+
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    sidewalk_device.write_node_id('00000000-0000-4000-8000-000000000000')
+    assert sidewalk_device.node_thing_name == '00000000-0000-4000-8000-000000000000'
+
+
+def test_sidewalk_sim_refuses_unusable_credentials_and_keeps_its_own(sidewalk_device, p256):
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from esp_morpheus.sdk.sidewalk import MfgError
+
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    sidewalk_device.write_node_id('00000000-0000-4000-8000-000000000000')
+    other = ec.generate_private_key(ec.SECP256R1())
+    scalar = p256.private_numbers().private_value.to_bytes(32, 'big')
+    with pytest.raises(MfgError):
+        sidewalk_device.write_credentials(_mfg_store(p256, records=[(9, scalar), (10, _p256_xy(other))]))
+    assert (sidewalk_device.state_dir / 'mfg.bin').read_bytes() == _mfg_store(p256)
+    assert sidewalk_device.node_thing_name == '00000000-0000-4000-8000-000000000000'
+
+
+def test_sidewalk_sim_new_credentials_clear_the_old_identity(sidewalk_device, p256):
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    sidewalk_device.write_node_id('00000000-0000-4000-8000-000000000000')
+    sidewalk_device.write_certificate(_cert_pem(p256), _cert_pem(ec.generate_private_key(ec.SECP256R1()), 'CA'))
+    sidewalk_device.write_credentials(_mfg_store(ec.generate_private_key(ec.SECP256R1())))
+    assert sidewalk_device.node_thing_name is None
+    assert sidewalk_device.certificate is None and sidewalk_device.ca_certificate is None
+
+
+def test_sidewalk_sim_stores_the_certificate_for_its_key(sidewalk_device, p256):
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    cert, ca = _cert_pem(p256), _cert_pem(ec.generate_private_key(ec.SECP256R1()), 'CA')
+    with pytest.raises(RuntimeError, match='credentials before the certificate'):
+        sidewalk_device.write_certificate(cert, ca)
+
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    sidewalk_device.write_certificate(cert, ca)
+    assert sidewalk_device.certificate == cert
+    assert sidewalk_device.ca_certificate == ca
+    assert sidewalk_device.status()['has_certificate'] is True
+
+
+def test_sidewalk_sim_refuses_a_certificate_for_another_key(sidewalk_device, p256):
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    other = ec.generate_private_key(ec.SECP256R1())
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    with pytest.raises(ValueError, match="not for this device's key"):
+        sidewalk_device.write_certificate(_cert_pem(other), _cert_pem(other, 'CA'))
+    assert sidewalk_device.certificate is None
+    assert sidewalk_device.status()['has_certificate'] is False
+
+
+def test_sidewalk_sim_signs_with_the_store_key_across_processes(sidewalk_device, p256):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from esp_morpheus.sims.sidewalk_device import SidewalkDeviceSim
+
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    reopened = SidewalkDeviceSim(sidewalk_device.state_dir)
+    signature = reopened.sign_challenge('c' * 64)
+    p256.public_key().verify(bytes.fromhex(signature), b'c' * 64, ec.ECDSA(hashes.SHA256()))
+
+
+def test_sidewalk_sim_status_never_carries_the_store(sidewalk_device, p256):
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    status = json.dumps(sidewalk_device.status())
+    scalar = p256.private_numbers().private_value.to_bytes(32, 'big')
+    assert scalar.hex() not in status.lower() and 'mfg' not in status
+    assert json.loads(status)['params'] == {'Light.Power': '0x02 bool', 'Light.Brightness': '0x03 int'}
+    assert 'mfg' not in repr(sidewalk_device)
+
+
+def test_sidewalk_sim_refuses_to_overwrite_a_device(sidewalk_device):
+    from esp_morpheus.sims.sidewalk_device import SidewalkDeviceSim
+
+    with pytest.raises(FileExistsError):
+        SidewalkDeviceSim.create(sidewalk_device.state_dir, {})
+
+
+def test_sidewalk_sim_sends_an_encoded_frame(sidewalk_device, p256):
+    import base64
+
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    state = json.loads((sidewalk_device.state_dir / 'device.json').read_text())
+    state['wireless_device_id'] = '00000000-0000-0000-0000-000000000000'
+    (sidewalk_device.state_dir / 'device.json').write_text(json.dumps(state))
+
+    event = sidewalk_device.send({'Light': {'Power': False, 'Brightness': 60}})
+    assert event['WirelessDeviceId'] == '00000000-0000-0000-0000-000000000000'
+    # The default config codes every param in order: Name 1, Power 2, Brightness 3; each a one-byte key.
+    assert base64.b64decode(event['PayloadData']) == b'a202f403183c'
+    with pytest.raises(ValueError):
+        sidewalk_device.send({'Light': {'Name': 'Porch'}})
+
+
+class FakeSidewalkUser:
+    """The User calls provision_sidewalk makes, in the order a phone app makes them."""
+
+    def __init__(self, mfg, certificate='', ca_certificate='', assoc_error=None, config_status=200, assoc_results=None):
+        self.mfg, self.config_status, self.calls = mfg, config_status, []
+        # Association answers these in order, the last one for good.
+        self.assoc_results = list(assoc_results) if assoc_results is not None else [assoc_error]
+        self.certificate, self.ca_certificate = certificate, ca_certificate
+
+    def sidewalk_claim(self, mac):
+        self.calls.append(('claim', mac))
+        return {'node_id': '00000000-0000-4000-8000-000000000000', 'mfg_binary': self.mfg, 'certificate': self.certificate,
+                'ca_certificate': self.ca_certificate}
+
+    def do_user_node_assoc(self, device, group_id):
+        self.calls.append(('assoc', device.node_thing_name, bool(device.sign_challenge('c' * 64))))
+        return self.assoc_results.pop(0) if len(self.assoc_results) > 1 else self.assoc_results[0]
+
+    def put_node_config(self, group_id, node_id, config):
+        self.calls.append(('config', node_id, config['info']['name']))
+        return type('Resp', (), {'status_code': self.config_status, 'text': 'body'})()
+
+
+def _fake_user(p256, **kwargs):
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    return FakeSidewalkUser(_mfg_store(p256), _cert_pem(p256), _cert_pem(ec.generate_private_key(ec.SECP256R1()), 'CA'),
+                            **kwargs)
+
+
+def test_provision_sidewalk_runs_the_app_flow_in_order(sidewalk_device, p256):
+    from esp_morpheus.sdk.sidewalk import provision_sidewalk
+
+    user = _fake_user(p256)
+    record = provision_sidewalk(user, 'group-1', sidewalk_device, timezone='Asia/Kolkata')
+    assert user.calls == [('claim', 'AABBCCDDEE01'), ('assoc', '00000000-0000-4000-8000-000000000000', True),
+                          ('config', '00000000-0000-4000-8000-000000000000', 'sidewalk-sim')]
+    assert sidewalk_device.read_params()['Time'] == {'TZ': 'Asia/Kolkata'}
+    assert record['node_id'] == '00000000-0000-4000-8000-000000000000' and record['group_id'] == 'group-1'
+    assert record['assoc_attempts'] == 1
+    assert 'mfg_binary' not in record
+    # Written over the Bluetooth path before association; the device still signs with its Sidewalk key.
+    assert sidewalk_device.certificate == user.certificate == record['certificate']
+    assert sidewalk_device.ca_certificate == user.ca_certificate
+
+
+@pytest.mark.parametrize('user_kwargs, reason', [
+    ({'assoc_error': 'ERROR_INITIATE_FAILED_403'}, 'association failed'),
+    ({'config_status': 403}, 'config upload failed'),
+    ({'config_status': 400}, 'config upload failed'),
+])
+def test_provision_sidewalk_names_the_failing_step(sidewalk_device, p256, user_kwargs, reason):
+    from esp_morpheus.sdk.sidewalk import provision_sidewalk
+
+    with pytest.raises(RuntimeError, match=reason):
+        provision_sidewalk(_fake_user(p256, **user_kwargs), 'group-1', sidewalk_device)
+
+
+@pytest.fixture
+def no_assoc_wait(monkeypatch):
+    from esp_morpheus.sdk import sidewalk
+
+    monkeypatch.setattr(sidewalk, 'ASSOC_RETRY_INTERVAL', 0)
+    return sidewalk
+
+
+def test_provision_sidewalk_retries_association_until_the_certificate_is_listed(sidewalk_device, p256, no_assoc_wait):
+    user = _fake_user(p256, assoc_results=['ERROR_VERIFY_FAILED_401', 'ERROR_VERIFY_FAILED_401', None])
+    record = no_assoc_wait.provision_sidewalk(user, 'group-1', sidewalk_device)
+    assert [c[0] for c in user.calls] == ['claim', 'assoc', 'assoc', 'assoc', 'config']
+    assert record['node_id'] == '00000000-0000-4000-8000-000000000000'
+    assert record['assoc_attempts'] == 3
+
+
+def test_provision_sidewalk_gives_up_association_after_its_attempts(sidewalk_device, p256, no_assoc_wait):
+    user = _fake_user(p256, assoc_error='ERROR_VERIFY_FAILED_401')
+    with pytest.raises(RuntimeError, match='association failed: ERROR_VERIFY_FAILED_401'):
+        no_assoc_wait.provision_sidewalk(user, 'group-1', sidewalk_device)
+    assert [c[0] for c in user.calls] == ['claim'] + ['assoc'] * no_assoc_wait.ASSOC_ATTEMPTS
+
+
+@pytest.mark.parametrize('failure', ['ERROR_INITIATE_FAILED_403', 'ERROR_VERIFY_FAILED_400', 'ERROR_NO_THING_NAME'])
+def test_provision_sidewalk_retries_no_other_association_failure(sidewalk_device, p256, no_assoc_wait, failure):
+    user = _fake_user(p256, assoc_results=[failure, None])
+    with pytest.raises(RuntimeError, match=failure):
+        no_assoc_wait.provision_sidewalk(user, 'group-1', sidewalk_device)
+    assert [c[0] for c in user.calls] == ['claim', 'assoc']
+
+
+def test_provision_sidewalk_skips_the_timezone_for_a_config_with_no_timezone_param(tmp_path, p256):
+    """As the app does: a device whose config has no esp.param.tz is set up without one, not left half set up."""
+    from esp_morpheus.sdk.sidewalk import provision_sidewalk
+    from esp_morpheus.sims.sidewalk_device import SidewalkDeviceSim
+
+    config = SidewalkDeviceSim.default_config()
+    del config['services']
+    device = SidewalkDeviceSim.create(tmp_path / 'dev', config, 'aa:bb:cc:dd:ee:03', radio=_radio())
+    user = _fake_user(p256)
+    provision_sidewalk(user, 'group-1', device, timezone='Asia/Kolkata')
+    assert [c[0] for c in user.calls] == ['claim', 'assoc', 'config']
+    assert device.read_params() == {'Light': {'Name': 'Light', 'Power': False, 'Brightness': 0}}
+
+
+def test_sidewalk_sim_initial_params_take_bounds_and_skip_strings():
+    from esp_morpheus.sims.sidewalk_device import initial_params
+
+    config = {'devices': [{'id': 'Fan', 'params': [
+        {'id': 'Name', 'type': 'esp.param.name', 'data_type': 'string'},
+        {'id': 'Speed', 'data_type': 'int', 'bounds': {'min': 1, 'max': 5}},
+        {'id': 'Setpoint', 'data_type': 'FLOAT'},
+        {'id': 'Mode', 'data_type': 'string'},
+    ]}], 'services': [{'id': 'Empty', 'params': [{'id': 'Note', 'data_type': 'string'}]}]}
+    assert initial_params(config) == {'Fan': {'Name': 'Fan', 'Speed': 1, 'Setpoint': 0.0}}
+
+
+def test_sidewalk_sim_refuses_a_timezone_its_config_has_no_param_for(tmp_path):
+    from esp_morpheus.sims.sidewalk_device import SidewalkDeviceSim
+
+    config = SidewalkDeviceSim.default_config()
+    del config['services']
+    device = SidewalkDeviceSim.create(tmp_path / 'dev', config, 'aa:bb:cc:dd:ee:02')
+    with pytest.raises(ValueError, match='no timezone'):
+        device.write_timezone('Asia/Kolkata')
+    assert 'Time' not in device.read_params()
+
+
+def test_sidewalk_sim_holds_what_it_sends(sidewalk_device, p256):
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    state = json.loads((sidewalk_device.state_dir / 'device.json').read_text())
+    state['wireless_device_id'] = '00000000-0000-0000-0000-000000000000'
+    (sidewalk_device.state_dir / 'device.json').write_text(json.dumps(state))
+    sidewalk_device._radio = _radio()
+
+    sidewalk_device.send({'Light': {'Brightness': 60}})
+    assert sidewalk_device.read_params()['Light'] == {'Name': 'Light', 'Power': False, 'Brightness': 60}
+
+
+def test_provision_sidewalk_writes_nothing_from_a_bad_store(sidewalk_device, p256):
+    from esp_morpheus.sdk.sidewalk import MfgError, provision_sidewalk
+
+    user = FakeSidewalkUser(_mfg_store(p256, version=7), _cert_pem(p256), _cert_pem(p256, 'CA'))
+    with pytest.raises(MfgError):
+        provision_sidewalk(user, 'group-1', sidewalk_device)
+    assert sidewalk_device.node_thing_name is None and sidewalk_device.certificate is None
+    assert [c[0] for c in user.calls] == ['claim']
+
+
+def test_provision_sidewalk_stops_on_a_certificate_for_another_key(sidewalk_device, p256):
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from esp_morpheus.sdk.sidewalk import provision_sidewalk
+
+    other = ec.generate_private_key(ec.SECP256R1())
+    user = FakeSidewalkUser(_mfg_store(p256), _cert_pem(other), _cert_pem(other, 'CA'))
+    with pytest.raises(ValueError):
+        provision_sidewalk(user, 'group-1', sidewalk_device)
+    assert [c[0] for c in user.calls] == ['claim']
+
+
+@pytest.mark.parametrize('status', [400, 403, 501, 503])
+def test_sidewalk_claim_raises_on_anything_but_200(status):
+    from esp_morpheus.sdk.user import User
+
+    user = User.__new__(User)
+    user.sidewalk_claim_request = lambda mac: type('Resp', (), {'status_code': status, 'text': 'no'})()
+    with pytest.raises(RuntimeError, match=f'\\({status}\\)'):
+        user.sidewalk_claim('AABBCCDDEE01')
+
+
+_CONFIG_PATH = '/v1/groups/group-1/nodes/node-1/config'
+
+
+def test_put_node_config_sends_the_config():
+    config = {'devices': [], 'info': {'name': 'x'}}
+    calls = []
+    _api_user({('PUT', _CONFIG_PATH): 'resp'}, calls).put_node_config('group-1', 'node-1', config)
+    assert json.loads(calls[0][2]) == config
+
+
+def test_sidewalk_claim_decodes_the_store(p256):
+    import base64
+
+    from esp_morpheus.sdk.user import User
+
+    body = {'node_id': '00000000-0000-4000-8000-000000000000', 'mfg_binary_b64': base64.b64encode(_mfg_store(p256)).decode(),
+            'certificate': _cert_pem(p256), 'ca_certificate': _cert_pem(p256, 'CA')}
+    user = User.__new__(User)
+    user.sidewalk_claim_request = lambda mac: type('Resp', (), {'status_code': 200, 'json': lambda self: body})()
+    claim = user.sidewalk_claim('AABBCCDDEE01')
+    assert claim['mfg_binary'] == _mfg_store(p256)
+    assert {k: v for k, v in claim.items() if k != 'mfg_binary'} == {
+        'node_id': '00000000-0000-4000-8000-000000000000', 'certificate': body['certificate'],
+        'ca_certificate': body['ca_certificate']}
+
+
+def test_sidewalk_sim_init_creates_an_unprovisioned_device(run, tmp_path, monkeypatch):
+    monkeypatch.setenv('MORPHEUS_CACHE_DIR', str(tmp_path))
+    monkeypatch.setattr('esp_morpheus.paths._repo_root', None)
+    result = run('admin', 'sidewalk-sim', 'light1', '--init', '--mac', '02:00:00:00:00:01')
+    assert result.exit_code == 0, result.output
+    state = json.loads((tmp_path / 'sim' / 'sidewalk' / 'light1' / 'device.json').read_text())
+    assert state['mac_addr'] == '020000000001'
+    assert state['config']['devices'][0]['id'] == 'Light'
+    assert run('admin', 'sidewalk-sim', 'light1', '--init').exit_code == output.EXIT_FAILURE
+
+
 # --- preconditions ----------------------------------------------------------
 
 def _unready_node(**ready):
@@ -1509,7 +2363,6 @@ def _user_ctx(account):
 
 # Every guarded User method, all of which report a refusal through their return value.
 @pytest.mark.parametrize('method, args', [
-    ('mqtt_publish', ('node_light', {})),
     ('mqtt_publish_to_topic', ('node_light', 'params-g1/params', {})),
     ('mqtt_publish_to_group_control', ('grp-1', {})),
     ('read_shadow', ('node_light', 'local')),
@@ -1519,6 +2372,65 @@ def test_a_blocked_user_call_returns_what_it_always_returned(method, args):
     account = _unready_user()
     assert getattr(account, method)(*args) is False
     assert account.not_ready.need == 'mqtt'
+
+
+class _RecordingConnection:
+    def __init__(self):
+        self.topics = []
+
+    def publish(self, topic, payload, qos):
+        self.topics.append(topic)
+
+        class Done:
+            def result(self):
+                return None
+        return Done(), None
+
+
+@pytest.mark.parametrize('transport, topic', [
+    (None, 'rainmaker/nodes/node_light/user/params-g1/params'),
+    ('mqtt', 'rainmaker/nodes/node_light/user/params-g1/params'),
+    ('bridge', 'rainmaker/nodes/node_light/user/params-g1/params'),
+    ('matter_bridge', 'rainmaker/nodes/node_light/user/params-g1/params'),
+    ('sidewalk', 'rainmaker_sidewalk/nodes/node_light/user/params-g1/params'),
+])
+def test_a_to_node_message_goes_to_the_topic_its_transport_names(transport, topic):
+    connection = _RecordingConnection()
+    account = _unready_user(mqtt_connection=connection)
+    assert account.mqtt_publish_to_topic('node_light', 'params-g1/params', {}, transport=transport)
+    assert connection.topics == [topic]
+
+
+class _PublishingUser:
+    def __init__(self):
+        self.published = []
+
+    def mqtt_publish_to_topic(self, thing_name, topic_name, data, transport=None):
+        self.published.append((thing_name, topic_name, transport))
+        return True
+
+
+def _app_with_group(group):
+    from esp_morpheus.sims.app import AppSim
+
+    app = AppSim.__new__(AppSim)
+    app.user = _PublishingUser()
+    app.selected_group = group
+    app.shadow_ops_count = app.mqtt_msg_count = app.http_api_count = 0
+    app._print_stats = lambda: None
+    return app
+
+
+@pytest.mark.parametrize('node_details, transport', [
+    ({'n1': {'cloud_transport': 'sidewalk'}}, 'sidewalk'),
+    ({'n1': {'cloud_transport': 'mqtt'}}, 'mqtt'),
+    ({}, None),
+])
+def test_app_sim_update_publishes_where_get_groups_says(node_details, transport):
+    """The app picks the topic from the node's transport in GET /v1/groups, as the phone app does."""
+    app = _app_with_group({'group_id': 'g1', 'node_ids': ['n1'], 'node_details': node_details})
+    app.handle_device_command('update', ['n1', '{"Light": {"Power": true}}'])
+    assert app.user.published == [('n1', 'params-g1/params', transport)]
 
 
 def test_a_precondition_names_the_subject_it_is_about():
@@ -1860,6 +2772,52 @@ def test_the_request_trace_is_off_by_default():
     output.configure(verbose=1)
     assert user_sdk.request_logging is True
     output.configure()
+
+
+class _TraceSession:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def request(self, **kwargs):
+        resp = FakeResponse(200, self.payload)
+        resp.headers = {'Content-Type': 'application/json'}
+        return resp
+
+
+def _traced_user(payload):
+    from esp_morpheus.sdk.user import User
+
+    user = User.__new__(User)
+    user.api_gateway_url = 'https://api.example.com'
+    user.region = 'us-east-1'
+    user.credentials = {'AccessKeyId': 'AKIDEXAMPLE', 'SecretKey': 'not-a-secret', 'SessionToken': 'not-a-token'}
+    # Static credentials in place of a boto3 session, which a unit test must not build.
+    creds = Credentials('AKIDEXAMPLE', 'not-a-secret', 'not-a-token')
+    user._boto3_session = SimpleNamespace(get_credentials=lambda: creds)
+    user._boto3_session_creds = user.credentials
+    user._session = _TraceSession(payload)
+    return user
+
+
+def test_the_request_trace_redacts_key_material(capsys, monkeypatch):
+    from esp_morpheus.sdk import user as user_sdk
+
+    monkeypatch.setattr(user_sdk, 'request_logging', True)
+    body = {'node_id': '00000000-0000-4000-8000-000000000000', 'mfg_binary_b64': 'MFGSECRET', 'nested': [{'private_key': 'PKSECRET'}]}
+    _traced_user(body).sidewalk_claim_request('AABBCCDDEE01', skip_cors_check=True)
+    user_sdk.trace_response(FakeResponse(200, body))
+    user_sdk.trace_request('PUT', 'https://api.example.com/x', json.dumps({'matter_private_key': 'PKSECRET'}))
+    printed = capsys.readouterr().out
+    assert 'MFGSECRET' not in printed and 'PKSECRET' not in printed
+    assert '00000000-0000-4000-8000-000000000000' in printed and '<redacted' in printed
+
+
+def test_the_request_trace_keeps_tokens_and_non_json_bodies():
+    from esp_morpheus.sdk.user import redact_body
+
+    assert json.loads(redact_body(json.dumps({'accesstoken': 'tok'}))) == {'accesstoken': 'tok'}
+    assert redact_body('<html>gateway</html>') == '<html>gateway</html>'
+    assert redact_body(None) is None
 
 
 PEM = ('-----BEGIN CERTIFICATE-----\n'

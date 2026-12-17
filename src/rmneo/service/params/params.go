@@ -74,7 +74,7 @@ func (s *ParamsService) Publish(rmngCtx *rmngctx.RmngContext, target *node.Node,
 	if message != "" {
 		return message, nil
 	}
-	if err := target.PublishToDeviceDesired(rmngCtx, payload); err != nil {
+	if err := target.SendParams(rmngCtx, payload); err != nil {
 		return "", err
 	}
 	return "", nil

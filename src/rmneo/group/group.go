@@ -42,6 +42,7 @@ var (
 	ErrSubGroupNotEmpty        = errors.New("subgroup not empty")
 	ErrGroupAccessDenied       = errors.New("group does not exist or access denied")
 	ErrSubGroupAccessDenied    = errors.New("subgroup does not exist or access denied")
+	ErrNodeAccessDenied        = errors.New("node is not in the group or not shared with the caller")
 	ErrGroupDeleteForbidden    = errors.New("insufficient permissions to delete group")
 	ErrSubGroupDeleteForbidden = errors.New("insufficient permissions to delete subgroup")
 	ErrNodeAddForbidden        = errors.New("insufficient permissions to add node to group")
@@ -98,11 +99,6 @@ type GroupInDB struct {
 // CreateGroupOptions contains optional parameters for group creation
 type CreateGroupOptions struct {
 	Capabilities []string `json:"capabilities,omitempty"`
-}
-
-// CreateGroupForUser creates a new top-level group for the given user.
-func CreateGroupForUser(ctx *rmngctx.RmngContext, groupName string) (*Group, error) {
-	return CreateGroupForUserWithOptions(ctx, groupName, nil)
 }
 
 // CreateGroupForUserWithOptions creates a new top-level group with optional capabilities.
@@ -245,6 +241,25 @@ func GetUserSubGroupAccess(ctx *rmngctx.RmngContext, parentGroupID, subGroupID s
 		return utils.GroupAccessType(""), err
 	}
 	return userGroupEntry.AccessType, nil
+}
+
+// GetUserNodeAccess grants the caller access to one node of the group without listing the group's nodes.
+func GetUserNodeAccess(ctx *rmngctx.RmngContext, groupID, nodeID string) (*group_node_db.GroupNode, error) {
+	grants, err := grantsForPrincipal(ctx, groupID)
+	if err != nil {
+		return nil, rmerror.NewRMError(err, "failed to read the caller's grant")
+	}
+	if len(grants) == 0 {
+		return nil, ErrGroupAccessDenied
+	}
+	row, err := group_node_db.NewGroupNodeDB(ctx).GetGroupNode(groupID, nodeID)
+	if errors.Is(err, group_node_db.ErrNodeNotInGroup) {
+		return nil, ErrNodeAccessDenied
+	}
+	if err != nil {
+		return nil, rmerror.NewRMError(err, "failed to check the caller's access to the node")
+	}
+	return row, nil
 }
 
 // GetUserGroupSubgroupAccessWithData returns the caller's grant on groupID and populates their permissions. Unlike GetUserGroupAccess it succeeds for subentity access. Only GroupID, AccessType and the shared SubGroups' IDs are filled: {access: subentity, sub_entity_ids: ["s1"]} -> Group{AccessType: subentity, SubGroups: [{SubGroupID: "s1"}]}.
@@ -720,15 +735,7 @@ type ShareTarget struct {
 	Username string
 }
 
-// ShareGroup shares a group with a user. Pass an empty targetUserID for the
-// QR-code flow: this creates an unclaimed request that anyone holding the
-// returned request ID can claim via ApproveSharingRequest/RejectSharingRequest
-// (see sharing_request_db.SharingRequestDB.CreateSharingRequest).
-func ShareGroup(ctx *rmngctx.RmngContext, groupID string, targetUserID string, accessType utils.GroupAccessType, primaryUserInfo auth.UserInfo) (string, error) {
-	return ShareGroupWithTarget(ctx, groupID, ShareTarget{UserID: targetUserID}, accessType, primaryUserInfo)
-}
-
-// ShareGroupWithTarget is ShareGroup that also records the username the sharer typed. A Username with no UserID stores a decoy request (see sharing_request_db).
+// ShareGroupWithTarget with an empty target is the QR-code flow: anyone holding the returned request ID can claim it, and a Username with no UserID stores a decoy request (see sharing_request_db).
 func ShareGroupWithTarget(ctx *rmngctx.RmngContext, groupID string, target ShareTarget, accessType utils.GroupAccessType, primaryUserInfo auth.UserInfo) (string, error) {
 	// check if we have permission to access the group
 	_, err := GetUserGroupAccess(ctx, groupID)
@@ -791,15 +798,7 @@ func UnshareGroup(ctx *rmngctx.RmngContext, groupID string, targetUserID string)
 	return nil
 }
 
-// ShareSubGroup shares a subgroup with a user.
-// A subgroup is only shared with secondary access, so the user can only access the nodes in the sub-group
-// They can never share this sub-group further
-// Pass an empty targetUserID for the QR-code flow — see ShareGroup.
-func ShareSubGroup(ctx *rmngctx.RmngContext, parentGroupID string, subGroupID string, targetUserID string, primaryUserInfo auth.UserInfo) (string, error) {
-	return ShareSubGroupWithTarget(ctx, parentGroupID, subGroupID, ShareTarget{UserID: targetUserID}, primaryUserInfo)
-}
-
-// ShareSubGroupWithTarget is ShareSubGroup that also records the username the sharer typed — see ShareGroupWithTarget.
+// ShareSubGroupWithTarget always grants secondary access, so the invitee reaches only the subgroup's nodes and can never share it further; an empty target is the QR-code flow, as in ShareGroupWithTarget.
 func ShareSubGroupWithTarget(ctx *rmngctx.RmngContext, parentGroupID string, subGroupID string, target ShareTarget, primaryUserInfo auth.UserInfo) (string, error) {
 	// check if we have permission to access the group
 	_, err := GetUserGroupAccess(ctx, parentGroupID)
@@ -1018,7 +1017,7 @@ func ListUsersForGroup(ctx *rmngctx.RmngContext, groupID string) ([]GroupUserInf
 
 // ListUsersForSubGroup returns all users who have access to the specified subgroup,
 // enriched with their email/phone from the user_details table. When accessType is
-// empty, the listing scope defaults to the caller's capability: primary users get
+// empty, the listing scope defaults to the caller's access level: primary users get
 // the full member listing ("all"), while lower-privilege members can only discover
 // the group's primary owners ("primary").
 func ListUsersForSubGroup(ctx *rmngctx.RmngContext, groupID, subGroupID string) ([]GroupUserInfo, error) {
@@ -1027,7 +1026,7 @@ func ListUsersForSubGroup(ctx *rmngctx.RmngContext, groupID, subGroupID string) 
 		return nil, err
 	}
 
-	// The DB layer scopes the listing to the caller's capability (full vs primary-only).
+	// The DB layer scopes the listing to the caller's access level (full vs primary-only).
 	userGroupDB := user_group_db.NewUserGroupDB(ctx)
 	entries, err := userGroupDB.ListUsersForGroupOrSubGroup(groupID, []string{subGroupID})
 	if err != nil {

@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/espressif/esp-rainmaker-neo/src/smartthings"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 

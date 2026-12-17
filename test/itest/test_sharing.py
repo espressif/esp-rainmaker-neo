@@ -301,7 +301,7 @@ def test_multi_subgroup_sharing_in_grp_dynamodb_validation(test_user2, associate
         'access_type': 'subgroup',
         'subgroups': [],
         'node_ids' : [device.node_thing_name],
-        'node_details': {device.node_thing_name: {'capabilities': ['rmng']}},
+        'node_details': {device.node_thing_name: {'cloud_transport': 'mqtt', 'transports': ['mqtt'], 'roles': [], 'capabilities': ['rmng']}},
     }
 
     subgroup_ids = []
@@ -494,17 +494,17 @@ def test_multi_group_subgroup_shadow_access(test_user1, test_user2, bare_device)
     verify_shadow_access(nodeab, group_a_id, subgroup_ab_id, True)
     verify_shadow_access(nodeb, group_b_id, None, False)
 
+    # Unshare subgroup AB before sharing group B: two groups and two shared subgroups exceed one session policy (docs/en/specs/group.md).
+    user1_group_api.unshare_subgroup(group_a_id, subgroup_ab_id, test_user2.user_id)
+    verify_shadow_access(nodeaa, group_a_id, subgroup_aa_id, True)
+    verify_shadow_access(nodeab, group_a_id, subgroup_ab_id, False)
+    verify_shadow_access(nodeb, group_b_id, None, False)
+
     # Share group B and verify access
     user1_group_api.share_group(group_b_id, test_user2.username, "secondary")
     assert_sharing_request_has_primary_user_info(test_user2, group_b_id)
     accept_sharing_request_for(test_user2, group_b_id, "")
 
-    verify_shadow_access(nodeaa, group_a_id, subgroup_aa_id, True)
-    verify_shadow_access(nodeab, group_a_id, subgroup_ab_id, True)
-    verify_shadow_access(nodeb, group_b_id, None, True)
-
-    # Unshare subgroup AB and verify access
-    user1_group_api.unshare_subgroup(group_a_id, subgroup_ab_id, test_user2.user_id)
     verify_shadow_access(nodeaa, group_a_id, subgroup_aa_id, True)
     verify_shadow_access(nodeab, group_a_id, subgroup_ab_id, False)
     verify_shadow_access(nodeb, group_b_id, None, True)

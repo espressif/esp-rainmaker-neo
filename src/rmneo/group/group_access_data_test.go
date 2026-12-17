@@ -42,7 +42,7 @@ var _ = Describe("GetUserGroupSubgroupAccessWithData", func() {
 		ownerCtx = rmngctx.NewRmngContext(user.NewUser("access-data-owner"))
 		sharedCtx = rmngctx.NewRmngContext(user.NewUser("access-data-subentity"))
 
-		parentGroup, err := group.CreateGroupForUser(ownerCtx, "Access Data Parent")
+		parentGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Access Data Parent", nil)
 		Expect(err).To(BeNil())
 		parentID = parentGroup.GroupID
 

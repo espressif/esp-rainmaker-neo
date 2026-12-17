@@ -113,7 +113,7 @@ Viewer credentials are minted **one node per call**.
    path is retryable as-is, since channel creation is idempotent (re-claiming
    also reuses the reservation).
 5. `rmng-node-video-policy` is attached to the node only when its registered
-   capabilities contain `"kvs"`. Without it, only rmng-base-node-policy (and
+   `services` contain `"kvs"`. Without it, only rmng-base-node-policy (and
    optionally rmng-node-file-policy for `"s3"`) is attached.
 
 ### 3.4 User Viewer Access
@@ -271,7 +271,7 @@ The following resources must exist in each deployed region:
 - On node registration, a `SINGLE_MASTER` signaling channel
   `rmng-v1-{node_id}` is created idempotently (see §3.3).
 - The `rmng-node-video-policy` IoT policy is attached to the node only when
-  its registered capabilities include `"kvs"`.
+  its registered `services` include `"kvs"`.
 - When a user requests assumed-role credentials with `"kvs"` in `services` on
   the per-node route, the session policy contains a single KVS viewer statement
   scoped to that node's channel (see §3.2, §3.4).

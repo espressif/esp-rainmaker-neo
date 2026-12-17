@@ -5,6 +5,7 @@
 package config_test
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
@@ -15,7 +16,7 @@ import (
 )
 
 // The two halves of this suite are equally load-bearing. The rejections are the point of the
-// validator; the fail-open cases are what keeps it from bricking devices whose firmware reports a
+// validator; the fail-open cases are what keeps it from bricking devices whose firmware sends a
 // sparse config, which — since config ingest is never schema-checked — is most of them.
 
 // richLight mirrors cli/src/esp_morpheus/data/node_config_va_multi.json: a colour light whose hue, saturation and
@@ -257,9 +258,9 @@ var _ = Describe("NodeCfg.ValidateParams", func() {
 		})
 
 		It("puts the primary parameter first and leaves read-only ones out", func() {
-			writable := richLight().WritableIDs("Colour Light")
-			Expect(writable[0]).To(Equal("Power"))
-			Expect(writable).NotTo(ContainElement("Temperature"))
+			writable := richLight().WritableParams("Colour Light")
+			Expect(writable[0].ID).To(Equal("Power"))
+			Expect(writable).NotTo(ContainElement(HaveField("ID", "Temperature")))
 		})
 
 		It("summarises a device for a model with names, ranges and semantic types", func() {
@@ -274,5 +275,60 @@ var _ = Describe("NodeCfg.ValidateParams", func() {
 		It("returns no spec at all when the config carries nothing to describe", func() {
 			Expect(config.NodeCfg{}.ParamSpec()).To(BeNil())
 		})
+	})
+})
+
+var _ = Describe("NodeCfg.CheckReported", func() {
+	It("accepts what a device holds, read-only params, services and out-of-bounds values included", func() {
+		Expect(richLight().CheckReported(map[string]map[string]interface{}{
+			"Colour Light": {"Name": "Desk", "Power": true, "H": 400.0, "V": 50.0, "Temperature": 21.5},
+			"System":       {"Reboot": false},
+		})).To(Succeed())
+	})
+
+	It("accepts any value for a param with no data_type", func() {
+		Expect(sparseLight().CheckReported(map[string]map[string]interface{}{
+			"Light": {"Power": "on", "Brightness": 3.0},
+		})).To(Succeed())
+	})
+
+	DescribeTable("refuses what the config does not declare or cannot hold",
+		func(cfg config.NodeCfg, values map[string]map[string]interface{}, kind error, message string) {
+			err := cfg.CheckReported(values)
+			Expect(errors.Is(err, kind)).To(BeTrue(), "%v", err)
+			Expect(err).To(MatchError(message))
+		},
+		Entry("the notify key, which fires a notification", richLight(),
+			map[string]map[string]interface{}{"notify": {"version": 2.0}}, config.ErrReservedName, "notify is reserved, not a device or service"),
+		Entry("an undeclared device", richLight(),
+			map[string]map[string]interface{}{"Fan": {"Power": true}}, config.ErrUndeclared, "Fan.Power is not in the config"),
+		Entry("an undeclared param", richLight(),
+			map[string]map[string]interface{}{"Colour Light": {"Hue": 10.0}}, config.ErrUndeclared, "Colour Light.Hue is not in the config"),
+		Entry("a param of a config that declares nothing, which ValidateParams lets through", config.NodeCfg{},
+			map[string]map[string]interface{}{"Light": {"Power": true}}, config.ErrUndeclared, "Light.Power is not in the config"),
+		Entry("a null, which would delete the param", richLight(),
+			map[string]map[string]interface{}{"Colour Light": {"Power": nil}}, config.ErrNullValue, "param value is null: Colour Light.Power"),
+		Entry("a string where a bool is declared", richLight(),
+			map[string]map[string]interface{}{"Colour Light": {"Power": "true"}}, config.ErrWrongType,
+			`wrong data type: Colour Light.Power expects a boolean (true/false), got "true"`),
+		Entry("a fraction where a whole number is declared", richLight(),
+			map[string]map[string]interface{}{"Colour Light": {"V": 50.5}}, config.ErrWrongType,
+			"wrong data type: Colour Light.V expects a whole number, got 50.5"),
+		Entry("a number where a string is declared", richLight(),
+			map[string]map[string]interface{}{"Colour Light": {"Name": 7.0}}, config.ErrWrongType,
+			"wrong data type: Colour Light.Name expects a string, got 7"),
+		Entry("a number where an object is declared", config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Light", Params: []config.NodeCfgDeviceParam{{ID: "Scene", DataType: "object"}}}}},
+			map[string]map[string]interface{}{"Light": {"Scene": 7.0}}, config.ErrWrongType,
+			"wrong data type: Light.Scene expects an object, got 7"),
+	)
+
+	It("reports the first problem in key order, so a repeat sees the same one", func() {
+		values := map[string]map[string]interface{}{
+			"System":       {"Reboot": "yes"},
+			"Colour Light": {"Power": nil, "H": "red"},
+		}
+		for range 5 {
+			Expect(richLight().CheckReported(values)).To(MatchError(`wrong data type: Colour Light.H expects a whole number, got "red"`))
+		}
 	})
 })

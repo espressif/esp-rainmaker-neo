@@ -58,6 +58,8 @@ from gsi_infra import ManagedTable as ManagedTable
 
 # This module lives at <repo>/cdk/utils/, so every repo-relative path below is anchored here rather than counted out at each use.
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# Lambda binaries are packaged from here; a synth test points it at stubs.
+BUILD_DIR = REPO_ROOT / "build"
 
 
 def get_rmng_inputs() -> dict:
@@ -172,6 +174,11 @@ def create_base_lambda_role(scope: Construct, lambda_name: str, common_resources
     role.node.default_child.override_logical_id(stable_id)
 
     return role
+
+
+def get_rmng_region() -> str:
+    """The deployment's own region. deploy.sh sets AWS_REGION to the region each cdk invocation targets and RMNG_REGION to the backend's, so on a pass in another region (a skill stack's, Sidewalk's us-east-1) this returns the backend's."""
+    return os.environ.get("RMNG_REGION") or os.environ.get("AWS_REGION", "us-east-1")
 
 
 def common_api_policy(lambda_role: iam.Role, common_resources: CommonResources, region: str = Aws.REGION):
@@ -499,7 +506,7 @@ def create_lambda_function(
     }
     # Allow caller to override environment variables
     base_env.update(environment)
-    binary_path = str(REPO_ROOT / "build" / function_name)
+    binary_path = str(BUILD_DIR / function_name)
 
     # Create the Lambda function with the binary directory as an asset
     lambda_props = {
@@ -536,6 +543,23 @@ def create_lambda_function(
     # create_base_lambda_role when the caller doesn't pass lambda_role=.
     func.node.default_child.override_logical_id(stable_logical_id("LambdaFunc", function_name))
     return func
+
+
+def limit_lambda_async_retries(
+    function: lambda_.Function,
+    *,
+    purpose: str,
+    max_event_age: Duration,
+    retry_attempts: int = 1,
+) -> None:
+    """Bound how long and how often Lambda retries an async-invoked function; Lambda's own default is 2 retries over 6 hours. `purpose` seeds the EventInvokeConfig's logical id and must be a literal."""
+    function.configure_async_invoke(
+        max_event_age=max_event_age,
+        retry_attempts=retry_attempts,
+    )
+    # Keyed on (function, $LATEST), a composite with a fixed component, so it is pinned like the function.
+    function.node.find_child("EventInvokeConfig").node.default_child.override_logical_id(
+        stable_logical_id("LambdaEventInvokeConfig", purpose))
 
 
 @dataclass
@@ -763,20 +787,21 @@ def create_iot_rule_log_group(
     construct_id: str,
     *,
     rule_name: str,
+    logical_name: str = None,
 ) -> logs.LogGroup:
     """Create a CloudWatch LogGroup for an IoT topic rule's error action.
     Physical name is `iot-rules/<rule_name>` (globally-unique per region) so the
     logical ID is stabilised to avoid 'already exists' on refactor.
+    `logical_name` (default `rule_name`) seeds the logical ID and must be a literal when `rule_name` is a token.
     """
-    log_group_name = f"iot-rules/{rule_name}"
     log_group = logs.LogGroup(
         scope, construct_id,
-        log_group_name=log_group_name,
+        log_group_name=f"iot-rules/{rule_name}",
         retention=logs.RetentionDays.ONE_WEEK,
         removal_policy=RemovalPolicy.DESTROY,
     )
     log_group.node.default_child.override_logical_id(
-        stable_logical_id("LogGrp", log_group_name))
+        stable_logical_id("LogGrp", f"iot-rules/{logical_name or rule_name}"))
     return log_group
 
 
@@ -791,7 +816,7 @@ def create_sqs_queue_with_dlq(
 ) -> sqs.Queue:
     """Create a Standard SQS queue paired with a DLQ. Names are
     `<queue_name>` and `<queue_name>-dlq` (the helper strips a trailing
-    '-queue' before adding '-dlq' so `psu-queue` → `psu-dlq`). Both logical
+    '-queue' before adding '-dlq' so `orders-queue` → `orders-dlq`). Both logical
     IDs are stabilised.
     """
     dlq_base = queue_name[:-len("-queue")] if queue_name.endswith("-queue") else queue_name
@@ -841,16 +866,18 @@ def create_iot_topic_rule(
     *,
     rule_name: str,
     topic_rule_payload: iot.CfnTopicRule.TopicRulePayloadProperty,
+    logical_name: str = None,
 ) -> iot.CfnTopicRule:
     """Create an AWS IoT topic rule with a stable logical ID derived from `rule_name`.
     `rule_name` is the AWS-required snake_case identifier (e.g. `node_connected_rule`).
+    `logical_name` (default `rule_name`) seeds the logical ID and must be a literal when `rule_name` is a token.
     """
     rule = iot.CfnTopicRule(
         scope, id,
         rule_name=rule_name,
         topic_rule_payload=topic_rule_payload,
     )
-    rule.override_logical_id(stable_logical_id("IoTTopicRule", rule_name))
+    rule.override_logical_id(stable_logical_id("IoTTopicRule", logical_name or rule_name))
     return rule
 
 

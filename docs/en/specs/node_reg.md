@@ -680,7 +680,13 @@ Per-row behavior:
    correction use case — leaving the old (wrong) cert active alongside the
    new one would defeat the operator's intent. The device must already be
    holding the new cert (or the operator must arrange that out of band) for
-   connectivity to recover.
+   connectivity to recover. A cert is refused for a node on a
+   [module transport](node_params_messaging.md#transports), such as a Sidewalk node, which holds
+   no MQTT connection; its module's claim binds its certificate itself, with no
+   IoT policy. A certificate whose subject names a module transport is refused on
+   the admin and Wi-Fi paths too: only that module's claim issues one. Only a claim
+   changes a node's cloud transport: a Wi-Fi claim of such a node makes it a Wi-Fi
+   node in place (§3.9).
 3. Add to admin groups (idempotent, same operation as registration).
 4. Update the `node_details` row (upsert).
 5. Update the `tags` shadow (idempotent overwrite, same operation as
@@ -727,6 +733,141 @@ concern. The registration endpoint is not overloaded with mode flags; each
 operation with different intent, validation, IAM, and failure semantics has
 its own endpoint. The retry workflow falls out of the idempotency fix rather
 than a dedicated retry endpoint.
+
+### 3.9 Node identity
+
+Five fields say what a node is and how it is reached. Each has one meaning
+wherever it appears.
+
+| Field | Meaning | Stored on | Example (`custom` module node on a Matter group) |
+|---|---|---|---|
+| `cloud_transport` | the one path the cloud sends on: `mqtt`, `matter_bridge` (pure Matter), `bridge` (a bridge's child) or a module's name | `rmng-nodes`, `rmng-group-node-assoc` | `"custom"` |
+| `transports` | every path the node can be reached on: its cloud transport first, then `matter` for a node on the group's fabric | `rmng-group-node-assoc` | `["custom","matter"]` |
+| `roles` | what the node does for other nodes besides being a device | `rmng-nodes` | `["bridge","controller"]` |
+| `services` | the per-node AWS services its certificate may use | `rmng-nodes` | `["s3","kvs"]` |
+| `transport_details` | per-transport data, keyed by transport | `rmng-group-node-assoc` | `{"custom":{"endpoint_id":"de15..."}}` |
+
+How the cloud reaches each kind of node is in
+[Transports](node_params_messaging.md#transports). The group row's fields
+are in [Node association](node_assoc.md#group-node-row), and what `GET
+/v1/groups` lists in [Groups](group.md#list-groups).
+
+| Node | `cloud_transport` | `transports` | `roles` |
+|---|---|---|---|
+| Wi-Fi | `mqtt` | `["mqtt"]` | `[]` |
+| Wi-Fi on a Matter group | `mqtt` | `["mqtt","matter"]` | `[]` |
+| Pure Matter | `matter_bridge` | `["matter_bridge","matter"]` | `[]` |
+| Bridge parent | `mqtt` | `["mqtt"]` | `["bridge"]` |
+| Bridge child | `bridge` | `["bridge"]` | `[]` |
+| Controller | `mqtt` | `["mqtt"]` | `["controller"]` |
+| Bridge and controller | `mqtt` | `["mqtt"]` | `["bridge","controller"]` |
+| Sidewalk | `sidewalk` | `["sidewalk"]` | `[]` |
+| `custom` module | `custom` | `["custom","matter"]` | `[]` |
+
+A client tells a bridge child by `cloud_transport == "bridge"`.
+
+The `matter_bridge` and `matter_controller` roles, which serve pure Matter nodes, are not built yet.
+
+**On the node record (`rmng-nodes`).**
+
+| Attribute | Values | Written by |
+|---|---|---|
+| `cloud_transport` | `mqtt` at registration; a module's name by the module's claim or by confirm's `cloud_transport` field; `matter_bridge` by a pure Matter confirm; back to `mqtt` by a Wi-Fi re-claim. Absent reads as `mqtt` | registration, claim, confirm |
+| `roles` | the roles the registration or claim requested, e.g. `["bridge"]`; absent when none | registration, claim |
+| `services` | the services the registration or claim requested, e.g. `["s3"]`; absent when none | registration, claim |
+| the module's alias attribute (`alias_sidewalk`, `alias_custom`) | the transport's own device id | the module; core never interprets it |
+
+`GET /v1/groups` reads `roles` off the record, with one batch read per call.
+The group row of a node on a built-in transport keeps a copy, which the
+connection handler and the leave-group path read.
+
+**Who writes the cloud transport.** A module with its own claim, such as
+Sidewalk, writes its name on the record itself; confirm writes it for a module
+whose `node-associated` hook is deployed, from the `cloud_transport` field of its
+body ([Node association](node_assoc.md#association-confirm-api)).
+
+| Path | Writes | Guard |
+|---|---|---|
+| A module's claim, such as Sidewalk's | the record's `cloud_transport`, conditional on the record read when deciding which certificates to retire | creates the record, completes one already on this transport, or takes a node on a built-in transport that holds no role. Another module's node, or a node holding any role, is 403; a record changed since the read is 503 and a retry reads again |
+| A bridge adds a child | the child's group row with `cloud_transport` `bridge` | the bridge's own checks ([Bridge](bridge.md)) |
+| Wi-Fi re-claim of a module node | retires the node's certificates, binds the new one, sets `mqtt` and the claim's roles and services; tells the module through `node-roles-changed` | condition: the record still names the module; the module's fields survive |
+| Re-claim of a built-in node | the claim's roles and services replace the stored ones; a dropped role fires `node-roles-changed` for that role, so its stack can clean up (bridge deletes a demoted parent's children) | refused on a module node |
+| Admin certificate update | — | refused on a module node: only a claim changes a cloud transport |
+
+A module's claim issues the node's certificate:
+
+| Certificate part | Value |
+|---|---|
+| key | the device's own |
+| subject CN | the node id |
+| subject `description` (`2.5.4.13`) | the transport |
+| IoT policy | none; attached to the thing |
+
+Association reads the cloud transport from the certificate that verified the
+challenge. A `description` naming a module this deployment does not link is ignored, so the node is typed by confirm, not by its certificate. An admin registration of a module's certificate is refused with 400: only the module's claim types the node.
+
+**Compatibility: read old, write new.** These fields replaced older names.
+Every write sets only the new attributes and removes the old ones on the
+same item; every read falls back to the old attribute when the new one is
+absent. There is no migration script: an item moves to the new names the
+next time it is written. No index is keyed on any of these attributes.
+
+| Old name | New name | Read from an item not yet rewritten as |
+|---|---|---|
+| row `capabilities` | `transports` | see [Node association](node_assoc.md#group-node-row) |
+| `node_type`, and `bridge`/`controller` in `reg_capabilities` | `roles` | `node_type` `"bridge"`, `reg_capabilities` `["s3","controller"]` → `["bridge","controller"]` |
+| `s3`/`kvs` in `reg_capabilities` | `services` | `["s3","controller"]` → `["s3"]` |
+| `capability_data` (row), `capability_details` (API) | `transport_details` | the same map |
+
+The API still takes and lists the old names:
+
+| Request | Old name | New name | Handling |
+|---|---|---|---|
+| registration, claim | `capabilities` | `roles`, `services` | as in §3.10; `/v1/claim/verify` keeps accepting it permanently, because shipped firmware sends it |
+| confirm | `capabilities` | `cloud_transport` | `capabilities` is ignored, not accepted: confirm reads only `cloud_transport` |
+| `GET /v1/groups` | `capabilities`, `capability_details` | `transports`, `transport_details` | each node is listed under the new names and, deprecated, under the old: `capabilities` holds the transports, with `mqtt` as `rmng` |
+
+Upgrade order: deploy the bridge group right after core. Core now invokes the
+bridge's hooks as `rmng-bridge-<hook>-hook` and skips one that is not deployed,
+so until then a removed or demoted bridge leaves its children behind. Confirm
+no longer invokes `rmng-<capability>-capability`; a Lambda of that name must
+move to the `node-associated` hook. Rolling core back loses the roles of every
+node written since, as writes remove the old names.
+
+Names kept on purpose: the RBAC action `group:updatecapabilities` and the
+group's `cap_<name>` columns.
+
+### 3.10 Roles and their policies
+
+A registration or claim states the node's services and roles. `POST
+/v1/admin/nodes`, the bulk job envelope and `POST /v1/claim/verify` take
+both:
+
+```json
+{ "services": ["s3"], "roles": ["bridge"] }
+```
+
+| Field | Values | What core does |
+|---|---|---|
+| `services` | `s3`, `kvs` | attaches the service's per-node policy to the certificate (`s3`: DeviceFilePolicy, `kvs`: DeviceVideoPolicy) |
+| `roles` | `bridge`, `controller` | stores them on the record as requested, and attaches each role's policy `rmng-<role>-policy` (`node.AttachRolePolicies`) |
+| `capabilities` (old) | both in one list | `s3` and `kvs` are read as services, `bridge` and `controller` as roles, and any other entry is dropped: `["kvs","bridge","matter"]` → services `["kvs"]`, roles `["bridge"]` |
+
+| Role | Policy | Created by |
+|---|---|---|
+| `bridge` | `rmng-bridge-policy` | the bridge base stack |
+| `controller` | `rmng-controller-policy` | the controller base stack |
+
+| Case | Result |
+|---|---|
+| role is not a valid name segment | `RoleUnavailableError` before anything is attached |
+| policy attached | registration continues; the policy is on the certificate before the device connects |
+| policy does not exist (stack not deployed, or a transport name sent as a role) | `RoleUnavailableError`: `400 role "bridge" is not available on this deployment` |
+| any other attach failure | the registration fails and is rolled back |
+
+Roles and services are restated on every claim: a re-claim that leaves one
+out loses its policy on the replacement certificate ([Assisted
+claiming](assisted-claiming.md)).
 
 ---
 

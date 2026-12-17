@@ -50,7 +50,7 @@ var _ = Describe("published JWKS", func() {
 
 		Expect(publish(context.Background(), Config{JWKSParam: jwksParam, KMSKeyARN: "arn:test"})).To(Succeed())
 
-		stored, err := ssmutil.GetParameterWithCaching(context.Background(), jwksParam, false, false)
+		stored, err := ssmutil.GetParameterEnvCached(context.Background(), jwksParam, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		set, err := jwtutil.ParseJWKS(stored)
 		Expect(err).NotTo(HaveOccurred())

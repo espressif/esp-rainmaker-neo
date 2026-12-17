@@ -125,7 +125,7 @@ trusts the **pool**, not the login provider.
 | `iot:AddThingToThingGroup`, `iot:RemoveThingFromThingGroup` | Assign / unassign a device |
 | `iot:ListJobs`, `iot:DescribeJob`, `iot:CreateJob`, `iot:CancelJob`, `iot:DeleteJob` | OTA job lifecycle |
 | `iot:ListJobExecutionsForJob`, `iot:ListJobExecutionsForThing`, `iot:DescribeJobExecution` | Per-job and per-device execution status |
-| `iot:CreateStream`, `iot:DeleteStream` | IoT streams for OTA firmware delivery |
+| `iot:CreateStream`, `iot:DeleteStream` | IoT streams for sending OTA firmware |
 
 ### S3
 

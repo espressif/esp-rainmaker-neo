@@ -10,6 +10,8 @@ import (
 	"errors"
 	"net/http"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service"
@@ -25,7 +27,7 @@ import (
 	"github.com/aws/aws-lambda-go/lambda"
 )
 
-// Initialize sets up the service registry with all available services
+// initialize sets up the service registry with all available services.
 func initialize() {
 	// Initialize service registry
 	service.Initialize()
@@ -86,24 +88,15 @@ func HandleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("Resource route not found")), nil
 	}
 
-	// Verify group access first, the same way for every principal: ListGroupForUser resolves a user
-	// from their user-group-assoc row and a device from its node's membership. Loading the group's
-	// nodes is also what grants the per-node access the service call below checks.
-	groupFound := false
-	groups, err := group.ListGroupForUser(userCtx, groupID, true)
-	if err != nil {
+	row, err := group.GetUserNodeAccess(userCtx, groupID, nodeID)
+	switch {
+	case errors.Is(err, group.ErrGroupAccessDenied):
+		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("You don't have access to this group")), nil
+	case errors.Is(err, group.ErrNodeAccessDenied):
+		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("You don't have access to this node")), nil
+	case err != nil:
 		rlog.Error(userCtx).Err(err).Send()
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to verify group access")), nil
-	}
-	for _, g := range groups {
-		if g.GroupID == groupID {
-			groupFound = true
-			break
-		}
-	}
-
-	if !groupFound {
-		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("You don't have access to this group")), nil
 	}
 
 	svc, err := service.Registry().GetService(serviceName)
@@ -131,12 +124,9 @@ func HandleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 			return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Invalid request payload")), nil
 		}
 
-		if err := nodeSvc.Put(userCtx, nodeID, data); err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, config.ErrNotPureMatter) {
-				status = http.StatusForbidden
-			}
-			return utils.APIGwRespJSON(status, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
+		if err := nodeSvc.Put(userCtx, nodeID, data, row); err != nil {
+			rlog.Error(userCtx).Err(err).Str("node_id", nodeID).Str("service", serviceName).Send()
+			return utils.APIErrorRespJSON(err), nil
 		}
 		return utils.APIGwRespJSON(http.StatusOK, utils.NewAPIStatus("success")), nil
 

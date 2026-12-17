@@ -114,6 +114,7 @@
   </g>
       <text class="t-node" x="132" y="279" style="font-size:16px">ESP32 Devices</text>
       <text class="t-sub" x="132" y="301" style="font-size:9.5px">ESP-IDF · POSIX</text>
+      <text class="t-sub" x="132" y="319" style="font-size:9.5px">Wi-Fi · Amazon Sidewalk</text>
 
       <!-- user clients -->
       <rect class="card" x="736" y="200" width="240" height="180" rx="14" filter="url(#soft-sm)"/>

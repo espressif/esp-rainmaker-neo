@@ -174,7 +174,7 @@ def plain(message=''):
 
 
 def event(message):
-    """A protocol event the node reports as text, such as a shadow update it was told about.
+    """A protocol event the node prints as text, such as a shadow update it was told about.
 
     @note Not gated on -v: an event is something that happened, not a note about progress.
     """

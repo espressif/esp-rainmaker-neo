@@ -13,8 +13,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
@@ -52,11 +56,12 @@ const (
 	iamPolicyVersion = "2012-10-17"
 	serviceS3        = "s3"
 	serviceKVS       = "kvs"
+	serviceParams    = "params"
 	noNodeAccessMsg  = "User does not have access to this node"
 	noGroupAccessMsg = "User does not have access to this group"
 )
 
-var supportedServices = []string{serviceS3, serviceKVS}
+var supportedServices = []string{serviceS3, serviceKVS, serviceParams}
 
 // route is the path the request arrived on: no ids for every group the caller can reach, groupID (and optionally subGroupID) for one group or subgroup, groupID and nodeID for per-node services.
 type route struct {
@@ -176,10 +181,31 @@ func buildSessionPolicy(rctx *rmngctx.RmngContext, accountID string, req Request
 }
 
 func nodePolicy(rctx *rmngctx.RmngContext, accountID string, r route, services []string) (string, error) {
-	if err := user.LoadNodePermissions(rctx, r.groupID, r.nodeID); err != nil {
+	row, err := user.LoadGroupNode(rctx, r.groupID, r.nodeID)
+	if err != nil {
 		return "", rmerror.NewRMError(err, "failed to authorize node access")
 	}
-	return servicesPolicy(accountID, r.nodeID, services)
+	if slices.Contains(services, serviceParams) {
+		if err := authorizeParamsWrite(rctx, r, row); err != nil {
+			return "", err
+		}
+	}
+	return servicesPolicy(accountID, callerClientIDs(rctx), r, services)
+}
+
+// authorizeParamsWrite allows a shadow write only for a node that cannot report its own params, such as a Sidewalk device, and only to the group's primary user: the write skips the to-node validation, so it is the owner's, and a Wi-Fi node's reported state is the device's.
+func authorizeParamsWrite(rctx *rmngctx.RmngContext, r route, row *group_node_db.GroupNode) error {
+	if err := rctx.IsAuthorized(utils.GroupWriteNodeConfigParams, r.groupID); err != nil {
+		return rmerror.NewRMError(err, "params needs primary access to the group").WithClientStatus(http.StatusForbidden, "Only the group's primary user can write a node's params")
+	}
+	cloudTransport, err := transport.Get(row.CloudTransport)
+	if err != nil {
+		return rmerror.NewRMError(err, "failed to describe the node's transport")
+	}
+	if !cloudTransport.UserDirectWrite().Params {
+		return rmerror.NewRMError(nil, "node reports its own params").WithClientStatus(http.StatusForbidden, "This node reports its own params")
+	}
+	return nil
 }
 
 func allGroupsPolicy(rctx *rmngctx.RmngContext, accountID string) (string, error) {
@@ -293,12 +319,6 @@ func mqttPolicy(accountID string, clientIDs []string, groups []group.Group) (str
 	region := os.Getenv("AWS_REGION")
 	iotARN := fmt.Sprintf("arn:aws:iot:%s:%s:", region, accountID)
 
-	// Only per-session ids "user:<email|phone>:<session>" are granted, never the bare "user:<id>": a user's own sessions never collide and no client can claim the canonical id. ':' cannot appear in an email or phone number, so the wildcard matches only the caller's sessions.
-	connectResources := make([]string, 0, len(clientIDs))
-	for _, clientID := range clientIDs {
-		connectResources = append(connectResources, iotARN+"client/user:"+clientID+":*")
-	}
-
 	publishResources := []string{}
 	shadowResources := []string{}
 	for _, g := range groups {
@@ -306,9 +326,10 @@ func mqttPolicy(accountID string, clientIDs []string, groups []group.Group) (str
 			continue
 		}
 		publishResources = append(publishResources,
-			iotARN+"topic/rainmaker/nodes/*/user/params-"+g.GroupID+"*/*",
-			iotARN+"topic/rainmaker/nodes/groups/"+g.GroupID+"/control",
-			iotARN+"topic/rainmaker/nodes/groups/"+g.GroupID+"/subgroups/*/control",
+			// One resource covers the unicast topic and a plugin's rainmaker_<transport>/nodes topic, because * in an IoT policy resource spans topic levels, which spares the session policy's 2048-character cap. Group scoping stays on the shadow segment.
+			iotARN+"topic/rainmaker*nodes/*/user/params-"+g.GroupID+"*/*",
+			// Both the group's control topic and every subgroup's: ".../G/control" and ".../G/subgroups/S/control".
+			iotARN+"topic/rainmaker/nodes/groups/"+g.GroupID+"/*control",
 		)
 		shadowResources = append(shadowResources, iotARN+"*/$aws/things/*/shadow/name/params-"+g.GroupID+"*/*")
 	}
@@ -317,7 +338,7 @@ func mqttPolicy(accountID string, clientIDs []string, groups []group.Group) (str
 	for _, g := range subGroupScoped {
 		for _, sg := range g.SubGroups {
 			publishResources = append(publishResources,
-				iotARN+"topic/rainmaker/nodes/*/user/params-"+g.GroupID+"*"+sg.SubGroupID+"*/*",
+				iotARN+"topic/rainmaker*nodes/*/user/params-"+g.GroupID+"*"+sg.SubGroupID+"*/*",
 				iotARN+"topic/rainmaker/nodes/groups/"+g.GroupID+"/subgroups/"+sg.SubGroupID+"/control",
 			)
 			shadowResources = append(shadowResources, iotARN+"*/$aws/things/*/shadow/name/params-"+g.GroupID+"*"+sg.SubGroupID+"*/*")
@@ -327,13 +348,16 @@ func mqttPolicy(accountID string, clientIDs []string, groups []group.Group) (str
 	return marshalPolicy([]iamStatement{
 		{Effect: "Allow", Action: []string{"iot:Publish"}, Resource: publishResources},
 		{Effect: "Allow", Action: []string{"iot:Subscribe", "iot:Receive", "iot:Publish"}, Resource: shadowResources},
+		// A user may ask for a params shadow but write none, so params reach a node only through its transport's to-node path. One Deny costs the size cap less than a get ARN per group.
+		{Effect: "Deny", Action: []string{"iot:Publish"}, Resource: []string{"arn:aws:iot:*:*:topic/$aws/*/update*", "arn:aws:iot:*:*:topic/$aws/*/delete*"}},
 		{Effect: "Allow", Action: []string{"cognito-identity:GetCredentialsForIdentity"}, Resource: []string{fmt.Sprintf("arn:aws:cognito-identity:%s:%s::identitypool/*:identity/${cognito-identity.amazonaws.com:sub}", region, accountID)}},
-		{Effect: "Allow", Action: []string{"iot:Connect"}, Resource: connectResources},
+		connectStatement(iotARN, clientIDs),
 	})
 }
 
-// servicesPolicy builds the S3/KVS-only session policy for one node; it carries no IoT statements.
-func servicesPolicy(accountID, nodeID string, services []string) (string, error) {
+// servicesPolicy builds the session policy for one node's services; only params carries IoT statements, and those reach no shadow but the node's in this group.
+func servicesPolicy(accountID string, clientIDs []string, r route, services []string) (string, error) {
+	nodeID := r.nodeID
 	statements := []iamStatement{}
 
 	if bucket := os.Getenv("FILES_BUCKET_NAME"); bucket != "" && slices.Contains(services, serviceS3) {
@@ -365,7 +389,31 @@ func servicesPolicy(accountID, nodeID string, services []string) (string, error)
 		})
 	}
 
+	if slices.Contains(services, serviceParams) {
+		statements = append(statements, paramsStatements(accountID, clientIDs, r)...)
+	}
+
 	return marshalPolicy(statements)
+}
+
+// paramsStatements let the app write and read back the node's params shadow in this group: update for node N in group G covers $aws/things/N/shadow/name/params-G*/update.
+func paramsStatements(accountID string, clientIDs []string, r route) []iamStatement {
+	iotARN := fmt.Sprintf("arn:aws:iot:%s:%s:", os.Getenv("AWS_REGION"), accountID)
+	shadow := "$aws/things/" + r.nodeID + "/shadow/name/params-" + r.groupID + "*"
+	return []iamStatement{
+		connectStatement(iotARN, clientIDs),
+		{Effect: "Allow", Action: []string{"iot:Publish"}, Resource: []string{iotARN + "topic/" + shadow + "/update", iotARN + "topic/" + shadow + "/get"}},
+		{Effect: "Allow", Action: []string{"iot:Subscribe", "iot:Receive"}, Resource: []string{iotARN + "*/" + shadow + "/*"}},
+	}
+}
+
+// connectStatement grants only per-session ids "user:<email|phone>:<session>", never the bare "user:<id>": a user's own sessions never collide and no client can claim the canonical id. ':' cannot appear in an email or phone number, so the wildcard matches only the caller's sessions.
+func connectStatement(iotARN string, clientIDs []string) iamStatement {
+	resources := make([]string, 0, len(clientIDs))
+	for _, clientID := range clientIDs {
+		resources = append(resources, iotARN+"client/user:"+clientID+":*")
+	}
+	return iamStatement{Effect: "Allow", Action: []string{"iot:Connect"}, Resource: resources}
 }
 
 func marshalPolicy(statements []iamStatement) (string, error) {

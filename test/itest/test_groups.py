@@ -11,9 +11,11 @@ import pytest
 from py_sdk.test_group import Group
 from py_sdk.test_util import describe_thing_attributes, wait_until
 from test.itest.conftest import (
+    IOT_ENDPOINT,
     REGION,
     accept_sharing_request_for,
     connect_device_with_retry,
+    reported_state,
 )
 
 
@@ -278,6 +280,35 @@ def test_user_node_assoc_group_migration(test_user1, valid_device_rsa):
     test_user1.mqtt_disconnect_and_wait()
 
 
+def _seed_reported(thing_name, shadow_name, reported):
+    boto3.client("iot-data", region_name=REGION, endpoint_url=f"https://{IOT_ENDPOINT}").update_thing_shadow(
+        thingName=thing_name, shadowName=shadow_name, payload=json.dumps({"state": {"reported": reported}}))
+
+
+def test_a_user_session_reads_its_groups_shadow_and_cannot_write_it(associated_device):
+    """The session policy grants a get on the user's own groups' params shadows and no update, so params reach a node
+    only through its transport. A get on another group is refused too, which no user-side reply can show: its reply
+    topic is not granted either; assume_role's policy test covers it."""
+    device, group_id, user, _ = associated_device
+    shadow = f"params-{group_id}"
+    _seed_reported(device.node_thing_name, shadow, {"itest": "seed"})
+    assert user.mqtt_connect(), "user MQTT connect failed"
+    try:
+        own = user.get_named_shadow(device.node_thing_name, shadow)
+        assert own and own.get("state", {}).get("reported", {}).get("itest") == "seed", own
+        future, _ = user.mqtt_connection.publish(
+            topic=f"$aws/things/{device.node_thing_name}/shadow/name/{shadow}/update",
+            payload=json.dumps({"state": {"reported": {"itest": "forged"}}}), qos=1)
+        try:
+            future.result(timeout=10)
+        except Exception:  # noqa: BLE001 - a refused publish may fail or end the connection
+            pass
+        time.sleep(3)
+        assert reported_state(device.node_thing_name, shadow).get("itest") == "seed"
+    finally:
+        user.mqtt_disconnect_and_wait()
+
+
 # ---------------------------------------------------------------------------
 # Integration tests: group_id IoT Thing attribute lifecycle (Group Control Feature)
 # ---------------------------------------------------------------------------
@@ -503,8 +534,8 @@ def test_group_id_attribute_unchanged_on_subgroup_operations(associated_device):
 # ---------------------------------------------------------------------------
 
 def test_subgroup_control_reaches_subgroup_members(two_devices_same_group):
-    """A publish on the device-type-addressed subgroup control topic is delivered
-    to devices that subscribe to it.
+    """A publish on the device-type-addressed subgroup control topic reaches
+    devices that subscribe to it.
 
     Topic: rainmaker/nodes/groups/<groupID>/subgroups/<subgroupID>/control
 
@@ -534,7 +565,7 @@ def test_subgroup_control_reaches_subgroup_members(two_devices_same_group):
         }
         assert user.mqtt_publish_to_group_control(
             group_id, payload, subgroup_id=subgroup_id
-        ), "User failed to publish devtype-control subgroup command"
+        ), "User failed to publish devtype-control subgroup control message"
 
         msg_in = device_in.wait_for_params_message(timeout=10)
         assert msg_in is not None, \
@@ -546,7 +577,7 @@ def test_subgroup_control_reaches_subgroup_members(two_devices_same_group):
 
 
 def test_group_control_reaches_all_devices_with_payload_intact(two_devices_same_group):
-    """A multi-device-type publish on the group control topic is delivered to
+    """A multi-device-type publish on the group control topic reaches
     every device in the group with the payload intact (cloud fans out unchanged;
     per-device-type filtering is the firmware's responsibility).
 
@@ -570,7 +601,7 @@ def test_group_control_reaches_all_devices_with_payload_intact(two_devices_same_
             "esp.device.fan": {"params": {"esp.param.power": False}},
         }
         assert user.mqtt_publish_to_group_control(group_id, payload), \
-            "User failed to publish multi-device-type devtype-control command"
+            "User failed to publish multi-device-type devtype-control message"
 
         msg1 = device1.wait_for_params_message(timeout=10)
         msg2 = device2.wait_for_params_message(timeout=10)
@@ -627,9 +658,9 @@ def test_group_control_not_received_by_non_member(associated_device, bare_device
 
             payload = {"esp.device.light": {"params": {"esp.param.power": True}}}
             assert user.mqtt_publish_to_group_control(group_id, payload), \
-                "User failed to publish group control command"
+                "User failed to publish group control message"
 
-            # In-group device receives the command.
+            # In-group device receives the control message.
             msg_in = device_in_group.wait_for_params_message(timeout=10)
             assert msg_in is not None, \
                 "In-group device should receive the group control broadcast"
@@ -637,7 +668,7 @@ def test_group_control_not_received_by_non_member(associated_device, bare_device
                 f"In-group device unexpected payload: {msg_in}"
 
             # Non-member device must not receive anything.
-            time.sleep(2)  # extra wait to confirm no delayed delivery
+            time.sleep(2)  # extra wait to confirm no delayed arrival
             msg_out = device_outside.wait_for_params_message(timeout=2)
             assert msg_out is None, \
                 "Non-member device must not receive group control broadcasts"
@@ -872,12 +903,12 @@ def test_delete_foreign_group_denied(two_tenants):
         "Foreign group deleted by a non-member"
 
 
-def test_add_capabilities_to_foreign_group_denied(two_tenants):
-    """A must not enable capabilities (e.g. Matter fabric) on B's group."""
+def test_add_transports_to_foreign_group_denied(two_tenants):
+    """A must not enable transports (e.g. Matter fabric) on B's group."""
     tenant_a, tenant_b = two_tenants
     resp = tenant_a["group_api"].add_group_capabilities(tenant_b["group_id"], ["matter"])
     assert resp.status_code >= 400, (
-        f"Added capabilities to a foreign group returned {resp.status_code}: {resp.text[:150]}"
+        f"Added transports to a foreign group returned {resp.status_code}: {resp.text[:150]}"
     )
 
 

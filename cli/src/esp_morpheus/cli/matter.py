@@ -16,7 +16,6 @@ from cryptography.hazmat.primitives import serialization
 from ..sdk.matter import do_confirm, do_initiate, do_verify_with_nocsr_elements
 from . import output
 from .context import pass_user
-from .groups import split_csv
 
 CHIP_TOOL_HINT = 'In interactive chip-tool (chip-tool interactive start --commissioner-name gamma):'
 
@@ -90,18 +89,18 @@ def verify(user, group_id, nocsr_elements_hex, attestation_challenge_hex,
 @matter.command('confirm')
 @click.argument('group_id')
 @click.option('--request-id', help='Defaults to the request id from `matter initiate`.')
-@click.option('--capabilities', callback=split_csv, help='Comma-separated capabilities to enable.')
+@click.option('--cloud-transport', help='Plugin transport that reaches the node, when the node is on one.')
 @pass_user
-def confirm(user, group_id, request_id, capabilities):
+def confirm(user, group_id, request_id, cloud_transport):
     """Complete commissioning into GROUP_ID."""
     request_id = _request_id(user, request_id)
-    result = do_confirm(user, group_id, request_id, capabilities or None)
+    result = do_confirm(user, group_id, request_id, cloud_transport)
     if result is not True:
         output.fail(f"Confirm failed: {result}")
     user._matter_assoc_state = {}
     output.ok('Commissioning complete')
-    if capabilities:
-        output.info(f"Enabled capabilities: {', '.join(capabilities)}")
+    if cloud_transport:
+        output.info(f"Cloud transport: {cloud_transport}")
 
 
 @matter.command('get-noc')

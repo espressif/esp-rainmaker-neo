@@ -37,7 +37,7 @@ var _ = Describe("GVA mock routing", func() {
 	})
 
 	It("sends an itest recipient to the mock's data endpoint for both calls", func() {
-		Expect(ssmutil.StoreParameter(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"k"}`)).To(Succeed())
+		Expect(ssmutil.StoreParameterSecure(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"k"}`)).To(Succeed())
 		testmock.Reset()
 		mockHTTP := mock.NewMockHTTPClient()
 		httpclient.Set(mockHTTP)
@@ -63,7 +63,7 @@ var _ = Describe("GVA mock routing", func() {
 		var mockHTTP *mock.MockHTTPClient
 
 		BeforeEach(func() {
-			Expect(ssmutil.StoreParameter(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"k"}`)).To(Succeed())
+			Expect(ssmutil.StoreParameterSecure(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"k"}`)).To(Succeed())
 			testmock.Reset()
 			mockHTTP = mock.NewMockHTTPClient()
 			httpclient.Set(mockHTTP)

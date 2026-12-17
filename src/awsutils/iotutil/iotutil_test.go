@@ -13,9 +13,11 @@ import (
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/iotutil"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
+	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iot"
+	"github.com/aws/aws-sdk-go-v2/service/iot/types"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -291,6 +293,156 @@ var _ = Describe("ListAttachedPolicies and AttachPolicies", func() {
 	})
 })
 
+var _ = Describe("DescribeCertificate", func() {
+	const certPEM = "-----BEGIN CERTIFICATE-----\nnot parsed by the mock\n-----END CERTIFICATE-----\n"
+	var (
+		ctx     context.Context
+		iotMock *mock.IoTClientMock
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		iotMock = mock.NewIoTClientMock()
+		awscommon.SetIoTClient(iotMock)
+		iotMock.Certificates["cert-1"] = mock.Certificate{Arn: "arn:aws:iot:us-east-1:123456789012:cert/cert-1", Status: types.CertificateStatusInactive, Cert: certPEM}
+	})
+
+	It("describes a certificate by id, whatever its status", func() {
+		desc, err := iotutil.DescribeCertificate(ctx, "cert-1")
+		Expect(err).To(BeNil())
+		Expect(aws.ToString(desc.CertificateArn)).To(Equal("arn:aws:iot:us-east-1:123456789012:cert/cert-1"))
+		Expect(desc.Status).To(Equal(types.CertificateStatusInactive))
+		Expect(aws.ToString(desc.CertificatePem)).To(Equal(certPEM))
+	})
+
+	It("returns nil for an id AWS does not have", func() {
+		desc, err := iotutil.DescribeCertificate(ctx, "cert-2")
+		Expect(err).To(BeNil())
+		Expect(desc).To(BeNil())
+
+		_, err = iotutil.DescribeCertificateARN(ctx, "cert-2")
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("fails on any other error", func() {
+		iotMock.ForceDescribeCertificateError = true
+
+		_, err := iotutil.DescribeCertificate(ctx, "cert-1")
+		Expect(err).To(HaveOccurred())
+		_, err = iotutil.DescribeCertificateARN(ctx, "cert-1")
+		Expect(err).To(HaveOccurred())
+	})
+})
+
+var _ = Describe("DeactivateAttachedCertsExcept", func() {
+	const thing = "node-retire-1"
+	var (
+		ctx     context.Context
+		iotMock *mock.IoTClientMock
+	)
+
+	attach := func(certID string, status types.CertificateStatus) {
+		arn := "arn:aws:iot:us-east-1:123456789012:cert/" + certID
+		iotMock.Certificates[certID] = mock.Certificate{Arn: arn, Status: status}
+		Expect(iotutil.AttachCertificateToThing(ctx, thing, arn)).To(Succeed())
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		iotMock = mock.NewIoTClientMock()
+		awscommon.SetIoTClient(iotMock)
+		Expect(iotutil.CreateThing(ctx, thing)).To(Succeed())
+	})
+
+	It("deactivates and detaches every certificate on the thing, an inactive one included", func() {
+		attach("cert-a", types.CertificateStatusActive)
+		attach("cert-b", types.CertificateStatusInactive)
+
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, thing, "")).To(Succeed())
+		Expect(iotMock.Things[thing].CertificateIds).To(BeEmpty())
+		Expect(iotMock.Certificates["cert-a"].Status).To(Equal(types.CertificateStatusInactive))
+		Expect(iotMock.Certificates["cert-b"].Status).To(Equal(types.CertificateStatusInactive))
+	})
+
+	It("reads every page of the thing's principals", func() {
+		iotMock.PrincipalPageSize = 1
+		attach("cert-a", types.CertificateStatusActive)
+		attach("cert-b", types.CertificateStatusActive)
+		attach("cert-c", types.CertificateStatusActive)
+
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, thing, "")).To(Succeed())
+		Expect(iotMock.Things[thing].CertificateIds).To(BeEmpty())
+		for _, id := range []string{"cert-a", "cert-b", "cert-c"} {
+			Expect(iotMock.Certificates[id].Status).To(Equal(types.CertificateStatusInactive), id)
+		}
+	})
+
+	It("keeps the certificate it is told to keep", func() {
+		attach("cert-a", types.CertificateStatusActive)
+		attach("cert-b", types.CertificateStatusActive)
+
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, thing, "cert-b")).To(Succeed())
+		Expect(iotMock.Things[thing].CertificateIds).To(ConsistOf("cert-b"))
+		Expect(iotMock.Certificates["cert-a"].Status).To(Equal(types.CertificateStatusInactive))
+		Expect(iotMock.Certificates["cert-b"].Status).To(Equal(types.CertificateStatusActive))
+	})
+
+	It("does nothing for a thing with no certificate, or no thing", func() {
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, thing, "")).To(Succeed())
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, "no-such-thing", "")).To(Succeed())
+	})
+
+	It("detaches nothing when a certificate cannot be deactivated", func() {
+		attach("cert-a", types.CertificateStatusActive)
+		iotMock.ForceUpdateCertificateError = true
+
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, thing, "")).NotTo(Succeed())
+		Expect(iotMock.Things[thing].CertificateIds).To(ConsistOf("cert-a"))
+		Expect(iotMock.Certificates["cert-a"].Status).To(Equal(types.CertificateStatusActive))
+	})
+
+	It("fails when the principals cannot be listed", func() {
+		attach("cert-a", types.CertificateStatusActive)
+		iotMock.ForceListPrincipalsError = true
+
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, thing, "")).NotTo(Succeed())
+		Expect(iotMock.Certificates["cert-a"].Status).To(Equal(types.CertificateStatusActive))
+	})
+
+	It("retires only a snapshot, sparing a certificate attached after it", func() {
+		attach("cert-a", types.CertificateStatusActive)
+		snapshot, err := iotutil.GetThingCertificateArns(ctx, thing)
+		Expect(err).To(BeNil())
+		Expect(snapshot).To(ConsistOf("arn:aws:iot:us-east-1:123456789012:cert/cert-a"))
+		attach("cert-b", types.CertificateStatusActive)
+		attach("cert-c", types.CertificateStatusActive)
+
+		Expect(iotutil.DeactivateListedCertsExcept(ctx, thing, snapshot, "cert-c")).To(Succeed())
+		Expect(iotMock.Things[thing].CertificateIds).To(ConsistOf("cert-b", "cert-c"))
+		Expect(iotMock.Certificates["cert-a"].Status).To(Equal(types.CertificateStatusInactive))
+		Expect(iotMock.Certificates["cert-b"].Status).To(Equal(types.CertificateStatusActive))
+	})
+
+	It("lists nothing for a missing thing and fails when the principals cannot be listed", func() {
+		Expect(iotutil.GetThingCertificateArns(ctx, "no-such-thing")).To(BeEmpty())
+		iotMock.ForceListPrincipalsError = true
+		_, err := iotutil.GetThingCertificateArns(ctx, thing)
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("fails when a certificate cannot be detached, leaving it inactive for a retry to detach", func() {
+		attach("cert-a", types.CertificateStatusActive)
+		iotMock.ForceDetachPrincipalError = true
+
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, thing, "")).NotTo(Succeed())
+		Expect(iotMock.Certificates["cert-a"].Status).To(Equal(types.CertificateStatusInactive))
+
+		iotMock.ForceDetachPrincipalError = false
+		Expect(iotutil.DeactivateAttachedCertsExcept(ctx, thing, "")).To(Succeed())
+		Expect(iotMock.Things[thing].CertificateIds).To(BeEmpty())
+	})
+})
+
 var _ = Describe("GetThingForCertificate", func() {
 	const certID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	certArn := "arn:aws:iot:us-east-1:123456789012:cert/" + certID
@@ -320,6 +472,45 @@ var _ = Describe("GetThingForCertificate", func() {
 		iotMock.AttachTestCertificate("node-1", certID)
 		iotMock.AttachTestCertificate("node-2", certID)
 		_, err := iotutil.GetThingForCertificate(ctx, certArn)
+		Expect(err).To(HaveOccurred())
+	})
+})
+
+var _ = Describe("EnsureCertificate", func() {
+	var (
+		ctx     context.Context
+		iotMock *mock.IoTClientMock
+		certPEM string
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		iotMock = mock.NewIoTClientMock()
+		awscommon.SetIoTClient(iotMock)
+		certPEM = test_utils.SelfSignedCertPEM("node-1")
+	})
+
+	It("registers a certificate once and finds the same ARN after that", func() {
+		arn, created, err := iotutil.EnsureCertificate(ctx, certPEM)
+		Expect(err).To(BeNil())
+		Expect(created).To(BeTrue())
+
+		again, created, err := iotutil.EnsureCertificate(ctx, certPEM)
+		Expect(err).To(BeNil())
+		Expect(created).To(BeFalse())
+		Expect(again).To(Equal(arn))
+	})
+
+	It("fails when AWS cannot register or describe", func() {
+		iotMock.ForceCertificateError = true
+		_, _, err := iotutil.EnsureCertificate(ctx, certPEM)
+		Expect(err).To(HaveOccurred())
+
+		iotMock.ForceCertificateError = false
+		_, _, err = iotutil.EnsureCertificate(ctx, certPEM)
+		Expect(err).To(BeNil())
+		iotMock.ForceDescribeCertificateError = true
+		_, _, err = iotutil.EnsureCertificate(ctx, certPEM)
 		Expect(err).To(HaveOccurred())
 	})
 })

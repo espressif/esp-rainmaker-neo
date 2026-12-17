@@ -5,6 +5,7 @@
 package mcp
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -99,22 +100,28 @@ func authorizeGroupForUser(rmngCtx *rmngctx.RmngContext, groupID string) error {
 //
 // The placement is returned rather than discarded because the row it comes from is the same one
 // node.Node would otherwise fetch again through the by-node-id index to build a shadow name.
-func authorizeNodeInGroup(rmngCtx *rmngctx.RmngContext, groupID, nodeID string) (group_node_db.NodesGroups, error) {
+func authorizeNodeInGroup(rmngCtx *rmngctx.RmngContext, groupID, nodeID string) (*group_node_db.GroupNode, error) {
 	groupNode, err := group_node_db.NewGroupNodeDB(rmngCtx).GetGroupNode(groupID, nodeID)
-	if err != nil {
-		return group_node_db.NodesGroups{}, fmt.Errorf("node %s is not a member of group %s: %w", nodeID, groupID, err)
+	if errors.Is(err, group_node_db.ErrNodeNotInGroup) {
+		return nil, guidancef("node %s is not a member of group %s, or you do not have access to it", nodeID, groupID)
 	}
-	return groupNode.ToNodesGroups(), nil
+	if err != nil {
+		return nil, fmt.Errorf("failed to check node %s in group %s: %w", nodeID, groupID, err)
+	}
+	return groupNode, nil
 }
 
-// authorizeNodeForUser verifies the user has access to the given group, grants the
-// necessary node permissions on the context, and asserts the node belongs to that group.
 func authorizeNodeForUser(rmngCtx *rmngctx.RmngContext, groupID, nodeID string) error {
-	if err := authorizeGroupForUser(rmngCtx, groupID); err != nil {
-		return err
+	_, err := group.GetUserNodeAccess(rmngCtx, groupID, nodeID)
+	switch {
+	case errors.Is(err, group.ErrGroupAccessDenied):
+		return guidancef("user does not have access to group %s", groupID)
+	case errors.Is(err, group.ErrNodeAccessDenied):
+		return guidancef("node %s is not a member of group %s, or you do not have access to it", nodeID, groupID)
+	case err != nil:
+		return fmt.Errorf("failed to resolve access to node %s in group %s: %w", nodeID, groupID, err)
 	}
-	_, err := authorizeNodeInGroup(rmngCtx, groupID, nodeID)
-	return err
+	return nil
 }
 
 // SplitIDs parses a comma-separated ID list, dropping blanks. Tools accept the comma form so

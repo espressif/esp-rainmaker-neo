@@ -1,0 +1,16 @@
+{
+  "Id": "00000000-0000-0000-0001-000000000004",
+  "Name": "golden-profile-4",
+  "Sidewalk": {
+    "ApplicationServerPublicKey": "56342e4150505352562e5055422e000102030405060708090a0b0c0d0e0f1011",
+    "DakCertificateMetadata": [
+      {
+        "CertificateId": "FAKE-DAK-CERT-4",
+        "FactorySupport": false,
+        "MaxAllowedSignature": 1000,
+        "DeviceTypeId": "cd34"
+      }
+    ],
+    "QualificationStatus": false
+  }
+}

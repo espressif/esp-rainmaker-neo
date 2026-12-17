@@ -53,16 +53,63 @@ HOME_APP_CLIENT_ID = _home_app_client_id()
 request_logging = False
 
 
+# Long-lived key material, which a trace never prints; tokens still print, they expire.
+_SECRET_FIELDS = ("mfg_binary_b64", "private_key", "privatekey")
+
+
+
+def _is_secret_field(name):
+    name = name.lower()
+    return any(f in name for f in _SECRET_FIELDS)
+
+
+def _redact_value(value):
+    if isinstance(value, dict):
+        return {k: f"<redacted {len(str(v))} chars>" if _is_secret_field(str(k)) else _redact_value(v)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(v) for v in value]
+    return value
+
+
+def redact_body(body):
+    """A trace body with secret fields masked; a body that is not JSON is returned as is."""
+    if body is None or isinstance(body, (dict, list)):
+        return _redact_value(body)
+    try:
+        return json.dumps(_redact_value(json.loads(body)))
+    except (TypeError, ValueError):
+        return body
+
+
+# Transports core serves itself. A node on any other is on a plugin transport, which takes to-node messages on
+# rainmaker_<transport>/nodes/..., where only its rule listens.
+BUILT_IN_TRANSPORTS = ("mqtt", "bridge", "matter_bridge")
+
+
+def node_user_topic(thing_name, topic_name, transport=None):
+    """The topic a write to the node goes on, by the transport GET /v1/groups lists for it: ('n1', 'params-g1/params',
+    'sidewalk') -> 'rainmaker_sidewalk/nodes/n1/user/params-g1/params'; for no transport or a built-in one,
+    'rainmaker/nodes/n1/user/params-g1/params'."""
+    prefix = "rainmaker" if transport in (None, *BUILT_IN_TRANSPORTS) else f"rainmaker_{transport}"
+    return f"{prefix}/nodes/{thing_name}/user/{topic_name}"
+
+
+def verify_failed(status):
+    """What do_user_node_assoc returns when /verify answers `status`."""
+    return f"ERROR_VERIFY_FAILED_{status}"
+
+
 def trace_request(method, url, body=None):
-    """Print a request verbatim. Bodies are not filtered: a token you cannot read is a token you
-    cannot check the claims of, which is the reason to turn the trace on."""
+    """Print a request. Tokens are not filtered: a token you cannot read is a token you cannot
+    check the claims of, which is the reason to turn the trace on. Key material is."""
     if request_logging:
-        user_log(f"-> {method} {url}" + (f" {body}" if body else ''))
+        user_log(f"-> {method} {url}" + (f" {redact_body(body)}" if body else ''))
 
 
 def trace_response(response):
     if request_logging:
-        user_log(f"<- {response.status_code} {response.text}")
+        user_log(f"<- {response.status_code} {redact_body(response.text)}")
 
 
 # Track verified CORS paths per API gateway URL and HTTP method to handle multiple gateways
@@ -729,7 +776,7 @@ class User:
                 for key, value in params.items():
                     print(f"  {key}: {value}")
             if data:
-                print(f"Request Body: {data}")
+                print(f"Request Body: {redact_body(data)}")
             print(f"{'='*80}")
 
         # Convert all parameter values to strings to avoid encoding issues
@@ -767,7 +814,7 @@ class User:
             try:
                 response_json = response.json()
                 print("Response Body (JSON):")
-                print(json.dumps(response_json, indent=2))
+                print(json.dumps(redact_body(response_json), indent=2))
             except (ValueError, json.JSONDecodeError):
                 print(f"Response Body (Text): {response.text}")
 
@@ -827,7 +874,7 @@ class User:
         except Exception as e:
             return False, f"Error during file upload: {str(e)}"
 
-    def do_user_node_assoc(self, device, group_id, csr=None, capabilities=None):
+    def do_user_node_assoc(self, device, group_id, csr=None):
         """Associate a device with a group.
 
         Args:
@@ -835,7 +882,6 @@ class User:
             group_id: ID of the group to associate with
             csr: Optional CSR (PEM string) for Matter devices. If provided, includes
                  CSR in verify request and calls confirm endpoint.
-            capabilities: Optional list of capability names to enable
 
         Returns:
             For non-Matter (csr=None): None on success, error string on failure
@@ -866,11 +912,7 @@ class User:
         # For Matter devices, call confirm and return NOC info
         if csr:
             confirm_path = f'/v1/groups/{group_id}/node-assoc-requests/{request_id}/confirm'
-            payload = {}
-            if capabilities:
-                payload['capabilities'] = capabilities
-            confirm_data = json.dumps(payload) if payload else '{}'
-            confirm_response = self.make_api_request('POST', confirm_path, data=confirm_data)
+            confirm_response = self.make_api_request('POST', confirm_path, data='{}')
 
             if confirm_response.status_code not in (200, 201):
                 return f"ERROR_CONFIRM_FAILED_{confirm_response.status_code}"
@@ -921,7 +963,7 @@ class User:
         verify_response = self.make_api_request('POST', verify_path, data=verify_data)
 
         if verify_response.status_code not in (200, 201):
-            return f"ERROR_VERIFY_FAILED_{verify_response.status_code}"
+            return verify_failed(verify_response.status_code)
 
         verify_result = json.loads(verify_response.text)
         if verify_result.get('message') != 'success':
@@ -941,14 +983,48 @@ class User:
             skip_cors_check=skip_cors_check
         )
 
-    def claim_verify(self, mac_addr, csr_pem, capabilities=None):
+    def sidewalk_claim_request(self, mac_addr, skip_cors_check=False):
+        """Claim a Sidewalk device: assign its node ID and mint its credentials.
+
+        POST /v1/sidewalk/claim. A single call -- unlike Wi-Fi claiming there is
+        no verify step, because there is no CSR to exchange. Returns the raw
+        response.
+        """
+        return self.make_api_request(
+            'POST', '/v1/sidewalk/claim', data=json.dumps({"mac_addr": mac_addr}),
+            skip_cors_check=skip_cors_check
+        )
+
+    def sidewalk_claim(self, mac_addr):
+        """Claim a Sidewalk device and decode its manufacturing store.
+
+        Returns node_id, mfg_binary (bytes holding the device's private keys and SMSN: never log it), and the
+        claiming CA's certificate for the device's key with the CA certificate (both PEM, public).
+        Raises RuntimeError with the status and body on anything but 200.
+        """
+        resp = self.sidewalk_claim_request(mac_addr)
+        if resp.status_code != 200:
+            raise RuntimeError(f"sidewalk claim failed ({resp.status_code}): {resp.text}")
+        body = resp.json()
+        return {
+            "node_id": body["node_id"],
+            "mfg_binary": base64.b64decode(body["mfg_binary_b64"], validate=True),
+            "certificate": body["certificate"],
+            "ca_certificate": body["ca_certificate"],
+        }
+
+    def claim_verify(self, mac_addr, csr_pem, services=None, roles=None, capabilities=None):
         """Exchange a CSR for a certificate signed by the claiming CA.
 
-        POST /v1/claim/verify. `capabilities` (e.g. ["camera"]) must be
-        re-supplied on a re-claim, since they are applied to the new
-        certificate. Returns the raw response.
+        POST /v1/claim/verify. `services` (e.g. ["s3"]) and `roles` (e.g. ["controller"]) must be
+        re-supplied on a re-claim, since they are applied to the new certificate. `capabilities` is
+        the single list firmware that predates them sends, forwarded as is. Returns the raw response.
         """
         body = {"mac_addr": mac_addr, "csr": csr_pem}
+        if services:
+            body["services"] = services
+        if roles:
+            body["roles"] = roles
         if capabilities:
             body["capabilities"] = capabilities
         return self.make_api_request('POST', '/v1/claim/verify', data=json.dumps(body))
@@ -975,7 +1051,7 @@ class User:
         ).decode()
         return csr_pem, key_pem
 
-    def claim(self, mac_addr=None, capabilities=None):
+    def claim(self, mac_addr=None, services=None, roles=None):
         """Run a full assisted claim: initiate, then verify with a fresh CSR.
 
         Generates the device key pair locally (the private key never leaves the
@@ -991,7 +1067,7 @@ class User:
         node_id = init.json()["node_id"]
 
         csr_pem, key_pem = self.generate_claim_csr()
-        resp = self.claim_verify(mac_addr, csr_pem, capabilities=capabilities)
+        resp = self.claim_verify(mac_addr, csr_pem, services=services, roles=roles)
         if resp.status_code != 201:
             raise RuntimeError(f"claim verify failed ({resp.status_code}): {resp.text}")
         body = resp.json()
@@ -1079,7 +1155,7 @@ class User:
         return next((g['group_id'] for g in Group(self).list_groups().get('groups', []) if holds(g)), None)
 
     def get_node_service_credentials(self, node_id, services, group_id=None):
-        """Temporary AWS credentials scoped to one node's services ("kvs", "s3").
+        """Temporary AWS credentials scoped to one node's services ("kvs", "s3", "params").
 
         Uses POST /v1/groups/{group}/nodes/{node}/assumed-roles; group_id defaults to the node's group.
         Returns the response body: access_key, secret_key, session_token and expiration.
@@ -1481,43 +1557,6 @@ class User:
             user_event("Delta Metadata:")
             user_event(payload['metadata'])
 
-    @requires('mqtt', blocked=False)
-    def mqtt_publish(self, thing_name, data, shadow_name=None):
-        try:
-            # Parse the JSON string into a dictionary if it's a string
-            state = data if isinstance(data, dict) else json.loads(data)
-            user_log(f"Updating {'named ' if shadow_name else ''}shadow state for thing '{thing_name}': {state}")
-
-            if shadow_name:
-                topic = f"$aws/things/{thing_name}/shadow/name/{shadow_name}/update"
-                payload = json.dumps({
-                    "state": {
-                        "reported": state
-                    }
-                })
-            else:
-                topic = f"$aws/things/{thing_name}/shadow/update"
-                payload = json.dumps({
-                    "state": {
-                        "reported": state
-                    }
-                })
-
-            future, _ = self.mqtt_connection.publish(
-                topic=topic,
-                payload=payload,
-                qos=mqtt.QoS.AT_LEAST_ONCE
-            )
-            future.result()
-            user_log(f"{'Named shadow' if shadow_name else 'Shadow'} state updated successfully")
-            return True
-        except json.JSONDecodeError:
-            user_log("Error: Invalid JSON data")
-            return False
-        except Exception as e:
-            user_log(f"Error updating shadow: {str(e)}")
-            return False
-
     def add_group_id(self, group_id):
         if group_id not in self.group_ids:
             self.group_ids.append(group_id)
@@ -1535,9 +1574,10 @@ class User:
         self.group_ids = []
 
     @requires('mqtt', blocked=False)
-    def mqtt_publish_to_topic(self, thing_name, topic_name, data):
+    def mqtt_publish_to_topic(self, thing_name, topic_name, data, transport=None):
+        """Publish to a node's user topic, or to its plugin's when its GET /v1/groups transport is one."""
         try:
-            full_topic = f"rainmaker/nodes/{thing_name}/user/{topic_name}"
+            full_topic = node_user_topic(thing_name, topic_name, transport)
             user_log(f"Publishing to topic '{full_topic}' for thing '{thing_name}'")
             # data is already a Python object, so we just need to convert it to a JSON string
             message_json = json.dumps(data)
@@ -1799,7 +1839,7 @@ class User:
             return None
 
     def put_node_config(self, group_id, node_id, config):
-        """Write node config (pure Matter nodes only); returns the raw response."""
+        """Write the config of a node that cannot publish its own: pure Matter, or on a plugin transport. Returns the raw response."""
         url = f'/v1/groups/{group_id}/nodes/{node_id}/config'
         return self.make_api_request('PUT', url, data=json.dumps(config))
 
@@ -2361,7 +2401,7 @@ class User:
 
         return True
 
-    def register_node(self, device, tags=None, admin_group_names=None, admin_parent_group_name=None, capabilities=None):
+    def register_node(self, device, tags=None, admin_group_names=None, admin_parent_group_name=None, services=None, roles=None):
         """Register a node with the admin API.
 
         Args:
@@ -2369,9 +2409,8 @@ class User:
             tags (list, optional): List of tags to apply to the node
             admin_group_names (list, optional): List of admin group names to add the node to
             admin_parent_group_name (str, optional): Parent group name for admin groups
-            capabilities (list, optional): Capability strings (e.g.
-                ["kvs"], ["s3"]) that drive per-capability policy attachment
-                via awsiot.AttachDefaultPolicy.
+            services (list, optional): AWS services the certificate may use, e.g. ["s3"], ["kvs"].
+            roles (list, optional): Roles the node serves, e.g. ["bridge"], ["controller"].
 
         Returns:
             bool: True if successful, False otherwise
@@ -2394,8 +2433,11 @@ class User:
         if admin_parent_group_name:
             request_body["admin_parent_group_name"] = admin_parent_group_name
 
-        if capabilities:
-            request_body["capabilities"] = capabilities
+        if services:
+            request_body["services"] = services
+
+        if roles:
+            request_body["roles"] = roles
 
         try:
             response = self.make_api_request('POST', '/v1/admin/nodes',

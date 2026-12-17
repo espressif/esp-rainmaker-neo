@@ -200,7 +200,7 @@ var _ = Describe("refreshtoken.Service", func() {
 
 			_, err = svc.Rotate(clientID, tamper(token))
 			Expect(err).To(HaveOccurred())
-			Expect(refreshtoken.IsReuse(err)).To(BeFalse())
+			Expect(err).NotTo(MatchError(refresh_tokens_db.ErrRefreshReuse))
 		})
 
 		It("rejects a token for an unknown family (valid signature, no family row) (negative)", func() {
@@ -253,7 +253,6 @@ var _ = Describe("refreshtoken.Service", func() {
 			// Lost response: the client re-sends the token it holds; within grace this re-issues.
 			retry, err := svc.Rotate(clientID, token)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(refreshtoken.IsReuse(err)).To(BeFalse())
 			Expect(retry.Token).To(Equal(rot.Token))
 
 			_, err = svc.Rotate(clientID, rot.Token)
@@ -273,7 +272,7 @@ var _ = Describe("refreshtoken.Service", func() {
 			// token0 is two counters behind — outside the one-step grace, so it is reuse/theft.
 			_, err = svc.Rotate(clientID, token0)
 			Expect(err).To(HaveOccurred())
-			Expect(refreshtoken.IsReuse(err)).To(BeTrue())
+			Expect(err).To(MatchError(refresh_tokens_db.ErrRefreshReuse))
 
 			// Theft deleted the family: even the once-current rotated token is dead.
 			_, err = svc.Rotate(clientID, rot2.Token)

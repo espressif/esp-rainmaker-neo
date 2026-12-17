@@ -64,7 +64,7 @@ func ClearSetupStatus(ctx context.Context) {
 // GetSetupStatus returns the stored status document, or nil when no automatic setup has run (the normal state of a manually configured deployment).
 func GetSetupStatus(ctx context.Context) *SetupStatus {
 	// Uncached: a poller reads this every few seconds while the worker rewrites it.
-	value, err := ssmutil.GetParameterWithCaching(ctx, AlexaSSMConfigStatusParam, false, false)
+	value, err := ssmutil.GetParameterEnvCached(ctx, AlexaSSMConfigStatusParam, false, false)
 	if err != nil {
 		// Any other failure also degrades to "no status" so the GET still serves the config, but is logged: it would otherwise hide a run in progress.
 		if !isParameterNotFound(err) {

@@ -89,3 +89,5 @@ require (
 	github.com/espressif/esp-cloud-common v0.0.0-20260802132405-7e1d4f98e7d6
 	golang.org/x/tools v0.49.0
 )
+
+require github.com/aws/aws-sdk-go-v2/service/iotwireless v1.56.0

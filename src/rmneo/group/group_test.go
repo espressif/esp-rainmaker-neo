@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
@@ -54,7 +56,7 @@ var _ = Describe("Group", func() {
 		testUser = user.NewUser("test-user-id")
 		rmng_context = rmngctx.NewRmngContext(testUser)
 		var err error
-		testGroup, err = group.CreateGroupForUser(rmng_context, "Test Group")
+		testGroup, err = group.CreateGroupForUserWithOptions(rmng_context, "Test Group", nil)
 		Expect(err).To(BeNil())
 		Expect(testGroup).ToNot(BeNil())
 	})
@@ -64,7 +66,7 @@ var _ = Describe("Group", func() {
 			nodeIDs := []string{"node1", "node2", "node3"}
 			for _, nodeID := range nodeIDs {
 				rmng_context.SetAllow(utils.NodeAll, nodeID)
-				_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, nil)
+				_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 			}
 
@@ -78,13 +80,13 @@ var _ = Describe("Group", func() {
 			nodeIDs := []string{"node1", "node2", "node3"}
 			for _, nodeID := range nodeIDs {
 				rmng_context.SetAllow(utils.NodeAll, nodeID)
-				_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, nil)
+				_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 			}
 
 			// Try to add the same nodes again
 			for _, nodeID := range nodeIDs {
-				_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, nil)
+				_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 			}
 
@@ -110,7 +112,7 @@ var _ = Describe("Group", func() {
 				Message: aws.String("DynamoDB error"),
 			}
 
-			_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, nil)
+			_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, group_node_db.MQTTNode)
 			Expect(err).To(HaveOccurred())
 			Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("failed to add node to group in DynamoDB"))
 
@@ -120,15 +122,15 @@ var _ = Describe("Group", func() {
 
 		It("should remove a node from a previous group", func() {
 			rmng_context.SetAllow(utils.NodeAll, "node1")
-			_, err := group.AddNode(rmng_context, testGroup.GroupID, "node1", nil)
+			_, err := group.AddNode(rmng_context, testGroup.GroupID, "node1", group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 			test_utils.AssertNodeInGroup(testGroup.GroupID, "node1")
 
-			group2, err := group.CreateGroupForUser(rmng_context, "Test Group 2")
+			group2, err := group.CreateGroupForUserWithOptions(rmng_context, "Test Group 2", nil)
 			Expect(err).To(BeNil())
 			Expect(group2).ToNot(BeNil())
 
-			_, err = group.AddNode(rmng_context, group2.GroupID, "node1", nil)
+			_, err = group.AddNode(rmng_context, group2.GroupID, "node1", group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			test_utils.AssertNodeNotInGroup(testGroup.GroupID, "node1")
@@ -137,17 +139,17 @@ var _ = Describe("Group", func() {
 
 		It("should leave the node in its current group when the caller cannot add nodes to the target", func() {
 			rmng_context.SetAllow(utils.NodeAll, "node1")
-			_, err := group.AddNode(rmng_context, testGroup.GroupID, "node1", nil)
+			_, err := group.AddNode(rmng_context, testGroup.GroupID, "node1", group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			owner := rmngctx.NewRmngContext(user.NewUser("target-owner"))
-			target, err := group.CreateGroupForUser(owner, "Target Group")
+			target, err := group.CreateGroupForUserWithOptions(owner, "Target Group", nil)
 			Expect(err).To(BeNil())
 			ShareAndApproveGroup(owner, rmng_context, target.GroupID, utils.GroupSecondaryAccess)
 			_, err = group.GetUserGroupAccess(rmng_context, target.GroupID)
 			Expect(err).To(BeNil())
 
-			_, err = group.AddNode(rmng_context, target.GroupID, "node1", nil)
+			_, err = group.AddNode(rmng_context, target.GroupID, "node1", group_node_db.MQTTNode)
 			Expect(err).To(MatchError(group.ErrNodeAddForbidden))
 
 			test_utils.AssertNodeInGroup(testGroup.GroupID, "node1")
@@ -156,10 +158,10 @@ var _ = Describe("Group", func() {
 
 		It("should refuse a secondary member re-associating a node into its current group", func() {
 			owner := rmngctx.NewRmngContext(user.NewUser("target-owner"))
-			target, err := group.CreateGroupForUser(owner, "Target Group")
+			target, err := group.CreateGroupForUserWithOptions(owner, "Target Group", nil)
 			Expect(err).To(BeNil())
 			owner.SetAllow(utils.NodeAll, "node1")
-			_, err = group.AddNode(owner, target.GroupID, "node1", nil)
+			_, err = group.AddNode(owner, target.GroupID, "node1", group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			ShareAndApproveGroup(owner, rmng_context, target.GroupID, utils.GroupSecondaryAccess)
@@ -167,7 +169,7 @@ var _ = Describe("Group", func() {
 			Expect(err).To(BeNil())
 			rmng_context.SetAllow(utils.NodeAll, "node1")
 
-			_, err = group.AddNode(rmng_context, target.GroupID, "node1", nil)
+			_, err = group.AddNode(rmng_context, target.GroupID, "node1", group_node_db.MQTTNode)
 			Expect(err).To(MatchError(group.ErrNodeAddForbidden))
 
 			test_utils.AssertNodeInGroup(target.GroupID, "node1")
@@ -191,7 +193,7 @@ var _ = Describe("Group", func() {
 		})
 
 		It("should create a subgroup and store it correctly in the database", func() {
-			parentGroup, err := group.CreateGroupForUser(rmng_context, "Parent Group")
+			parentGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "Parent Group", nil)
 			Expect(err).To(BeNil())
 
 			subGroupName := "Subgroup"
@@ -221,7 +223,7 @@ var _ = Describe("Group", func() {
 		})
 
 		It("should list subgroups", func() {
-			parentGroup, err := group.CreateGroupForUser(rmng_context, "Parent Group")
+			parentGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "Parent Group", nil)
 			Expect(err).To(BeNil())
 
 			subGroup1, err := group.CreateSubGroup(rmng_context, parentGroup.GroupID, "Subgroup 1")
@@ -256,7 +258,7 @@ var _ = Describe("Group", func() {
 	Describe("ListGroupsForUser", func() {
 		It("should list all groups for a user including subgroups", func() {
 			// Create multiple groups for the user
-			group2, err := group.CreateGroupForUser(rmng_context, "Group 2")
+			group2, err := group.CreateGroupForUserWithOptions(rmng_context, "Group 2", nil)
 			Expect(err).To(BeNil())
 
 			// Create subgroups
@@ -329,7 +331,7 @@ var _ = Describe("Group", func() {
 
 		It("should handle a user with groups but no subgroups", func() {
 			// Create groups for the user without subgroups
-			group2, err := group.CreateGroupForUser(rmng_context, "Group B")
+			group2, err := group.CreateGroupForUserWithOptions(rmng_context, "Group B", nil)
 			Expect(err).To(BeNil())
 
 			// List groups for the user
@@ -380,7 +382,7 @@ var _ = Describe("Group", func() {
 
 			nodeID = "test-node"
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
-			_, err = group.AddNode(rmng_context, testGroup.GroupID, nodeID, nil)
+			_, err = group.AddNode(rmng_context, testGroup.GroupID, nodeID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 		})
 		It("should successfully add a node to a subgroup", func() {
@@ -433,7 +435,7 @@ var _ = Describe("Group", func() {
 			loadedGroup.LoadNodes(rmng_context)
 			Expect(loadedGroup.SubGroups).To(HaveLen(4))
 
-			nodeEntries := map[string]*group_node_db.GroupNode{nodeID: {GroupID: testGroup.GroupID, NodeID: nodeID, SubGrp1: subGroup1.SubGroupID, SubGrp2: subGroup2.SubGroupID, SubGrp3: subGroup3.SubGroupID}}
+			nodeEntries := map[string]*group_node_db.GroupNode{nodeID: {GroupID: testGroup.GroupID, NodeID: nodeID, CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup1.SubGroupID, SubGrp2: subGroup2.SubGroupID, SubGrp3: subGroup3.SubGroupID}}
 			expectedSubGroups := []group.SubGroup{
 				{SubGroupID: subGroup1.SubGroupID, SubGroupName: subGroup1.SubGroupName, NodeGroupEntries: nodeEntries},
 				{SubGroupID: subGroup2.SubGroupID, SubGroupName: subGroup2.SubGroupName, NodeGroupEntries: nodeEntries},
@@ -515,7 +517,7 @@ var _ = Describe("Group", func() {
 			moreNodeIDs := []string{"node2", "node3", "node4"}
 			for _, nid := range moreNodeIDs {
 				rmng_context.SetAllow(utils.NodeAll, nid)
-				_, err := group.AddNode(rmng_context, testGroup.GroupID, nid, nil)
+				_, err := group.AddNode(rmng_context, testGroup.GroupID, nid, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 			}
 
@@ -543,15 +545,15 @@ var _ = Describe("Group", func() {
 			loadedGroup.LoadNodes(rmng_context)
 			Expect(loadedGroup.SubGroups).To(HaveLen(4))
 
-			nodeEntries := map[string]*group_node_db.GroupNode{nodeID: {GroupID: testGroup.GroupID, NodeID: nodeID, SubGrp1: subGroup1.SubGroupID, SubGrp2: subGroup2.SubGroupID, SubGrp3: subGroup3.SubGroupID}}
+			nodeEntries := map[string]*group_node_db.GroupNode{nodeID: {GroupID: testGroup.GroupID, NodeID: nodeID, CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup1.SubGroupID, SubGrp2: subGroup2.SubGroupID, SubGrp3: subGroup3.SubGroupID}}
 			expectedSubGroups := []group.SubGroup{
 				{SubGroupID: subGroup1.SubGroupID, SubGroupName: subGroup1.SubGroupName, NodeGroupEntries: nodeEntries},
 				{SubGroupID: subGroup2.SubGroupID, SubGroupName: subGroup2.SubGroupName, NodeGroupEntries: nodeEntries},
 				{SubGroupID: subGroup3.SubGroupID, SubGroupName: subGroup3.SubGroupName, NodeGroupEntries: nodeEntries},
 				{SubGroupID: subGroup4.SubGroupID, SubGroupName: subGroup4.SubGroupName, NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node2": {GroupID: testGroup.GroupID, NodeID: "node2", SubGrp1: subGroup4.SubGroupID},
-					"node3": {GroupID: testGroup.GroupID, NodeID: "node3", SubGrp1: subGroup4.SubGroupID},
-					"node4": {GroupID: testGroup.GroupID, NodeID: "node4", SubGrp1: subGroup4.SubGroupID},
+					"node2": {GroupID: testGroup.GroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup4.SubGroupID},
+					"node3": {GroupID: testGroup.GroupID, NodeID: "node3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup4.SubGroupID},
+					"node4": {GroupID: testGroup.GroupID, NodeID: "node4", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup4.SubGroupID},
 				}},
 			}
 			Expect(loadedGroup.SubGroups).To(ConsistOf(expectedSubGroups))
@@ -619,7 +621,7 @@ var _ = Describe("Group", func() {
 		It("ignores child nodes (\"--\") when checking emptiness", func() {
 			nodeID := "node1--child1"
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
-			_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, nil)
+			_, err := group.AddNode(rmng_context, testGroup.GroupID, nodeID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			err = group.DeleteGroup(rmng_context, testGroup.GroupID)
@@ -637,7 +639,7 @@ var _ = Describe("Group", func() {
 
 			nodeID := "node1"
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
-			_, err = group.AddNode(rmng_context, testGroup.GroupID, nodeID, nil)
+			_, err = group.AddNode(rmng_context, testGroup.GroupID, nodeID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 			_, err = group.UpdateNodeAndSubgroup(rmng_context, testGroup.GroupID, nodeID, subGroup.SubGroupID, group_node_db.SubGroupOperationTypeAdd)
 			Expect(err).To(BeNil())
@@ -676,7 +678,7 @@ var _ = Describe("Group", func() {
 
 			nodeID := "node1"
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
-			_, err = group.AddNode(rmng_context, testGroup.GroupID, nodeID, nil)
+			_, err = group.AddNode(rmng_context, testGroup.GroupID, nodeID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 			_, err = group.UpdateNodeAndSubgroup(rmng_context, testGroup.GroupID, nodeID, subGroup.SubGroupID, group_node_db.SubGroupOperationTypeAdd)
 			Expect(err).To(BeNil())
@@ -704,7 +706,7 @@ var _ = Describe("Group", func() {
 			rmngContext1 := rmngctx.NewRmngContext(user.NewUser("owner-user"))
 			rmngContext2 := rmngctx.NewRmngContext(user.NewUser("shared-user"))
 
-			parentGroup, err := group.CreateGroupForUser(rmngContext1, "Parent Group")
+			parentGroup, err := group.CreateGroupForUserWithOptions(rmngContext1, "Parent Group", nil)
 			Expect(err).To(BeNil())
 			subGroup1, err := group.CreateSubGroup(rmngContext1, parentGroup.GroupID, "Subgroup 1")
 			Expect(err).To(BeNil())
@@ -736,7 +738,7 @@ var _ = Describe("Group", func() {
 			rmngContext1 := rmngctx.NewRmngContext(user.NewUser("owner-user"))
 			rmngContext2 := rmngctx.NewRmngContext(user.NewUser("shared-user"))
 
-			parentGroup, err := group.CreateGroupForUser(rmngContext1, "Parent Group")
+			parentGroup, err := group.CreateGroupForUserWithOptions(rmngContext1, "Parent Group", nil)
 			Expect(err).To(BeNil())
 			subGroup, err := group.CreateSubGroup(rmngContext1, parentGroup.GroupID, "Subgroup 1")
 			Expect(err).To(BeNil())
@@ -809,7 +811,7 @@ var _ = Describe("Group", func() {
 		// scrubs the subgroup from its members must not depend on group:share.
 		It("should remove a subgroup member's mapping row when a secondary deletes the subgroup", func() {
 			owner := rmngctx.NewRmngContext(user.NewUser("sd-owner"))
-			parent, err := group.CreateGroupForUser(owner, "House")
+			parent, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
 			Expect(err).To(BeNil())
 			sub, err := group.CreateSubGroup(owner, parent.GroupID, "Kitchen")
 			Expect(err).To(BeNil())
@@ -827,7 +829,7 @@ var _ = Describe("Group", func() {
 
 		It("should remove a subgroup member's mapping row when the owner deletes the subgroup", func() {
 			owner := rmngctx.NewRmngContext(user.NewUser("sd-owner2"))
-			parent, err := group.CreateGroupForUser(owner, "House")
+			parent, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
 			Expect(err).To(BeNil())
 			sub, err := group.CreateSubGroup(owner, parent.GroupID, "Kitchen")
 			Expect(err).To(BeNil())
@@ -873,11 +875,11 @@ var _ = Describe("Group Sharing", func() {
 
 		// Create a group for testUser1
 		var err error
-		sharedGroupID, err = group.CreateGroupForUser(rmngContext1, "Shared Group")
+		sharedGroupID, err = group.CreateGroupForUserWithOptions(rmngContext1, "Shared Group", nil)
 		Expect(err).To(BeNil())
 	})
 
-	Describe("ShareGroup with Primary Access", func() {
+	Describe("ShareGroupWithTarget with Primary Access", func() {
 		It("should successfully share a group with primary access", func() {
 			ShareAndApproveGroup(rmngContext1, rmngContext2, sharedGroupID.GroupID, utils.GroupPrimaryAccess)
 
@@ -913,7 +915,7 @@ var _ = Describe("Group Sharing", func() {
 		})
 	})
 
-	Describe("ShareGroup with Secondary Access", func() {
+	Describe("ShareGroupWithTarget with Secondary Access", func() {
 		It("should successfully share a group with secondary access", func() {
 			ShareAndApproveGroup(rmngContext1, rmngContext2, sharedGroupID.GroupID, utils.GroupSecondaryAccess)
 
@@ -939,7 +941,7 @@ var _ = Describe("Group Sharing", func() {
 			})
 
 			// Now, testUser2 should not be able to share the group with testUser3
-			_, err := group.ShareGroup(rmngContext2, sharedGroupID.GroupID, testUser3.GetID(), utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(rmngContext2, sharedGroupID.GroupID, group.ShareTarget{UserID: testUser3.GetID()}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(HaveOccurred())
 			Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("entity test-user-2 is not authorized to perform group:share"))
 		})
@@ -947,7 +949,7 @@ var _ = Describe("Group Sharing", func() {
 
 	Describe("QR code sharing (unclaimed requests)", func() {
 		It("should let a different user claim an unclaimed sharing request by request ID alone", func() {
-			requestID, err := group.ShareGroup(rmngContext1, sharedGroupID.GroupID, "", utils.GroupSecondaryAccess, auth.UserInfo{})
+			requestID, err := group.ShareGroupWithTarget(rmngContext1, sharedGroupID.GroupID, group.ShareTarget{UserID: ""}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			Expect(requestID).ToNot(BeEmpty())
 
@@ -970,7 +972,7 @@ var _ = Describe("Group Sharing", func() {
 		})
 
 		It("should reject the sharer claiming their own unclaimed sharing request", func() {
-			requestID, err := group.ShareGroup(rmngContext1, sharedGroupID.GroupID, "", utils.GroupSecondaryAccess, auth.UserInfo{})
+			requestID, err := group.ShareGroupWithTarget(rmngContext1, sharedGroupID.GroupID, group.ShareTarget{UserID: ""}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			err = group.ApproveSharingRequest(rmngContext1, requestID)
@@ -985,7 +987,7 @@ var _ = Describe("Group Sharing", func() {
 		})
 
 		It("should store an unclaimed request under a prefixed placeholder key, not in the user_id namespace", func() {
-			requestID, err := group.ShareGroup(rmngContext1, sharedGroupID.GroupID, "", utils.GroupSecondaryAccess, auth.UserInfo{})
+			requestID, err := group.ShareGroupWithTarget(rmngContext1, sharedGroupID.GroupID, group.ShareTarget{UserID: ""}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			// The placeholder partition key is "req-"+requestID, so it can never
@@ -1001,9 +1003,9 @@ var _ = Describe("Group Sharing", func() {
 		})
 
 		It("should give an unclaimed request a week to be claimed, against a day for a named one", func() {
-			namedID, err := group.ShareGroup(rmngContext1, sharedGroupID.GroupID, testUser2.GetID(), utils.GroupSecondaryAccess, auth.UserInfo{})
+			namedID, err := group.ShareGroupWithTarget(rmngContext1, sharedGroupID.GroupID, group.ShareTarget{UserID: testUser2.GetID()}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
-			unclaimedID, err := group.ShareGroup(rmngContext1, sharedGroupID.GroupID, "", utils.GroupSecondaryAccess, auth.UserInfo{})
+			unclaimedID, err := group.ShareGroupWithTarget(rmngContext1, sharedGroupID.GroupID, group.ShareTarget{UserID: ""}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			expiresIn := func(storedUserID, requestID string) time.Duration {
@@ -1030,7 +1032,7 @@ var _ = Describe("Group Sharing", func() {
 		})
 
 		It("should spend the invite when a scanner rejects it, blocking every later scanner", func() {
-			requestID, err := group.ShareGroup(rmngContext1, sharedGroupID.GroupID, "", utils.GroupSecondaryAccess, auth.UserInfo{})
+			requestID, err := group.ShareGroupWithTarget(rmngContext1, sharedGroupID.GroupID, group.ShareTarget{UserID: ""}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			// testUser2 scans the code and declines. A QR invite is single-use,
@@ -1066,7 +1068,7 @@ var _ = Describe("Group Sharing", func() {
 
 			// A subgroup share carries no access_type of its own: it is always
 			// subentity access, scoped to that one subgroup.
-			requestID, err := group.ShareSubGroup(rmngContext1, sharedGroupID.GroupID, subGroup.SubGroupID, "", auth.UserInfo{})
+			requestID, err := group.ShareSubGroupWithTarget(rmngContext1, sharedGroupID.GroupID, subGroup.SubGroupID, group.ShareTarget{UserID: ""}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			Expect(requestID).ToNot(BeEmpty())
 
@@ -1269,7 +1271,7 @@ var _ = Describe("Group Sharing", func() {
 			nodeIDs := []string{"node1", "node2", "node3"}
 			for _, nodeID := range nodeIDs {
 				rmngContext1.SetAllow(utils.NodeAll, nodeID)
-				_, err = group.AddNode(rmngContext1, sharedGroupID.GroupID, nodeID, nil)
+				_, err = group.AddNode(rmngContext1, sharedGroupID.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 			}
 
@@ -1277,9 +1279,9 @@ var _ = Describe("Group Sharing", func() {
 				GroupID:   sharedGroupID.GroupID,
 				GroupName: sharedGroupID.GroupName,
 				NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node1": {GroupID: sharedGroupID.GroupID, NodeID: "node1"},
-					"node2": {GroupID: sharedGroupID.GroupID, NodeID: "node2"},
-					"node3": {GroupID: sharedGroupID.GroupID, NodeID: "node3"},
+					"node1": {GroupID: sharedGroupID.GroupID, NodeID: "node1", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}},
+					"node2": {GroupID: sharedGroupID.GroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}},
+					"node3": {GroupID: sharedGroupID.GroupID, NodeID: "node3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}},
 				},
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroup1.SubGroupID, SubGroupName: subGroup1.SubGroupName},
@@ -1331,7 +1333,7 @@ var _ = Describe("Group Sharing", func() {
 
 		BeforeEach(func() {
 			// Create a parent group
-			parentGroup, err := group.CreateGroupForUser(rmngContext1, "Parent Group")
+			parentGroup, err := group.CreateGroupForUserWithOptions(rmngContext1, "Parent Group", nil)
 			Expect(err).To(BeNil())
 			parentGroupID = parentGroup.GroupID
 
@@ -1350,7 +1352,7 @@ var _ = Describe("Group Sharing", func() {
 			}
 
 			for _, nid := range moreNodeIDs {
-				_, err = group.AddNode(rmngContext1, parentGroupID, nid, nil)
+				_, err = group.AddNode(rmngContext1, parentGroupID, nid, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 			}
 
@@ -1375,9 +1377,9 @@ var _ = Describe("Group Sharing", func() {
 				GroupID:          parentGroupID,
 				GroupName:        "Parent Group",
 				AccessType:       utils.GroupSubEntityAccess,
-				NodeGroupEntries: map[string]*group_node_db.GroupNode{"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID}},
+				NodeGroupEntries: map[string]*group_node_db.GroupNode{"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID}},
 				SubGroups: []group.SubGroup{
-					{SubGroupID: subGroupID, SubGroupName: "Test Subgroup", NodeGroupEntries: map[string]*group_node_db.GroupNode{"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID}}},
+					{SubGroupID: subGroupID, SubGroupName: "Test Subgroup", NodeGroupEntries: map[string]*group_node_db.GroupNode{"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID}}},
 				},
 			}
 			sharedGroups, err := group.ListGroupsForUser(rmngContext2, true)
@@ -1390,7 +1392,7 @@ var _ = Describe("Group Sharing", func() {
 		It("should not allow sharing a subgroup by a user without primary access to the parent group", func() {
 			ShareAndApproveGroup(rmngContext1, rmngContext2, parentGroupID, utils.GroupSecondaryAccess)
 
-			_, err := group.ShareSubGroup(rmngContext2, parentGroupID, subGroupID, testUser3.GetID(), auth.UserInfo{})
+			_, err := group.ShareSubGroupWithTarget(rmngContext2, parentGroupID, subGroupID, group.ShareTarget{UserID: testUser3.GetID()}, auth.UserInfo{})
 			Expect(err).To(HaveOccurred())
 			Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("entity test-user-2 is not authorized to perform group:share"))
 		})
@@ -1406,7 +1408,7 @@ var _ = Describe("Group Sharing", func() {
 				"access_type":    &types.AttributeValueMemberS{Value: string(utils.GroupSubEntityAccess)},
 			})
 
-			_, err := group.ShareGroup(rmngContext2, parentGroupID, testUser3.GetID(), utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(rmngContext2, parentGroupID, group.ShareTarget{UserID: testUser3.GetID()}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("parent group does not exist"))
 
@@ -1590,11 +1592,11 @@ var _ = Describe("Group Sharing", func() {
 				GroupName:  "Parent Group",
 				AccessType: utils.GroupSubEntityAccess,
 				NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+					"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 				},
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroupID, SubGroupName: "Test Subgroup", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+						"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 					}},
 				},
 			}
@@ -1609,16 +1611,16 @@ var _ = Describe("Group Sharing", func() {
 				GroupName:  "Parent Group",
 				AccessType: utils.GroupPrimaryAccess,
 				NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
-					"node3": {GroupID: parentGroupID, NodeID: "node3"},
-					"node4": {GroupID: parentGroupID, NodeID: "node4"},
+					"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+					"node3": {GroupID: parentGroupID, NodeID: "node3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}},
+					"node4": {GroupID: parentGroupID, NodeID: "node4", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}},
 				},
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroupID, SubGroupName: "Test Subgroup", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+						"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 					}},
 					{SubGroupID: subGroup2ID, SubGroupName: "Test Subgroup 2", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+						"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 					}},
 				},
 			}
@@ -1641,13 +1643,13 @@ var _ = Describe("Group Sharing", func() {
 				GroupName:  "Parent Group",
 				AccessType: utils.GroupSubEntityAccess,
 				NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
-					"node3": {GroupID: parentGroupID, NodeID: "node3", SubGrp1: subGroupID},
+					"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+					"node3": {GroupID: parentGroupID, NodeID: "node3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID},
 				},
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroupID, SubGroupName: "Test Subgroup", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
-						"node3": {GroupID: parentGroupID, NodeID: "node3", SubGrp1: subGroupID},
+						"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+						"node3": {GroupID: parentGroupID, NodeID: "node3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID},
 					}},
 				},
 			}
@@ -1662,18 +1664,18 @@ var _ = Describe("Group Sharing", func() {
 				GroupName:  "Parent Group",
 				AccessType: utils.GroupPrimaryAccess,
 				NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
-					"node3": {GroupID: parentGroupID, NodeID: "node3", SubGrp1: subGroupID},
-					"node4": {GroupID: parentGroupID, NodeID: "node4", SubGrp1: subGroup2ID},
+					"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+					"node3": {GroupID: parentGroupID, NodeID: "node3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID},
+					"node4": {GroupID: parentGroupID, NodeID: "node4", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup2ID},
 				},
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroupID, SubGroupName: "Test Subgroup", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
-						"node3": {GroupID: parentGroupID, NodeID: "node3", SubGrp1: subGroupID},
+						"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+						"node3": {GroupID: parentGroupID, NodeID: "node3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID},
 					}},
 					{SubGroupID: subGroup2ID, SubGroupName: "Test Subgroup 2", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
-						"node4": {GroupID: parentGroupID, NodeID: "node4", SubGrp1: subGroup2ID},
+						"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+						"node4": {GroupID: parentGroupID, NodeID: "node4", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup2ID},
 					}},
 				},
 			}
@@ -1691,11 +1693,11 @@ var _ = Describe("Group Sharing", func() {
 				GroupName:  "Parent Group",
 				AccessType: utils.GroupSubEntityAccess,
 				NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+					"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 				},
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroupID, SubGroupName: "Test Subgroup", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+						"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 					}},
 				},
 			}
@@ -1715,11 +1717,11 @@ var _ = Describe("Group Sharing", func() {
 				GroupName:  "Parent Group",
 				AccessType: utils.GroupSubEntityAccess,
 				NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+					"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 				},
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroupID, SubGroupName: "Test Subgroup", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+						"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 					}},
 				},
 			}
@@ -1733,7 +1735,7 @@ var _ = Describe("Group Sharing", func() {
 
 			expectedGroup.SubGroups = append(expectedGroup.SubGroups, group.SubGroup{
 				SubGroupID: subGroup2ID, SubGroupName: "Test Subgroup 2", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"node2": {GroupID: parentGroupID, NodeID: "node2", SubGrp1: subGroupID, SubGrp2: subGroup2ID},
+					"node2": {GroupID: parentGroupID, NodeID: "node2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroupID, SubGrp2: subGroup2ID},
 				},
 			})
 			groups, err = group.ListGroupsForUser(rmngContext2, true)
@@ -1746,8 +1748,8 @@ var _ = Describe("Group Sharing", func() {
 
 			// Verify that the parent group is now included in the list
 			expectedGroup.AccessType = utils.GroupSecondaryAccess
-			expectedGroup.NodeGroupEntries["node3"] = &group_node_db.GroupNode{GroupID: parentGroupID, NodeID: "node3"}
-			expectedGroup.NodeGroupEntries["node4"] = &group_node_db.GroupNode{GroupID: parentGroupID, NodeID: "node4"}
+			expectedGroup.NodeGroupEntries["node3"] = &group_node_db.GroupNode{CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, GroupID: parentGroupID, NodeID: "node3"}
+			expectedGroup.NodeGroupEntries["node4"] = &group_node_db.GroupNode{CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, GroupID: parentGroupID, NodeID: "node4"}
 			groups, err = group.ListGroupsForUser(rmngContext2, true)
 			Expect(err).To(BeNil())
 			Expect(groups).To(HaveLen(1))
@@ -1755,7 +1757,7 @@ var _ = Describe("Group Sharing", func() {
 		})
 		It("should correctly return the appropriate groups and subgroups in ListUserAccessibleGroups", func() {
 			// Create a group for testUser2
-			testUser2Group, err := group.CreateGroupForUser(rmngContext2, "Test User 2 Group")
+			testUser2Group, err := group.CreateGroupForUserWithOptions(rmngContext2, "Test User 2 Group", nil)
 			Expect(err).To(BeNil())
 			// Share a subgroup with testUser2
 			ShareAndApproveSubGroup(rmngContext1, rmngContext2, parentGroupID, subGroupID)
@@ -1785,7 +1787,7 @@ var _ = Describe("Group Sharing", func() {
 				ShareAndApproveGroup(rmngContext1, rmngContext2, parentGroupID, utils.GroupPrimaryAccess)
 
 				// Try to share the subgroup - should fail
-				_, err := group.ShareSubGroup(rmngContext1, parentGroupID, subGroupID, testUser2.GetID(), auth.UserInfo{})
+				_, err := group.ShareSubGroupWithTarget(rmngContext1, parentGroupID, subGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
 				Expect(err).To(BeNil())
 
 				// Get the sharing request ID from the TobeSharedUser's context
@@ -1810,7 +1812,7 @@ var _ = Describe("Group Sharing", func() {
 
 				// Verify the same for secondary access
 				ShareAndApproveGroup(rmngContext1, rmngContext3, parentGroupID, utils.GroupSecondaryAccess)
-				_, err = group.ShareSubGroup(rmngContext1, parentGroupID, subGroupID, testUser3.GetID(), auth.UserInfo{})
+				_, err = group.ShareSubGroupWithTarget(rmngContext1, parentGroupID, subGroupID, group.ShareTarget{UserID: testUser3.GetID()}, auth.UserInfo{})
 				Expect(err).To(BeNil())
 				// Get the sharing request ID from the TobeSharedUser's context
 				sharingRequests, err = group.GetMySharingRequests(rmngContext3)
@@ -1867,7 +1869,7 @@ var _ = Describe("Group Sharing", func() {
 				ShareAndApproveGroup(rmngContext1, rmngContext2, parentGroupID, utils.GroupPrimaryAccess)
 
 				// Re-share the same group with the same access type - approval should fail
-				_, err := group.ShareGroup(rmngContext1, parentGroupID, testUser2.GetID(), utils.GroupPrimaryAccess, auth.UserInfo{})
+				_, err := group.ShareGroupWithTarget(rmngContext1, parentGroupID, group.ShareTarget{UserID: testUser2.GetID()}, utils.GroupPrimaryAccess, auth.UserInfo{})
 				Expect(err).To(BeNil())
 
 				sharingRequests, err := group.GetMySharingRequests(rmngContext2)
@@ -1941,7 +1943,7 @@ var _ = Describe("Group Sharing", func() {
 				}))
 
 				// Re-share the SAME subgroup - approval should fail, no duplicate entry
-				_, err := group.ShareSubGroup(rmngContext1, parentGroupID, subGroupID, testUser2.GetID(), auth.UserInfo{})
+				_, err := group.ShareSubGroupWithTarget(rmngContext1, parentGroupID, subGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
 				Expect(err).To(BeNil())
 
 				sharingRequests, err := group.GetMySharingRequests(rmngContext2)
@@ -1975,7 +1977,7 @@ var _ = Describe("Group Sharing", func() {
 
 		BeforeEach(func() {
 			expiryOwner = rmngctx.NewRmngContext(user.NewUser("ex-owner"))
-			g, err := group.CreateGroupForUser(expiryOwner, "House")
+			g, err := group.CreateGroupForUserWithOptions(expiryOwner, "House", nil)
 			Expect(err).To(BeNil())
 			expiryGroupID = g.GroupID
 		})
@@ -1985,7 +1987,7 @@ var _ = Describe("Group Sharing", func() {
 		}
 
 		share := func() string {
-			reqID, err := group.ShareGroup(expiryOwner, expiryGroupID, "ex-invitee", utils.GroupSecondaryAccess, auth.UserInfo{})
+			reqID, err := group.ShareGroupWithTarget(expiryOwner, expiryGroupID, group.ShareTarget{UserID: "ex-invitee"}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			return reqID
 		}
@@ -2047,7 +2049,7 @@ var _ = Describe("Sharing request storage", func() {
 	BeforeEach(func() {
 		test_utils.TestSetup()
 		owner = rmngctx.NewRmngContext(user.NewUser("st-owner"))
-		g, err := group.CreateGroupForUser(owner, "House")
+		g, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
 		Expect(err).To(BeNil())
 		groupID = g.GroupID
 	})
@@ -2126,7 +2128,7 @@ var _ = Describe("ListGroupSharingRequests", func() {
 		subOnly = rmngctx.NewRmngContext(user.NewUser("ls-subonly"))
 		outsider = rmngctx.NewRmngContext(user.NewUser("ls-outsider"))
 
-		g, err := group.CreateGroupForUser(owner, "House")
+		g, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
 		Expect(err).To(BeNil())
 		groupID = g.GroupID
 		sub, err := group.CreateSubGroup(owner, groupID, "Kitchen")
@@ -2185,7 +2187,7 @@ var _ = Describe("ListGroupSharingRequests", func() {
 
 	It("should list a subgroup invite on the group and on that subgroup, but keep whole-group invites off the subgroup list", func() {
 		groupReqID := shareGroup(owner, "ls-invitee")
-		subReqID, err := group.ShareSubGroup(owner, groupID, subGroupID, "ls-invitee2", auth.UserInfo{})
+		subReqID, err := group.ShareSubGroupWithTarget(owner, groupID, subGroupID, group.ShareTarget{UserID: "ls-invitee2"}, auth.UserInfo{})
 		Expect(err).To(BeNil())
 
 		Expect(requestIDs(list(owner, "", ""))).To(ConsistOf(groupReqID, subReqID))
@@ -2215,9 +2217,9 @@ var _ = Describe("ListGroupSharingRequests", func() {
 	})
 
 	It("should never show another group's invites", func() {
-		other, err := group.CreateGroupForUser(outsider, "Other House")
+		other, err := group.CreateGroupForUserWithOptions(outsider, "Other House", nil)
 		Expect(err).To(BeNil())
-		_, err = group.ShareGroup(outsider, other.GroupID, "ls-invitee", utils.GroupSecondaryAccess, auth.UserInfo{})
+		_, err = group.ShareGroupWithTarget(outsider, other.GroupID, group.ShareTarget{UserID: "ls-invitee"}, utils.GroupSecondaryAccess, auth.UserInfo{})
 		Expect(err).To(BeNil())
 		mine := shareGroup(owner, "ls-invitee")
 
@@ -2258,11 +2260,11 @@ var _ = Describe("ListUsersForGroupOrSubGroup", func() {
 
 		// Create a group for testUser1
 		var err error
-		testGroup, err = group.CreateGroupForUser(rmng_context1, "Test Group")
+		testGroup, err = group.CreateGroupForUserWithOptions(rmng_context1, "Test Group", nil)
 		Expect(err).To(BeNil())
 
 		// Create a second group for testUser1
-		testGroup2, err = group.CreateGroupForUser(rmng_context1, "Test Group 2")
+		testGroup2, err = group.CreateGroupForUserWithOptions(rmng_context1, "Test Group 2", nil)
 		Expect(err).To(BeNil())
 
 		// Create subgroups
@@ -2364,7 +2366,7 @@ var _ = Describe("ListUsersForGroupOrSubGroup", func() {
 		// Create a new group for this test
 		testUser4 := user.NewUser("test-user-4")
 		rmng_context4 := rmngctx.NewRmngContext(testUser4)
-		newGroup, err := group.CreateGroupForUser(rmng_context1, "Test Group 3")
+		newGroup, err := group.CreateGroupForUserWithOptions(rmng_context1, "Test Group 3", nil)
 		Expect(err).To(BeNil())
 
 		// Share with testUser2 (primary access) and testUser4 (secondary access)
@@ -2440,12 +2442,12 @@ var _ = Describe("RemoveNode (Disassociation)", func() {
 		rmng_context2 = rmngctx.NewRmngContext(testUser2)
 
 		var err error
-		testGroup, err = group.CreateGroupForUser(rmng_context1, "Test Group")
+		testGroup, err = group.CreateGroupForUserWithOptions(rmng_context1, "Test Group", nil)
 		Expect(err).To(BeNil())
 
 		// Add a node to the group
 		rmng_context1.SetAllow(utils.NodeAll, "node1")
-		_, err = group.AddNode(rmng_context1, testGroup.GroupID, "node1", nil)
+		_, err = group.AddNode(rmng_context1, testGroup.GroupID, "node1", group_node_db.MQTTNode)
 		Expect(err).To(BeNil())
 		test_utils.AssertNodeInGroup(testGroup.GroupID, "node1")
 	})
@@ -2491,7 +2493,7 @@ var _ = Describe("DeleteGroup", func() {
 		rmng_context2 = rmngctx.NewRmngContext(testUser2)
 
 		var err error
-		testGroup, err = group.CreateGroupForUser(rmng_context1, "Delete Test Group")
+		testGroup, err = group.CreateGroupForUserWithOptions(rmng_context1, "Delete Test Group", nil)
 		Expect(err).To(BeNil())
 	})
 
@@ -2542,7 +2544,7 @@ var _ = Describe("DeleteGroup", func() {
 
 func ShareAndApproveGroup(SharingUser *rmngctx.RmngContext, TobeSharedUser *rmngctx.RmngContext, groupID string, accessType utils.GroupAccessType) {
 	// Share the group from the sharing user's context
-	_, err := group.ShareGroup(SharingUser, groupID, TobeSharedUser.GetID(), accessType, auth.UserInfo{})
+	_, err := group.ShareGroupWithTarget(SharingUser, groupID, group.ShareTarget{UserID: TobeSharedUser.GetID()}, accessType, auth.UserInfo{})
 	Expect(err).To(BeNil())
 
 	// Get the sharing request ID from the TobeSharedUser's context
@@ -2559,7 +2561,7 @@ func ShareAndApproveGroup(SharingUser *rmngctx.RmngContext, TobeSharedUser *rmng
 // ShareAndApproveSubGroup shares a sub-group from the sharing user's context and approves the sharing request from the TobeSharedUser's context
 func ShareAndApproveSubGroup(SharingUser *rmngctx.RmngContext, TobeSharedUser *rmngctx.RmngContext, parentGroupID, subGroupID string) {
 	// Share the sub-group from the sharing user's context
-	_, err := group.ShareSubGroup(SharingUser, parentGroupID, subGroupID, TobeSharedUser.GetID(), auth.UserInfo{})
+	_, err := group.ShareSubGroupWithTarget(SharingUser, parentGroupID, subGroupID, group.ShareTarget{UserID: TobeSharedUser.GetID()}, auth.UserInfo{})
 	Expect(err).To(BeNil())
 
 	// Get the sharing request ID from the TobeSharedUser's context
@@ -2667,7 +2669,7 @@ var _ = Describe("Matter Capability OnUserExitGroup", func() {
 
 		It("should not increment CAT ID for non-matter groups", func() {
 			// Create regular group (no Matter capability)
-			regularGroup, err := group.CreateGroupForUser(rmngContext1, "Regular Test Group")
+			regularGroup, err := group.CreateGroupForUserWithOptions(rmngContext1, "Regular Test Group", nil)
 			Expect(err).To(BeNil())
 			Expect(regularGroup).NotTo(BeNil())
 
@@ -2752,7 +2754,7 @@ var _ = Describe("unshare capability hook ordering", func() {
 		ctxOwner = rmngctx.NewRmngContext(owner)
 
 		g, err := group.CreateGroupForUserWithOptions(ctxOwner, "Fabric",
-			&group.CreateGroupOptions{Capabilities: []string{group.MatterCapabilityName}})
+			&group.CreateGroupOptions{Capabilities: []string{transport.TransportMatter}})
 		Expect(err).To(BeNil())
 		groupID = g.GroupID
 	})
@@ -2838,7 +2840,7 @@ var _ = Describe("Matter fabric access", func() {
 		ctxOwner = rmngctx.NewRmngContext(owner)
 
 		g, err := group.CreateGroupForUserWithOptions(ctxOwner, "Fabric",
-			&group.CreateGroupOptions{Capabilities: []string{group.MatterCapabilityName}})
+			&group.CreateGroupOptions{Capabilities: []string{transport.TransportMatter}})
 		Expect(err).To(BeNil())
 		groupID = g.GroupID
 
@@ -2886,7 +2888,7 @@ var _ = Describe("Matter fabric access", func() {
 		})
 
 		It("still rejects a group without the matter capability", func() {
-			plain, err := group.CreateGroupForUser(ctxOwner, "Plain")
+			plain, err := group.CreateGroupForUserWithOptions(ctxOwner, "Plain", nil)
 			Expect(err).To(BeNil())
 			_, err = group.LoadMatterGroupFromGrpID(freshCtx(owner), plain.GroupID)
 			Expect(err).To(MatchError(ContainSubstring("Matter capability")))
@@ -2899,7 +2901,7 @@ var _ = Describe("Matter fabric access", func() {
 			groups, err := group.ListGroupsForUser(freshCtx(u), false)
 			Expect(err).To(BeNil())
 			Expect(groups).To(HaveLen(1))
-			return groups[0].CapabilityData[group.MatterCapabilityName]
+			return groups[0].CapabilityData[transport.TransportMatter]
 		}
 
 		It("withholds the fabric material from a subgroup-only member", func() {
@@ -2912,7 +2914,7 @@ var _ = Describe("Matter fabric access", func() {
 			ShareAndApproveSubGroup(ctxOwner, freshCtx(subMember), groupID, subID)
 			groups, err := group.ListGroupsForUser(freshCtx(subMember), false)
 			Expect(err).To(BeNil())
-			Expect(groups[0].Capabilities).To(ContainElement(group.MatterCapabilityName))
+			Expect(groups[0].Capabilities).To(ContainElement(transport.TransportMatter))
 		})
 
 		It("still gives the owner the fabric material", func() {
@@ -2926,5 +2928,69 @@ var _ = Describe("Matter fabric access", func() {
 			ShareAndApproveGroup(ctxOwner, freshCtx(secondary), groupID, utils.GroupSecondaryAccess)
 			Expect(fabricDataFor(secondary)).ToNot(BeEmpty())
 		})
+	})
+})
+
+var _ = Describe("AddNode into the group the node is already in", func() {
+	const nodeID = "node-resync"
+	var (
+		ctx *rmngctx.RmngContext
+		grp *group.Group
+	)
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		ctx = rmngctx.NewRmngContext(user.NewUser("resync-user"))
+		ctx.SetAllow(utils.NodeAll, nodeID)
+		var err error
+		grp, err = group.CreateGroupForUserWithOptions(ctx, "Resync Group", nil)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = group.AddNode(ctx, grp.GroupID, nodeID, group_node_db.MQTTNode)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	row := func() *group_node_db.GroupNode {
+		row, err := group_node_db.NewGroupNodeDB(ctx).GetGroupNode(grp.GroupID, nodeID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(row).NotTo(BeNil())
+		return row
+	}
+
+	It("rewrites the row when the node came back as another kind of device", func() {
+		old, err := group.AddNode(ctx, grp.GroupID, nodeID, group_node_db.PluginNode("addon", false))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(old.Group).To(Equal(grp.GroupID))
+		Expect(row().ToNodeTransports()).To(Equal(group_node_db.PluginNode("addon", false)))
+	})
+
+	It("keeps a device on the fabric when it re-verifies on its own session", func() {
+		_, err := group.AddNode(ctx, grp.GroupID, nodeID, group_node_db.MQTTMatterNode)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = group.AddNode(ctx, grp.GroupID, nodeID, group_node_db.MQTTNode)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(row().ToNodeTransports()).To(Equal(group_node_db.MQTTMatterNode))
+	})
+
+	It("refuses a caller without access to the node and leaves the row as it was", func() {
+		before := *row()
+		stranger := rmngctx.NewRmngContext(user.NewUser("stranger"))
+		err := group_node_db.NewGroupNodeDB(stranger).SyncNodeTransports(&group_node_db.GroupNode{GroupID: grp.GroupID, NodeID: nodeID}, group_node_db.MQTTMatterNode, nil)
+		Expect(err).To(HaveOccurred())
+		Expect(*row()).To(Equal(before))
+	})
+
+	It("leaves the row as it is on a Wi-Fi reconfiguration", func() {
+		before := *row()
+		_, err := group.AddNode(ctx, grp.GroupID, nodeID, group_node_db.MQTTNode)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*row()).To(Equal(before))
+	})
+	It("rewrites a legacy row under the new names when the node is placed again", func() {
+		test_utils.ManuallyAddLegacyNodeToGroup(context.Background(), grp.GroupID, nodeID, "rmng", "bridge")
+		_, err := group.AddNode(ctx, grp.GroupID, nodeID, group_node_db.MQTTNode)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(row().CloudTransport).To(Equal("mqtt"))
+		Expect(row().Transports).To(Equal([]string{"mqtt"}))
+		Expect(row().LegacyNamed()).To(BeFalse())
 	})
 })

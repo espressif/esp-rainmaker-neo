@@ -33,7 +33,7 @@ from test.itest.conftest import (
 
 @pytest.fixture
 def kvs_device(test_user1):
-    """Register a device with capabilities=["kvs"], associate it with a group, and yield.
+    """Register a device with services=["kvs"], associate it with a group, and yield.
 
     The registration Lambda creates the signaling channel and attaches rmng-node-video-policy.
     """
@@ -42,7 +42,7 @@ def kvs_device(test_user1):
     thing_name = f"test-kvs-{uuid.uuid4().hex[:8]}"
     private_key_pem, cert_pem = generate_key_and_cert(thing_name, 'rsa')
     device = Device(thing_name, private_key_pem, cert_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
-    device.register_test_node(capabilities=["kvs"], caller_identity=node_registrar_identity())
+    device.register_test_node(services=["kvs"], caller_identity=node_registrar_identity())
 
     user = test_user1
     group_api = Group(user)
@@ -155,17 +155,17 @@ def test_device_cross_device_isolation(kvs_device, session_valid_device_rsa):
 
 
 # ---------------------------------------------------------------------------
-# Negative test: device without KVS capability
+# Negative test: device without the KVS service
 # ---------------------------------------------------------------------------
 
-def test_device_without_kvs_capability_denied(bare_device):
-    """Device registered without capabilities=["kvs"] cannot get KVS credentials.
+def test_device_without_kvs_service_denied(bare_device):
+    """Device registered without services=["kvs"] cannot get KVS credentials.
 
     The IoT Credential Provider should return non-200 because the rmng-node-video-policy
     is not attached to the device's certificate.
     """
-    # Register a device WITHOUT capabilities (no rmng-node-video-policy attached)
-    device = bare_device(thing_name=f"test-no-kvs-cap-{uuid.uuid4().hex[:8]}", capabilities=None)  # No KVS capability
+    # Register a device WITHOUT services (no rmng-node-video-policy attached)
+    device = bare_device(thing_name=f"test-no-kvs-cap-{uuid.uuid4().hex[:8]}", services=None)  # No KVS service
 
     try:
         with tempfile.NamedTemporaryFile(mode='w', suffix='.pem', delete=False) as cert_file:
@@ -189,7 +189,7 @@ def test_device_without_kvs_capability_denied(bare_device):
 
             # Should fail — device doesn't have rmng-node-video-policy attached
             assert response.status_code != 200, (
-                f"Expected credential provider to deny access for device without KVS capability, "
+                f"Expected credential provider to deny access for device without the KVS service, "
                 f"but got status {response.status_code}"
             )
         finally:

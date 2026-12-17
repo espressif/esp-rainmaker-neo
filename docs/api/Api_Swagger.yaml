@@ -114,6 +114,13 @@ tags:
       deployment's claiming CA. Present only on deployments that enable claiming
       (indicated by the rmng-claim-core AssistedClaiming output being present in
       the published outputs).
+  - name: Amazon Sidewalk
+    description:
+      Onboarding for devices that reach the cloud over Amazon Sidewalk rather
+      than a network of their own - claim a device, which assigns its node ID
+      and mints its Sidewalk credentials in one call. Present only on
+      deployments that enable Sidewalk (indicated by the rmng-sidewalk-core
+      Sidewalk output being present in the published outputs).
   # --- Admin surface below ---
   - name: Node Administration
     description:
@@ -326,6 +333,9 @@ paths:
                 missingCSR:
                   value:
                     message: "Missing CSR for Matter group"
+                invalidCertificate:
+                  value:
+                    message: "The node's certificate is invalid"
         "401":
           description: Invalid challenge response or user ID mismatch
           content:
@@ -367,6 +377,14 @@ paths:
                 groupAddError:
                   value:
                     message: "Failed to add node to new group"
+        "503":
+          description: |
+            The node changed while it was being added, or it is in the group but its
+            plugin transport could not be told. The request is kept; repeat it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/groups/{groupId}/node-assoc-requests/{requestId}/confirm:
     post:
@@ -397,22 +415,19 @@ paths:
             schema:
               type: object
               properties:
-                capabilities:
-                  type: array
-                  items:
-                    type: string
-                  description: List of capabilities to enable for the node
+                cloud_transport:
+                  type: string
+                  description: >
+                    The module that reaches the node, for a module whose nodes are set
+                    at association. Omit it for every other node: a pure Matter node is
+                    stored with cloud_transport "matter_bridge", a registered RainMaker device
+                    with "mqtt", and both get "matter" in transports. No module is in
+                    core, so no value is listed; an enterprise add-on module adds its own.
             examples:
-              withCapabilities:
-                summary: "Confirm with capabilities"
+              withoutCloudTransport:
+                summary: "Confirm a node on the group's Matter fabric"
                 description: |
-                  Confirms the node association and invokes capability lambdas for each requested capability.
-                value:
-                  capabilities: ["custom_cap"]
-              withoutCapabilities:
-                summary: "Confirm without capabilities"
-                description: |
-                  Confirms the node association without invoking any capability lambdas.
+                  A registered RainMaker device is listed with cloud_transport "mqtt" and transports ["mqtt", "matter"]; a pure Matter device with cloud_transport "matter_bridge" and transports ["matter_bridge", "matter"].
                 value: {}
       responses:
         "200":
@@ -437,6 +452,13 @@ paths:
                 groupIdMismatch:
                   value:
                     message: "Group ID mismatch"
+                invalidBody:
+                  value:
+                    message: "Invalid request body"
+                unknownCloudTransport:
+                  summary: cloud_transport names no module deployed here, a built-in transport, or matter
+                  value:
+                    message: "cloud_transport is not available on this deployment"
         "401":
           description: User ID mismatch
           content:
@@ -447,8 +469,10 @@ paths:
                 message: "User ID mismatch"
         "403":
           description: |
-            The caller cannot add nodes to this group. Only members with primary access can associate a node.
-            The association request is consumed and the node stays in its current group.
+            The caller cannot add nodes to this group (only members with primary access can associate a node),
+            or the node is already on another plugin's transport.
+            In the first case the association request is consumed and the node stays in its current group;
+            in the second the request is kept.
           content:
             application/json:
               schema:
@@ -457,6 +481,9 @@ paths:
                 insufficientPermissions:
                   value:
                     message: "Insufficient permissions for this group"
+                otherPlugin:
+                  value:
+                    message: "This node is on another plugin's transport, or has a role"
         "500":
           description: Internal server error
           content:
@@ -470,11 +497,31 @@ paths:
                 confirmError:
                   value:
                     message: "Failed to confirm node association"
+        "503":
+          description: |
+            The node changed while it was being confirmed, or it is in the group but its
+            plugin transport could not be told. The association request is kept; retry with
+            the same request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                nodeChanged:
+                  value:
+                    message: "The node changed while it was being confirmed; retry"
+                pluginNotTold:
+                  value:
+                    message: "The node is in the group but its plugin transport could not be told; repeat the request"
 
   /v1/assumed-roles:
     post:
-      summary: Assume IoT user role
+      summary: Assume IoT user role (deprecated)
+      deprecated: true
       description: |
+        **Deprecated:** use `/v1/groups/{groupId}/assumed-roles` or
+        `/v1/groups/{groupId}/subgroups/{subGroupId}/assumed-roles` instead.
+
         Assumes an IoT user role for the authenticated caller. The caller is identified
         via the SigV4-signed request; no AWS credentials need to be passed in the body.
 
@@ -483,7 +530,7 @@ paths:
 
         **Scoped Flow:**
         Because this route encodes every accessible group into one STS session policy, a caller
-        with more than ~4 groups cannot be served at all (500). Callers in that position — and any
+        with more than 5 full-access groups or 4 shared subgroups cannot be served at all (500). Callers in that position — and any
         client that only needs one group — should use the scoped variants
         `/v1/groups/{groupId}/assumed-roles` or `/v1/groups/{groupId}/subgroups/{subGroupId}/assumed-roles`,
         which encode a single group at a constant size.
@@ -711,12 +758,18 @@ paths:
 
   /v1/groups/{groupId}/nodes/{nodeId}/assumed-roles:
     post:
-      summary: Assume role for per-node S3/KVS access
+      summary: Assume role for per-node S3/KVS/params access
       description: |
         Returns temporary credentials scoped to a single node for the requested
-        services (S3 and/or KVS). The response contains ONLY the listed service
-        permissions — no IoT/MQTT statements — keeping the STS session policy a
-        constant size regardless of how many nodes the user can access.
+        services (S3, KVS and/or params). The response contains ONLY the listed service
+        permissions, keeping the STS session policy a constant size regardless of
+        how many nodes the user can access.
+
+        `params` lets the app write and read back the node's params shadow in this
+        group (`$aws/things/{nodeId}/shadow/name/params-{groupId}*/update` and `/get`),
+        for a node that cannot report its own params, such as an Amazon Sidewalk device.
+        Only the group's primary user can request it, and it is refused for a node that
+        reports its own params, such as a Wi-Fi node.
 
         The caller is identified via the SigV4-signed request. Access is granted
         when the node belongs to the path group AND the caller has access to that
@@ -748,6 +801,10 @@ paths:
                 summary: S3 and KVS credentials for one node
                 value:
                   services: ["s3", "kvs"]
+              Params:
+                summary: Write a Sidewalk node's params shadow
+                value:
+                  services: ["params"]
       responses:
         "200":
           description: Successful response with new credentials
@@ -774,7 +831,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: The node is not in this group, or the caller cannot reach it (no grant on the group, or only shared subgroups the node is not in).
+          description: The node is not in this group, or the caller cannot reach it (no grant on the group, or only shared subgroups the node is not in). For params, also when the caller is not the group's primary user, or the node reports its own params.
           content:
             application/json:
               schema:
@@ -925,6 +982,101 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /v1/sidewalk/claim:
+    post:
+      # Deployed only when Amazon Sidewalk is enabled. Machine-readable marker
+      # for doc tooling; availability = presence of the rmng-sidewalk-core
+      # Sidewalk output in the published outputs.
+      x-feature-flag: sidewalk
+      summary: Claim a Sidewalk device
+      description: |
+        Creates the node for a Sidewalk device and returns its node ID, its
+        Sidewalk credentials for the phone app to write to the device over
+        Bluetooth, and a certificate the claiming CA issued for the device's
+        P-256 key with the CA certificate, as `POST /v1/claim/verify` returns.
+
+        Idempotent per {MAC, caller}: a repeat returns the same node and
+        device, repacked, with a new certificate that replaces the node's
+        others. Another caller claiming the same MAC gets a node of their own.
+
+        A device this caller claimed over Wi-Fi becomes a Sidewalk node in
+        place, keeping its node ID and group; associate it again afterwards.
+
+        A new node uses a slot of the caller's lifetime claiming allowance,
+        shared with Wi-Fi claiming.
+
+        Available only where the rmng-sidewalk-core `Sidewalk` output is in
+        the published outputs; otherwise the route does not exist.
+      tags:
+        - Amazon Sidewalk
+      security:
+        - sigv4: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SidewalkClaimRequest"
+      responses:
+        "200":
+          description: Node claimed, or the existing node and device returned, with a new certificate
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SidewalkClaimResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Claiming is not enabled on this deployment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: |
+            The caller has no claiming allowance left, or the node for this
+            device is of another kind, such as a bridge or a node on another
+            module transport, and cannot become a Sidewalk node. A node registered
+            over Wi-Fi that is refused keeps working over Wi-Fi.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: |
+            The Sidewalk service failed to create the device or return its
+            credentials. Retrying is safe: a device already created is reused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: |
+            The Sidewalk service is throttling. Retry after a short back-off:
+            nothing was minted that a retry would mint again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: |
+            Sidewalk is not ready on this deployment, or a concurrent claim of
+            the same device changed the node. Retry shortly.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: |
+            The claim could not be completed because of a server fault. Retrying
+            is safe.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /v1/claim/verify:
     post:
       # Deployed only when assisted claiming is enabled. Machine-readable marker
@@ -938,8 +1090,8 @@ paths:
 
         The CSR contributes only its public key; its subject is discarded and
         the certificate Common Name is rebuilt from the reservation, so the
-        caller cannot influence the identity it receives. `capabilities` must
-        be re-supplied on a re-claim, since they are applied to the new
+        caller cannot influence the identity it receives. `services` and `roles`
+        must be re-supplied on a re-claim, since they are applied to the new
         certificate; tags are never accepted from the request.
 
         Available only on deployments with assisted claiming enabled; check for
@@ -1035,7 +1187,7 @@ paths:
                 $ref: "#/components/schemas/ListGroupsResponse"
               examples:
                 nonMatterGroups:
-                  summary: Groups without Matter capability
+                  summary: Groups without the Matter transport
                   value:
                     groups:
                       - group_id: "grp_abc123"
@@ -1050,7 +1202,7 @@ paths:
                             node_ids:
                               - "MySmartLight01"
                 matterEnabledGroups:
-                  summary: Groups with Matter capability
+                  summary: Groups with the Matter transport
                   value:
                     groups:
                       - group_id: "grp_abc123"
@@ -1079,8 +1231,8 @@ paths:
                           ipk: "0123456789ABCDEF0123456789ABCDEF"
                           group_cat_id_admin: "01000001"
                           group_cat_id_operate: "06000001"
-                groupsWithCapabilities:
-                  summary: Groups with node capabilities
+                groupsWithNodeTransports:
+                  summary: Groups with each node's transports and roles
                   value:
                     groups:
                       - group_id: "grp_abc123"
@@ -1089,19 +1241,23 @@ paths:
                         node_ids:
                           - "node1"
                           - "node2"
+                          - "node3"
                         node_details:
                           node1:
-                            capabilities: ["rmng", "matter", "custom_cap"]
-                            capability_details:
-                              custom_cap:
-                                endpoint_id: "de152ff2-f070-4d0e-94da-770828b1770f"
-                              matter:
-                                matter_node_id: "B2C3D4E5F6071829"
+                            cloud_transport: "sidewalk"
+                            transports: ["sidewalk"]
+                            roles: []
                           node2:
-                            capabilities: ["matter"]
-                            capability_details:
+                            cloud_transport: "matter_bridge"
+                            transports: ["matter_bridge", "matter"]
+                            roles: []
+                            transport_details:
                               matter:
-                                matter_node_id: "B2C3D4E5F6071829"
+                                matter_node_id: "C3D4E5F607182930"
+                          node3:
+                            cloud_transport: "mqtt"
+                            transports: ["mqtt"]
+                            roles: ["bridge", "controller"]
                         subgroups:
                           - subgroup_id: "sub1"
                             subgroup_name: "Corner Lights"
@@ -1150,7 +1306,7 @@ paths:
     get:
       summary: Get a group
       description: |
-        Returns one group with its node ids, subgroups and per-node capability details.
+        Returns one group with its node ids, subgroups and each node's transports and roles.
 
         Unlike `GET /v1/groups`, which lists the groups the caller is a member of, this endpoint is
         group-keyed: the group is resolved from the path. That lets a group-scoped principal holding
@@ -1619,7 +1775,7 @@ paths:
           required: true
           schema:
             type: string
-          description: The ID of the group (must have Matter capability)
+          description: The ID of the group (must have the Matter transport)
       requestBody:
         required: true
         content:
@@ -1739,17 +1895,19 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
     put:
-      summary: Update node configuration (pure Matter nodes only)
+      summary: Update node configuration (nodes that cannot publish their own)
       description: |
-        Writes the configuration for a pure Matter node. Pure Matter nodes have no
-        RainMaker firmware to publish their own config, so the app is the only source
-        of it and supplies a complete `NodeConfig` (`data_model: "default"` with
-        `devices` derived from the node's Matter endpoints), which is stored verbatim.
+        Writes the configuration for a node that cannot publish its own: a pure Matter
+        node, or a module node whose transport lets the app write it, such as an
+        Amazon Sidewalk device. The app is the only source of it and supplies a complete
+        `NodeConfig` (`data_model: "default"` with `devices`): for a pure Matter node,
+        derived from its Matter endpoints; for a module node, the config the app read from
+        the device at setup. It is stored verbatim.
 
-        This is permitted only for pure Matter nodes - those tagged with the `matter`
-        capability and not the `rmng` capability. It is rejected for RainMaker devices
-        (including Matter-fabric-joined RainMaker devices), whose config is written only
-        by the device firmware.
+        It is rejected for RainMaker devices (including Matter-fabric-joined RainMaker
+        devices), whose config is written only by the device firmware. The node must be in
+        the group named in the path; only the group's primary user can write a module
+        node's config, so a secondary user or a subgroup share is refused.
       tags:
         - Node Configuration
       security:
@@ -1798,20 +1956,38 @@ paths:
               schema:
                 $ref: "#/components/schemas/SuccessResponse"
         "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          description: |
-            The node is not a pure Matter node, or the caller lacks access to it.
+          description: The body is not JSON. Nothing is stored.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
               example:
-                message: "config write is only allowed for pure Matter nodes"
+                message: "Invalid request payload"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: |
+            The node publishes its own config, is not in the group, or the caller lacks the
+            access the write needs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                notWritable:
+                  value:
+                    message: "config write is only allowed for a node whose transport lets the app write it"
+                subgroupShare:
+                  value:
+                    message: "Only the group's primary user can write this node's config"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          description: |
+            The config is stored but the module's hook could not be invoked. Repeat the whole
+            request; every step is idempotent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       summary: Delete node configuration (Not Allowed)
       description: |
@@ -4661,12 +4837,13 @@ components:
           minItems: 1
           items:
             type: string
-            enum: [s3, kvs]
+            enum: [s3, kvs, params]
           description: |
             Services to scope the returned credentials to, for the single node in the path.
             - "s3": S3 permissions scoped to node-data/{nodeId}/* for that node.
             - "kvs": KVS viewer permissions scoped to channel/rmng-v1-{nodeId}/* for that node.
-            The response contains ONLY the listed service permissions — no IoT/MQTT statements.
+            - "params": MQTT permissions to connect as the caller and to update, get and receive that node's params shadow in this group. Only for the group's primary user, and only for a node that cannot report its own params, such as a Sidewalk device.
+            The response contains ONLY the listed service permissions; "s3" and "kvs" carry no IoT/MQTT statements.
 
     AssumeRoleResponse:
       type: object
@@ -4753,6 +4930,49 @@ components:
             hexadecimal characters.
           example: "AA:BB:CC:DD:EE:FF"
 
+    SidewalkClaimRequest:
+      type: object
+      required:
+        - mac_addr
+      properties:
+        mac_addr:
+          type: string
+          description: |
+            Device MAC address. Separators (`:`, `-`, `.`) are stripped and the
+            value upper-cased; the normalized result must be 12 or 16
+            hexadecimal characters. Same spelling and same normalization as
+            assisted claiming.
+          example: "AA:BB:CC:DD:EE:FF"
+
+    SidewalkClaimResponse:
+      type: object
+      properties:
+        node_id:
+          type: string
+          description: |
+            Cloud-assigned node ID, a canonical RFC 4122 version-4 UUID
+            (hyphenated lowercase). Once the node is in a group, `GET /v1/groups`
+            lists it with `cloud_transport` `sidewalk`.
+          example: "7d3c1e9a-5b2f-4a6d-8e0c-9f1b3a5d7c2e"
+        mfg_binary_b64:
+          type: string
+          description: |
+            The manufacturing store the device's Sidewalk layer reads at
+            start-up, base64-encoded. Decode it and write the raw bytes to the
+            device. It holds the device's serial number and private keys, so it
+            is the device's identity and is never shared between owners.
+        certificate:
+          type: string
+          description: |
+            PEM-encoded certificate signed by the claiming CA for the device's
+            Sidewalk P-256 public key. Its Common Name is the node ID and its
+            subject names the transport, `sidewalk`. It is public material.
+        ca_certificate:
+          type: string
+          description: |
+            PEM-encoded certificate of the current claiming CA, which issued
+            `certificate`.
+
     ClaimInitiateResponse:
       type: object
       properties:
@@ -4786,17 +5006,36 @@ components:
           example:
             "-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE
             REQUEST-----"
-        capabilities:
+        services:
           type: array
           items:
             type: string
+            enum: [s3, kvs]
           description: |
-            Optional capabilities to apply to the issued certificate's policy
-            ("s3", "kvs", "bridge", "controller"). Accepts the same values as node
-            registration. Must be re-supplied on a re-claim, since they are
-            applied to the new certificate. "bridge" is rejected with 400 when the
-            optional bridge stack is not deployed.
+            Optional AWS services the issued certificate may use: "s3" for file
+            access, "kvs" for video streaming. Must be re-supplied on a re-claim,
+            since they are applied to the new certificate.
           example: ["s3"]
+        roles:
+          type: array
+          items:
+            type: string
+            enum: [bridge, controller]
+          description: |
+            Optional roles the node serves ("bridge", "controller"); each role's
+            module attaches its policy. Must be re-supplied on a re-claim. A role
+            whose module is not deployed is rejected with 400.
+          example: ["controller"]
+        capabilities:
+          type: array
+          deprecated: true
+          items:
+            type: string
+            enum: [s3, kvs, bridge, controller]
+          description: |
+            Services and roles in one list, as firmware that predates `services`
+            and `roles` sends them. Still accepted: "s3" and "kvs" are read as
+            services, every other entry as a role.
 
     ClaimVerifyResponse:
       type: object
@@ -4942,7 +5181,7 @@ components:
           type: string
           description: The unique identifier for the created group
         matter:
-          $ref: "#/components/schemas/MatterCapabilityResponse"
+          $ref: "#/components/schemas/MatterTransportResponse"
         message:
           type: string
 
@@ -4957,18 +5196,19 @@ components:
           minItems: 1
           items:
             type: string
+            enum: [matter]
           example: ["matter"]
 
     AddGroupCapabilitiesResponse:
       type: object
       properties:
         matter:
-          $ref: "#/components/schemas/MatterCapabilityResponse"
+          $ref: "#/components/schemas/MatterTransportResponse"
 
-    MatterCapabilityResponse:
+    MatterTransportResponse:
       type: object
       description:
-        Matter fabric capability data (present when group has matter capability)
+        Matter fabric data (present when the group has the matter transport)
       properties:
         fabric_id:
           type: string
@@ -5111,47 +5351,70 @@ components:
           description: List of node IDs associated with this group
         node_details:
           type: object
-          description: Capability information for nodes in the group
+          description: Each node's transports and roles
           additionalProperties:
-            $ref: "#/components/schemas/NodeCapabilityInfo"
+            $ref: "#/components/schemas/NodeTransportInfo"
         subgroups:
           type: array
           items:
             $ref: "#/components/schemas/SubGroupInfo"
         matter:
-          $ref: "#/components/schemas/MatterCapabilityResponse"
+          $ref: "#/components/schemas/MatterTransportResponse"
         message:
           type: string
 
-    NodeCapabilityInfo:
+    NodeTransportInfo:
       type: object
+      required: [transports, roles]
       properties:
-        capabilities:
+        cloud_transport:
+          type: string
+          description: >
+            How the cloud reaches the node: "mqtt" for a node on its own session,
+            "bridge" for a bridge's child, "matter_bridge" for a pure Matter node, or the
+            name of its module (for example "sidewalk"). Always the first entry of
+            `transports`. An add-on may add its own name, so treat an unknown one as a transport this client does not handle.
+          example: mqtt
+        transports:
           type: array
           description: >
-            Capability names for this node. "rmng" denotes a RainMaker node and
-            is present for every node except pure Matter nodes; "matter" denotes
-            a node on the group's Matter fabric; other names are feature
-            capabilities.
+            Every way the node can be reached: its cloud transport, then "matter"
+            for a node on the group's Matter fabric. An add-on may add its own name, so treat an unknown one as a transport this client does not handle.
           items:
             type: string
-            enum:
-              - rmng
-              - matter
-              - custom_cap
-          example: ["rmng", "matter"]
-        capability_details:
+          example: ["mqtt", "matter"]
+        roles:
+          type: array
+          description: What the node does for other nodes, such as "bridge" or "controller". Empty for most nodes.
+          items:
+            type: string
+            enum: [bridge, controller]
+          example: []
+        transport_details:
           type: object
-          description: Map of capability name to its detailed data.
+          description: Per-transport data, keyed by transport name.
           additionalProperties:
             type: object
           example:
-            custom_cap:
-              endpoint_id: "de152ff2-f070-4d0e-94da-770828b1770f"
             matter:
               matter_node_id: "B2C3D4E5F6071829"
-        message:
-          type: string
+        capabilities:
+          type: array
+          deprecated: true
+          description: >
+            `transports` under the name apps of the previous release read, with
+            "mqtt" listed as "rmng" and "matter_bridge" left out. Use `transports`. An add-on may add its own name, so treat an unknown one as a transport this client does not handle.
+          items:
+            type: string
+          example: ["rmng", "matter"]
+        capability_details:
+          type: object
+          deprecated: true
+          description: >
+            `transport_details` under the name apps of the previous release read,
+            keyed as `capabilities`. Use `transport_details`.
+          additionalProperties:
+            type: object
 
     SubGroupInfo:
       type: object
@@ -6469,19 +6732,32 @@ components:
           items:
             type: string
           description: List of tags to associate with the node.
-        capabilities:
+        services:
           type: array
           items:
             type: string
-            enum: [s3, kvs, bridge, controller]
+            enum: [s3, kvs]
           description: |
-            Optional list of device capabilities to enable during registration.
+            Optional AWS services the certificate may use.
             - "s3": Attaches DeviceFilePolicy for S3 file access via IoT Credential Provider.
             - "kvs": Attaches DeviceVideoPolicy for KVS streaming via IoT Credential Provider.
-            - "bridge": Attaches the bridge policy and marks the node as a bridge; returns 400 when the optional bridge stack is not deployed.
-            - "controller": Attaches the controller policy, making the node a RainMaker Neo Controller that
-              can read and control the other nodes in its group.
-            If omitted, only the DefaultThingPolicy (MQTT/shadow) is attached.
+        roles:
+          type: array
+          items:
+            type: string
+            enum: [bridge, controller]
+          description: |
+            Optional roles the node serves; each role's module attaches its policy.
+            - "bridge": Attaches the bridge policy; returns 400 when the optional bridge stack is not deployed.
+            - "controller": Attaches the controller policy, making the node a RainMaker Neo Controller that can read and control the other nodes in its group.
+            If neither is given, only the DefaultThingPolicy (MQTT/shadow) is attached.
+        capabilities:
+          type: array
+          deprecated: true
+          items:
+            type: string
+            enum: [s3, kvs, bridge, controller]
+          description: Services and roles in one list, the name they replaced; still accepted.
 
     RegisterSingleNodeResponse:
       type: object
@@ -6516,19 +6792,32 @@ components:
           items:
             type: string
           description: List of tags to associate with ALL nodes.
-        capabilities:
+        services:
           type: array
           items:
             type: string
-            enum: [s3, kvs, bridge, controller]
+            enum: [s3, kvs]
           description: |
-            Optional list of device capabilities to enable for ALL nodes.
+            Optional AWS services for ALL nodes the certificate may use.
             - "s3": Attaches DeviceFilePolicy for S3 file access via IoT Credential Provider.
             - "kvs": Attaches DeviceVideoPolicy for KVS streaming via IoT Credential Provider.
-            - "bridge": Attaches the bridge policy and marks the node as a bridge; a node fails registration when the optional bridge stack is not deployed.
-            - "controller": Attaches the controller policy to every node in the job. Register
-              controllers in their own batch, since the list applies to the whole CSV.
-            If omitted, only the DefaultThingPolicy (MQTT/shadow) is attached.
+        roles:
+          type: array
+          items:
+            type: string
+            enum: [bridge, controller]
+          description: |
+            Optional roles for ALL nodes the node serves; each role's module attaches its policy.
+            - "bridge": Attaches the bridge policy; a node fails registration when the optional bridge stack is not deployed.
+            - "controller": Attaches the controller policy, making the node a RainMaker Neo Controller that can read and control the other nodes in its group. Register controllers in their own batch, since the list applies to the whole CSV.
+            If neither is given, only the DefaultThingPolicy (MQTT/shadow) is attached.
+        capabilities:
+          type: array
+          deprecated: true
+          items:
+            type: string
+            enum: [s3, kvs, bridge, controller]
+          description: Services and roles in one list, the name they replaced; still accepted.
 
     RegisterBulkNodesResponse:
       type: object

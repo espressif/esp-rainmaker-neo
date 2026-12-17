@@ -45,7 +45,7 @@ from test.itest.conftest import (
     connect_device_with_retry,
     publish_add_child,
     rmng_outputs,
-    stored_node_type,
+    stored_roles,
 )
 
 # Claiming configuration the suite bootstraps with, via the admin admin API
@@ -94,8 +94,8 @@ def _initiate(user, mac_addr, skip_cors_check=False):
     return user.claim_initiate(mac_addr, skip_cors_check=skip_cors_check)
 
 
-def _verify(user, mac_addr, csr_pem, capabilities=None):
-    return user.claim_verify(mac_addr, csr_pem, capabilities=capabilities)
+def _verify(user, mac_addr, csr_pem, services=None, roles=None, capabilities=None):
+    return user.claim_verify(mac_addr, csr_pem, services=services, roles=roles, capabilities=capabilities)
 
 
 def _make_csr(common_name="ignored-by-the-server"):
@@ -261,11 +261,11 @@ def test_camera_claimed_with_kvs_can_use_its_signaling_channel(test_user1, claim
     """A camera onboarded by claiming, not admin registration, can stream.
 
     The device video role may connect to rmng-v1-{node_id} but never create it,
-    so claim/verify with the "kvs" capability has to both attach
+    so claim/verify with the "kvs" service has to both attach
     rmng-node-video-policy and create the channel. Checked from the device's own
     credentials, which is what the camera firmware does.
     """
-    c = test_user1.claim(capabilities=["kvs"])
+    c = test_user1.claim(services=["kvs"])
     node_id = c["node_id"]
     claimed_nodes.append(node_id)
     channel_name = f"rmng-v1-{node_id}"
@@ -310,14 +310,15 @@ def _attached_cert_policies(node_id):
 
 
 def test_claim_with_bridge_attaches_the_bridge_policy(_bridge_stack_deployed, test_user1, claimed_nodes):
-    c = test_user1.claim(capabilities=["bridge"])
+    c = test_user1.claim(roles=["bridge"])
     claimed_nodes.append(c["node_id"])
 
     assert BRIDGE_POLICY_NAME in _attached_cert_policies(c["node_id"])
-    assert stored_node_type(c["node_id"]) == "bridge"
+    assert stored_roles(c["node_id"]) == ["bridge"]
 
 
 def test_reclaim_with_bridge_upgrades_a_plain_node(_bridge_stack_deployed, test_user1, claimed_nodes):
+    """Sent as firmware that predates roles sends it, in the single capabilities list, which is still accepted."""
     mac = _random_mac()
     node_id, _cert, _ca, _key = _claim(test_user1, mac)
     claimed_nodes.append(node_id)
@@ -328,16 +329,16 @@ def test_reclaim_with_bridge_upgrades_a_plain_node(_bridge_stack_deployed, test_
     assert resp.status_code == 201, resp.text
 
     assert BRIDGE_POLICY_NAME in _attached_cert_policies(node_id)
-    assert stored_node_type(node_id) == "bridge", "presence cascade filters on node_type"
+    assert stored_roles(node_id) == ["bridge"], "presence cascade filters on the bridge role"
 
 
-def test_reclaim_without_bridge_clears_the_bridge_node_type_and_deletes_its_children(_bridge_stack_deployed, test_user1, claimed_nodes):
-    """A bridge re-claimed as a plain node loses its type and its children (spec §5.8): nothing relays for them any more, and the presence cascade, which filters on node_type, would leave them showing online."""
+def test_reclaim_without_bridge_clears_the_bridge_role_and_deletes_its_children(_bridge_stack_deployed, test_user1, claimed_nodes):
+    """A bridge re-claimed as a plain node loses its role and its children (spec §5.8): nothing relays for them any more, and the presence cascade, which filters on the bridge role, would leave them showing online."""
     mac = _random_mac()
-    c = test_user1.claim(mac, capabilities=["bridge"])
+    c = test_user1.claim(mac, roles=["bridge"])
     node_id = c["node_id"]
     claimed_nodes.append(node_id)
-    assert stored_node_type(node_id) == "bridge"
+    assert stored_roles(node_id) == ["bridge"]
     child_id = f"{node_id}--reclaim1"
     bridge = Device(node_id, c["private_key"], c["certificate"], CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
     group_api = Group(test_user1)
@@ -354,7 +355,7 @@ def test_reclaim_without_bridge_clears_the_bridge_node_type_and_deletes_its_chil
         csr_pem, _key_pem = _make_csr()
         resp = _verify(test_user1, mac, csr_pem)
         assert resp.status_code == 201, resp.text
-        assert stored_node_type(node_id) == "", "re-claim without bridge did not clear node_type"
+        assert stored_roles(node_id) == [], "re-claim without bridge did not clear the bridge role"
 
         deadline = time.time() + 30
         while time.time() < deadline and bridge_child_ids(node_id):
@@ -383,16 +384,16 @@ def test_reclaim_with_controller_upgrades_a_plain_node(_controller_stack_deploye
     assert CONTROLLER_POLICY_NAME not in _attached_cert_policies(node_id)
 
     csr_pem, _key_pem = _make_csr()
-    resp = _verify(test_user1, mac, csr_pem, capabilities=["controller"])
+    resp = _verify(test_user1, mac, csr_pem, roles=["controller"])
     assert resp.status_code == 201, resp.text
 
     assert CONTROLLER_POLICY_NAME in _attached_cert_policies(node_id)
 
 
 def test_reclaim_without_controller_removes_its_policy(_controller_stack_deployed, test_user1, claimed_nodes):
-    """A claim's capabilities decide alone, so a controller re-claimed as a plain node gets a certificate without the controller policy and can no longer assume the controller role."""
+    """A claim's roles decide alone, so a controller re-claimed as a plain node gets a certificate without the controller policy and can no longer assume the controller role."""
     mac = _random_mac()
-    c = test_user1.claim(mac, capabilities=["controller"])
+    c = test_user1.claim(mac, roles=["controller"])
     node_id = c["node_id"]
     claimed_nodes.append(node_id)
     assert CONTROLLER_POLICY_NAME in _attached_cert_policies(node_id)
@@ -410,7 +411,7 @@ def test_claim_with_bridge_is_granted_only_where_the_bridge_stack_is_deployed(te
     assert init.status_code in (200, 201), init.text
 
     csr_pem, _key_pem = _make_csr()
-    resp = _verify(test_user1, mac, csr_pem, capabilities=["bridge"])
+    resp = _verify(test_user1, mac, csr_pem, roles=["bridge"])
     if "rmng-bridge-core" in rmng_outputs:
         assert resp.status_code == 201, resp.text
         node_id = init.json()["node_id"]
@@ -420,8 +421,36 @@ def test_claim_with_bridge_is_granted_only_where_the_bridge_stack_is_deployed(te
 
     assert resp.status_code == 400, resp.text
     body = resp.json()
-    assert body["message"] == 'capability "bridge" is not available on this deployment'
+    assert body["message"] == 'role "bridge" is not available on this deployment'
     assert "certificate" not in body
+
+
+@pytest.mark.parametrize("role", ["nosuchrole", "Bad-Name"])
+def test_claim_with_an_undeployed_role_is_refused(test_user1, claimed_nodes, role):
+    """No stack creates rmng-nosuchrole-policy, and Bad-Name cannot name a policy at all, so unlike the bridge check above this holds on every deployment."""
+    mac = _random_mac()
+    init = _initiate(test_user1, mac)
+    assert init.status_code in (200, 201), init.text
+    claimed_nodes.append(init.json()["node_id"])
+
+    csr_pem, _key_pem = _make_csr()
+    resp = _verify(test_user1, mac, csr_pem, roles=[role])
+    assert resp.status_code == 400, resp.text
+    assert resp.json() == {"message": f'role "{role}" is not available on this deployment'}
+
+
+def test_claim_ignores_an_unknown_old_capability(test_user1, claimed_nodes):
+    """A client of an earlier release may send any capability; only the known ones are roles, so another must not fail the claim as an undeployed role does."""
+    mac = _random_mac()
+    init = _initiate(test_user1, mac)
+    assert init.status_code in (200, 201), init.text
+    node_id = init.json()["node_id"]
+    claimed_nodes.append(node_id)
+
+    csr_pem, _key_pem = _make_csr()
+    resp = _verify(test_user1, mac, csr_pem, capabilities=["light"])
+    assert resp.status_code == 201, resp.text
+    assert stored_roles(node_id) == []
 
 
 def test_claimed_certificate_authenticates_the_user_node_mapping(test_user1, claimed_nodes):

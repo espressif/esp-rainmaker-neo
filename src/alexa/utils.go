@@ -24,7 +24,7 @@ import (
 const alexaEndpointIDSeparator = "#"
 
 func storeSSMParameter(ctx context.Context, name, value string) error {
-	return ssmutil.StoreParameter(ctx, name, value)
+	return ssmutil.StoreParameterSecure(ctx, name, value)
 }
 
 func StoreAlexaClientDetails(ctx context.Context, clientID, clientSecret, skillID string) error {
@@ -47,12 +47,12 @@ func StoreAlexaClientDetails(ctx context.Context, clientID, clientSecret, skillI
 }
 
 func GetAlexaClientDetails(ctx context.Context) (string, string, error) {
-	alexaClientID, err := ssmutil.GetParameterWithCaching(ctx, AlexaSSMClientIDParam, true, false) // Not caching, as on delete, we need to clear the cache which we haven't handled yet
+	alexaClientID, err := ssmutil.GetParameterEnvCached(ctx, AlexaSSMClientIDParam, true, false) // Not caching, as on delete, we need to clear the cache which we haven't handled yet
 	if err != nil {
 		return "", "", rmerror.NewRMError(err, "failed to get client id")
 	}
 
-	alexaClientSecret, err := ssmutil.GetParameterWithCaching(ctx, AlexaSSMClientSecretParam, true, false) // Not caching, as on delete, we need to clear the cache which we haven't handled yet
+	alexaClientSecret, err := ssmutil.GetParameterEnvCached(ctx, AlexaSSMClientSecretParam, true, false) // Not caching, as on delete, we need to clear the cache which we haven't handled yet
 	if err != nil {
 		return "", "", rmerror.NewRMError(err, "failed to get client secret")
 	}
@@ -112,7 +112,7 @@ func isParameterNotFound(err error) bool {
 // immediately) because the brand is set once per deployment; a change to it takes effect as
 // lambda containers recycle.
 func GetAlexaManufacturerName(ctx context.Context) string {
-	manufacturerName, err := ssmutil.GetParameterWithCaching(ctx, AlexaSSMManufacturerNameParam, false)
+	manufacturerName, err := ssmutil.GetParameterEnvCached(ctx, AlexaSSMManufacturerNameParam, false)
 	if err != nil {
 		rlog.Debug(ctx).Err(err).Msg("no manufacturer name configured, using the default brand")
 	}

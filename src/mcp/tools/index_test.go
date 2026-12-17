@@ -24,7 +24,7 @@ import (
 func addNode(ctx *rmngctx.RmngContext, groupID, nodeID string) {
 	GinkgoHelper()
 	Expect(ctx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-	_, err := group.AddNode(ctx, groupID, nodeID, nil)
+	_, err := group.AddNode(ctx, groupID, nodeID, group_node_db.MQTTNode)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -44,7 +44,7 @@ var _ = Describe("Node index", func() {
 	})
 
 	It("places every node in the group that holds it", func() {
-		grp, err := group.CreateGroupForUser(ctx, "Home")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "Home", nil)
 		Expect(err).NotTo(HaveOccurred())
 		addNode(ctx, grp.GroupID, "node-a")
 		addNode(ctx, grp.GroupID, "node-b")
@@ -58,7 +58,7 @@ var _ = Describe("Node index", func() {
 	})
 
 	It("records the rooms a node belongs to", func() {
-		grp, err := group.CreateGroupForUser(ctx, "Home")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "Home", nil)
 		Expect(err).NotTo(HaveOccurred())
 		kitchen, err := group.CreateSubGroup(ctx, grp.GroupID, "Kitchen")
 		Expect(err).NotTo(HaveOccurred())
@@ -74,7 +74,7 @@ var _ = Describe("Node index", func() {
 	})
 
 	It("records every room a node is in at once", func() {
-		grp, err := group.CreateGroupForUser(ctx, "Home")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "Home", nil)
 		Expect(err).NotTo(HaveOccurred())
 		kitchen, err := group.CreateSubGroup(ctx, grp.GroupID, "Kitchen")
 		Expect(err).NotTo(HaveOccurred())
@@ -92,9 +92,9 @@ var _ = Describe("Node index", func() {
 	})
 
 	It("spans every group the user can reach", func() {
-		first, err := group.CreateGroupForUser(ctx, "Home")
+		first, err := group.CreateGroupForUserWithOptions(ctx, "Home", nil)
 		Expect(err).NotTo(HaveOccurred())
-		second, err := group.CreateGroupForUser(ctx, "Cabin")
+		second, err := group.CreateGroupForUserWithOptions(ctx, "Cabin", nil)
 		Expect(err).NotTo(HaveOccurred())
 		addNode(ctx, first.GroupID, "node-a")
 		addNode(ctx, second.GroupID, "node-b")
@@ -106,9 +106,9 @@ var _ = Describe("Node index", func() {
 	})
 
 	It("narrows to one group when asked", func() {
-		first, err := group.CreateGroupForUser(ctx, "Home")
+		first, err := group.CreateGroupForUserWithOptions(ctx, "Home", nil)
 		Expect(err).NotTo(HaveOccurred())
-		second, err := group.CreateGroupForUser(ctx, "Cabin")
+		second, err := group.CreateGroupForUserWithOptions(ctx, "Cabin", nil)
 		Expect(err).NotTo(HaveOccurred())
 		addNode(ctx, first.GroupID, "node-a")
 		addNode(ctx, second.GroupID, "node-b")
@@ -127,7 +127,7 @@ var _ = Describe("Node index", func() {
 
 	It("refuses a group the user is not a member of", func() {
 		otherCtx := rmngctx.NewRmngContext(user.NewUser("other-user"))
-		otherGroup, err := group.CreateGroupForUser(otherCtx, "Someone Else's Home")
+		otherGroup, err := group.CreateGroupForUserWithOptions(otherCtx, "Someone Else's Home", nil)
 		Expect(err).NotTo(HaveOccurred())
 		addNode(otherCtx, otherGroup.GroupID, "foreign-node")
 
@@ -136,12 +136,12 @@ var _ = Describe("Node index", func() {
 	})
 
 	It("never indexes another user's node", func() {
-		grp, err := group.CreateGroupForUser(ctx, "Home")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "Home", nil)
 		Expect(err).NotTo(HaveOccurred())
 		addNode(ctx, grp.GroupID, "node-a")
 
 		otherCtx := rmngctx.NewRmngContext(user.NewUser("other-user"))
-		otherGroup, err := group.CreateGroupForUser(otherCtx, "Someone Else's Home")
+		otherGroup, err := group.CreateGroupForUserWithOptions(otherCtx, "Someone Else's Home", nil)
 		Expect(err).NotTo(HaveOccurred())
 		addNode(otherCtx, otherGroup.GroupID, "foreign-node")
 
@@ -161,7 +161,7 @@ var _ = Describe("Node index", func() {
 		mockDB.MaxPageItems = pageSize
 		DeferCleanup(func() { mockDB.MaxPageItems = 0 })
 
-		grp, err := group.CreateGroupForUser(ctx, "Big Home")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "Big Home", nil)
 		Expect(err).NotTo(HaveOccurred())
 		want := make([]string, 0, totalNodes)
 		for i := range totalNodes {

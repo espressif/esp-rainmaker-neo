@@ -69,7 +69,7 @@ var _ = Describe("handleBridgeEvent", func() {
 
 		// Place the bridge in a group so addChild has a target.
 		groupNodeDB := group_node_db.NewGroupNodeDB(rmngCtx)
-		Expect(groupNodeDB.AddNode(groupID, bridgeName, nil)).To(Succeed())
+		Expect(groupNodeDB.AddNode(groupID, bridgeName, group_node_db.MQTTNode, nil)).To(Succeed())
 
 		bcDB = bridge_children_db.NewBridgeChildrenDB(rmngCtx)
 		mockDB = awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)

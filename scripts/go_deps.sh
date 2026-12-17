@@ -40,22 +40,28 @@ export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 # .Dir is empty for standard-library packages, so they drop out on their own.
 DEP_DIRS=$(go list -deps -tags "lambda.norpc" -f '{{.Dir}}' "$PKG_DIR")
 
-{
-    printf '%s: %s %s' "$TARGET" "$MAIN_GO" "$DEPS_FILE"
-    for dir in $DEP_DIRS; do
-        case "$dir" in
-            "$REPO_ROOT"/*) ;;
-            *) continue ;;   # module cache or stdlib — not ours to track
+FILES=""
+for dir in $DEP_DIRS; do
+    case "$dir" in
+        "$REPO_ROOT"/*) ;;
+        *) continue ;;   # module cache or stdlib — not ours to track
+    esac
+    for f in "$dir"/*.go; do
+        case "$f" in
+            *_test.go) continue ;;
+            *'*.go') continue ;;   # glob stayed literal: no files
         esac
-        for f in "$dir"/*.go; do
-            case "$f" in
-                *_test.go) continue ;;
-                *'*.go') continue ;;   # glob stayed literal: no files
-            esac
-            printf ' %s' "$f"
-        done
+        FILES="$FILES $f"
     done
-    printf '\n'
+done
+
+# The empty rule per file (gcc -MP) turns a moved or deleted source into a rebuild instead of "No rule to make target", and listing the files on the .deps line rescans the imports when any of them changes.
+{
+    printf '%s: %s %s%s\n' "$TARGET" "$MAIN_GO" "$DEPS_FILE" "$FILES"
+    printf '%s:%s\n' "$DEPS_FILE" "$FILES"
+    for f in $FILES; do
+        printf '%s:\n' "$f"
+    done
 } > "$TMP_FILE"
 
 mv "$TMP_FILE" "$DEPS_FILE"

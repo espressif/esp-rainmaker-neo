@@ -15,7 +15,7 @@ info:
     ## Boot Sequence
 
     1. MQTT connect
-    2. Subscribe `from_cloud` (required before reporting `online = true`)
+    2. Subscribe `from_cloud` (required before publishing `online = true`)
     3. Subscribe shadow update-accepted topics as needed
     4. Publish `to_cloud` with events: `getGroupInfo`, `getAlexaEn`, `getGVAEn`, `getSchedVer`, `getTriggerVer` (optionally `getTimeSync` for a fast coarse clock sync while SNTP converges)
     5. Receive `from_cloud` response → derive `{groupInfoStr}`
@@ -23,8 +23,8 @@ info:
        - Unicast params: `user/params-{groupInfoStr}/params`
        - Group broadcast (device-type addressed): `groups/{groupId}/control` and per-subgroup `groups/{groupId}/subgroups/{subgroupId}/control`
     7. If config changed → publish `setNodeConfig` via `to_cloud`
-    8. When **all** prerequisites hold (node registered, MQTT connected, `from_cloud` subscribed, params topic(s) subscribed) → report `online: true` to **both** shadows
-    9. Report full reported state to both shadows
+    8. When **all** prerequisites hold (node registered, MQTT connected, `from_cloud` subscribed, params topic(s) subscribed) → publish `online: true` to **both** shadows
+    9. Publish full reported state to both shadows
 
     **Online flag:** Node sets `online = true` only after the above; cloud sets `online = false` when the device disconnects (e.g. presence). The node does not publish `online = false`; it may clear local online state on disconnect.
 
@@ -89,21 +89,21 @@ operations:
     action: receive
     channel:
       $ref: "#/channels/userParams"
-    summary: Node receives user-initiated parameter control commands (unicast)
+    summary: Node receives user-initiated parameter control messages (unicast)
 
   # ── Group / subgroup control (addressed by device type) ────────────────────
   subscribeGroupControl:
     action: receive
     channel:
       $ref: "#/channels/groupControlBroadcast"
-    summary: Node receives device-type-addressed control commands for the group
+    summary: Node receives device-type-addressed control messages for the group
 
   subscribeSubgroupControlBroadcast:
     action: receive
     channel:
       $ref: "#/channels/subgroupControlBroadcast"
     summary:
-      Node receives device-type-addressed control commands for a specific
+      Node receives device-type-addressed control messages for a specific
       subgroup
 
   # ── Named shadow ───────────────────────────────────────────────────────────
@@ -111,7 +111,7 @@ operations:
     action: send
     channel:
       $ref: "#/channels/namedShadowUpdate"
-    summary: Node reports full/delta state to the named (group-scoped) shadow
+    summary: Node publishes full/delta state to the named (group-scoped) shadow
 
   publishNamedShadowDelete:
     action: send
@@ -122,7 +122,7 @@ operations:
   # ── Named shadow feedback (subscribe) ──────────────────────────────────────
   # A node subscribes to these to detect cloud-driven desired state and to
   # confirm/inspect its own updates. The publish-only operations above cover
-  # reporting; these cover the receive side of the shadow round-trip.
+  # publishing; these cover the receive side of the shadow round-trip.
   subscribeNamedShadowUpdateDelta:
     action: receive
     channel:
@@ -159,7 +159,7 @@ operations:
     action: send
     channel:
       $ref: "#/channels/indexedShadowUpdate"
-    summary: Node reports indexed parameters and tags to the iparams shadow
+    summary: Node publishes indexed parameters and tags to the iparams shadow
 
   # ── Timeseries ─────────────────────────────────────────────────────────────
   publishTimeseries:
@@ -204,7 +204,7 @@ operations:
     action: send
     channel:
       $ref: "#/channels/jobsUpdate"
-    summary: Node reports job execution status (IN_PROGRESS, SUCCEEDED, FAILED)
+    summary: Node updates job execution status (IN_PROGRESS, SUCCEEDED, FAILED)
 
   # ── AWS IoT Streams (OTA file transfer via MQTT) ──────────────────────────
   publishStreamRequest:
@@ -278,7 +278,7 @@ channels:
     address: "rainmaker/nodes/{nodeId}/user/params-{groupInfoStr}/params"
     description: |
       **[Cloud → Node]** Unicast parameter control.
-      Subscribed after group info is received. User/app-initiated commands.
+      Subscribed after group info is received. User/app-initiated to-node messages.
     parameters:
       nodeId:
         $ref: "#/components/parameters/nodeId"
@@ -352,7 +352,7 @@ channels:
     address: "$aws/things/{nodeId}/shadow/name/params-{groupInfoStr}/update/delta"
     description: |
       **[AWS IoT Shadow → Node]** Delta between desired and reported state for the
-      group-scoped named shadow. Delivered when the cloud sets desired state
+      group-scoped named shadow. Sent when the cloud sets desired state
       (e.g. an app or automation writes params). This is how a node learns of
       cloud-driven parameter changes.
     parameters:
@@ -551,7 +551,7 @@ channels:
   jobsUpdate:
     address: "$aws/things/{nodeId}/jobs/{jobId}/update"
     description: |
-      **[Node → AWS IoT Jobs]** Report job execution status.
+      **[Node → AWS IoT Jobs]** Update job execution status.
     parameters:
       nodeId:
         $ref: "#/components/parameters/nodeId"
@@ -565,7 +565,7 @@ channels:
   streamsRequest:
     address: "$aws/things/{nodeId}/streams/{streamName}/get/{dataType}"
     description: |
-      **[Node → AWS IoT Streams]** GetStream request. `data_type` is `json` or `cbor`; body encoding must match. Use the same `data_type` on `streamsData` for block delivery.
+      **[Node → AWS IoT Streams]** GetStream request. `data_type` is `json` or `cbor`; body encoding must match. Use the same `data_type` on `streamsData` for the data blocks.
 
       **Reference:** [AWS IoT — MQTT-based file delivery in devices](https://docs.aws.amazon.com/iot/latest/developerguide/mqtt-based-file-delivery-in-devices.html) (GetStream request fields, limits, optional bitmap).
     parameters:
@@ -678,7 +678,7 @@ components:
               - getTriggerVer
               - getTimeSync
         - name: Config update
-          summary: Node reports changed node configuration
+          summary: Node publishes changed node configuration
           payload:
             event:
               - setNodeConfig
@@ -840,7 +840,7 @@ components:
               Current server wall-clock time, taken when the cloud builds
               the response. Lets the node set its clock immediately over
               the existing MQTT connection instead of waiting for SNTP;
-              accuracy is bounded by one-way delivery latency (larger when
+              accuracy is bounded by one-way message latency (larger when
               the deployment runs the to_cloud rule in SQS mode).
             properties:
               time:
@@ -942,9 +942,9 @@ components:
     # ── Parameter control (unicast) ──────────────────────────────────────────
     paramControlMessage:
       name: ParamControl
-      summary: Unicast parameter update command to node
+      summary: Unicast parameter update to node
       description: |
-        User/app-initiated parameter changes delivered to a single node.
+        User/app-initiated parameter changes sent to a single node.
 
         **Default data model**: device name → { param name → value }.
       payload:
@@ -960,7 +960,7 @@ components:
     # ── Group / subgroup control ─────────────────────────────────────────────
     groupControlBroadcastMessage:
       name: GroupControl
-      summary: Control command broadcast to all nodes in a group or subgroup
+      summary: Control message broadcast to all nodes in a group or subgroup
       description: |
         Control payload broadcast on `rainmaker/nodes/groups/{groupId}/control` (group)
         or `rainmaker/nodes/groups/{groupId}/subgroups/{subgroupId}/control` (subgroup).
@@ -1000,7 +1000,7 @@ components:
     # ── Named shadow ─────────────────────────────────────────────────────────
     namedShadowUpdateMessage:
       name: NamedShadowUpdate
-      summary: Node reports state to named shadow
+      summary: Node publishes state to named shadow
       description: |
         Shadow name: `params-{groupInfoStr}`.
         Contains reported node params, online status, config version, and notify metadata.
@@ -1099,7 +1099,7 @@ components:
     # ── Indexed shadow ───────────────────────────────────────────────────────
     indexedShadowUpdateMessage:
       name: IndexedShadowUpdate
-      summary: Node reports indexed params and tags to iparams shadow
+      summary: Node publishes indexed params and tags to iparams shadow
       description: |
         Shadow name: `iparams` (static, not group-scoped). Same `state.reported` wrapper as the named shadow: optional `data` (tags), `params` (only parameters with the `indexed` config property), `online`, `ncfg_ver`. The indexed shadow never carries `notify`.
 
@@ -1239,7 +1239,7 @@ components:
         **Built-in service keys**:
         - `automation` — Automation trigger state updates
         - `push` — Mobile push notifications
-        - `node_reset` — Node reports a self factory-reset; backend notifies group members and disassociates the node
+        - `node_reset` — Node announces a self factory-reset; backend notifies group members and disassociates the node
         - `webhook_<platform>` — Configured webhook service, keyed by platform name
 
         For `push`, `automation`, and `node_reset`, the value under the key is a flag — the payload content is ignored by the backend; the service derives its message from notification metadata (node ID, shadow delta, trigger state). For `webhook_<platform>`, the value is forwarded to the configured webhook.
@@ -1260,7 +1260,7 @@ components:
                 properties:
                   trigger:
                     type: array
-                    description: Trigger states to report
+                    description: Trigger states to send
                     items:
                       type: object
                       required:
@@ -1310,7 +1310,7 @@ components:
               push: true
         - name: Node self factory-reset
           summary:
-            Flag-only key — node reports it reset itself; backend notifies group
+            Flag-only key — node announces it reset itself; backend notifies group
             members and disassociates the node
           payload:
             notify:
@@ -1479,7 +1479,7 @@ components:
 
     jobUpdateMessage:
       name: JobUpdate
-      summary: Node reports job execution status
+      summary: Node updates job execution status
       payload:
         type: object
         required:
@@ -1638,11 +1638,11 @@ components:
                 manufacturer:
                   type: string
                   description: |
-                    Brand the node reports for itself. Optional, and absent on most
+                    Brand the node gives for itself. Optional, and absent on most
                     firmware. When present it overrides the brand configured for the
                     deployment in voice-assistant integrations (see
                     docs/en/specs/alexa.md), so one firmware image can ship under several
-                    brands. Report it only if the OEM deliberately enables doing so.
+                    brands. Send it only if the OEM deliberately enables doing so.
                   example: "Espressif"
 
     paramDefinition:

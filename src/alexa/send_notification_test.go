@@ -37,7 +37,7 @@ var _ = ginkgo.Describe("routeFor", func() {
 	})
 
 	publishMock := func() {
-		Expect(ssmutil.StoreParameter(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"k"}`)).To(Succeed())
+		Expect(ssmutil.StoreParameterSecure(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"k"}`)).To(Succeed())
 		testmock.Reset()
 	}
 

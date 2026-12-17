@@ -207,6 +207,17 @@ def app_prov(ctx, name_prefix, group_id, device, pop, ssid, passphrase):
 app_prov.auto_select = False
 
 
+@app_shell.command('sidewalk-prov')
+@click.argument('device')
+@needs_group
+def app_sidewalk_prov(device):
+    """Provision the Sidewalk simulator DEVICE into the selected group.
+
+    DEVICE is a state created by `morpheus admin sidewalk-sim DEVICE --init`.
+    """
+    _sim().handle_sidewalk_prov_command([device])
+
+
 # --- device simulator -------------------------------------------------------
 
 @click.group('device-sim')
@@ -240,6 +251,35 @@ def device_update_tags(payload, file_path):
                                                 simulator._tags_to_update_payload(data)):
         output.fail('Failed to update the tags')
     output.ok('Updated the tags')
+
+
+# --- Sidewalk device simulator ------------------------------------------------
+
+@click.group('sidewalk-sim')
+def sidewalk_shell():
+    """Drive the deployment the way a Sidewalk device does, over the radio."""
+
+
+@sidewalk_shell.command('send')
+@click.argument('payload', nargs=-1, required=True)
+@click.option('--file', 'file_path', type=click.Path(exists=True, dir_okay=False),
+              help='Read the JSON payload from a file.')
+def sidewalk_send(payload, file_path):
+    """Send PAYLOAD, {device: {param: value}}, as one from-node message."""
+    data = _json_arg(payload, file_path)
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        output.fail('Expected a JSON object of {device: {param: value}}')
+    try:
+        event = _sim().send(data)
+    except (ValueError, RuntimeError) as e:
+        output.fail(str(e))
+    output.ok(f"Sent from-node message {event['WirelessMetadata']['Sidewalk']['Seq']}")
+
+
+@sidewalk_shell.command('status')
+def sidewalk_status():
+    """Show the device's MAC, node id and parameter ids."""
+    output.emit_json(_sim().status())
 
 
 def run_once(simulator, group, args):

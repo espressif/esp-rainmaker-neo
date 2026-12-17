@@ -5,6 +5,7 @@
 package schedule
 
 import (
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service"
@@ -77,14 +78,14 @@ func (s *ScheduleService) Get(rmngCtx *rmngctx.RmngContext, nodeID string) (inte
 }
 
 // Put updates schedule data for a node
-func (s *ScheduleService) Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}) error {
+func (s *ScheduleService) Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}, _ *group_node_db.GroupNode) error {
 	// Check if user has permission to update this node
 	if err := rmngCtx.IsAuthorized(utils.NodePutConfig, nodeID); err != nil {
 		return rmerror.NewRMError(err, "unauthorized access to update node schedule")
 	}
 
 	// API contract uses "schedules" (snake_case). Translate to the firmware
-	// key ("Schedules") before storage so HandleGetSchedDetails forwards the
+	// key ("Schedules") before storage so SendScheduleDetails forwards the
 	// shape the device expects on MQTT.
 	storeData := data
 	if asMap, ok := data.(map[string]interface{}); ok {
@@ -101,14 +102,14 @@ func (s *ScheduleService) Put(rmngCtx *rmngctx.RmngContext, nodeID string, data 
 
 	// Update schedule data and version in a single DB write
 	nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-	err := nodeDetailsDB.UpdateServiceDataWithVersion(nodeID, s.GetName(), storeData)
+	written, err := nodeDetailsDB.UpdateServiceDataWithVersion(nodeID, s.GetName(), storeData)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to update schedule data")
 	}
 
 	// Notify device about schedule update
 	n := node.NewNode(nodeID)
-	err = n.SendScheduleDetails(rmngCtx.Context)
+	err = n.SendScheduleDetails(rmngCtx.Context, written)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to send schedule details to device")
 	}
@@ -125,14 +126,14 @@ func (s *ScheduleService) Delete(rmngCtx *rmngctx.RmngContext, nodeID string) er
 
 	// Delete schedule data and update version in a single DB write
 	nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-	err := nodeDetailsDB.DeleteServiceDataWithVersion(nodeID, s.GetName())
+	written, err := nodeDetailsDB.DeleteServiceDataWithVersion(nodeID, s.GetName())
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to delete schedule data")
 	}
 
 	// Notify device about schedule deletion
 	n := node.NewNode(nodeID)
-	err = n.SendScheduleDetails(rmngCtx.Context)
+	err = n.SendScheduleDetails(rmngCtx.Context, written)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to send schedule details to device")
 	}

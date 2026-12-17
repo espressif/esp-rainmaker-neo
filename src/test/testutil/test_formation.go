@@ -60,7 +60,7 @@ func (tf *TestFormation) Setup() TFOutput {
 func (u *TFUser) Setup(ctx *rmngctx.RmngContext, tfOutput *TFOutput) {
 	var err error
 	for grpName, tfGroup := range u.Groups {
-		tfOutput.Groups[grpName], err = group.CreateGroupForUser(ctx, grpName)
+		tfOutput.Groups[grpName], err = group.CreateGroupForUserWithOptions(ctx, grpName, nil)
 		Expect(err).To(BeNil())
 		tfGroup.Setup(ctx, tfOutput.Groups[grpName], tfOutput)
 
@@ -70,7 +70,7 @@ func (u *TFUser) Setup(ctx *rmngctx.RmngContext, tfOutput *TFOutput) {
 func (g *TFGroup) Setup(context *rmngctx.RmngContext, grp *group.Group, tfOutput *TFOutput) {
 	for _, node := range g.Nodes {
 		context.SetAllow(utils.NodeAll, node)
-		_, err := group.AddNode(context, grp.GroupID, node, nil)
+		_, err := group.AddNode(context, grp.GroupID, node, group_node_db.MQTTNode)
 		Expect(err).To(BeNil())
 	}
 
@@ -82,7 +82,7 @@ func (g *TFGroup) Setup(context *rmngctx.RmngContext, grp *group.Group, tfOutput
 	}
 
 	for _, targetUserID := range g.SharedPrimary {
-		_, err := group.ShareGroup(context, grp.GroupID, targetUserID, utils.GroupPrimaryAccess, auth.UserInfo{})
+		_, err := group.ShareGroupWithTarget(context, grp.GroupID, group.ShareTarget{UserID: targetUserID}, utils.GroupPrimaryAccess, auth.UserInfo{})
 		Expect(err).To(BeNil())
 
 		targetUserCtx := rmngctx.NewRmngContext(user.NewUser(targetUserID))
@@ -95,7 +95,7 @@ func (g *TFGroup) Setup(context *rmngctx.RmngContext, grp *group.Group, tfOutput
 	}
 
 	for _, targetUserID := range g.SharedSecondary {
-		_, err := group.ShareGroup(context, grp.GroupID, targetUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+		_, err := group.ShareGroupWithTarget(context, grp.GroupID, group.ShareTarget{UserID: targetUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 		Expect(err).To(BeNil())
 
 		targetUserCtx := rmngctx.NewRmngContext(user.NewUser(targetUserID))
@@ -115,7 +115,7 @@ func (s *TFSubGroup) Setup(context *rmngctx.RmngContext, grp *group.Group, sgrp 
 	}
 
 	for _, targetUserID := range s.Shared {
-		_, err := group.ShareSubGroup(context, grp.GroupID, sgrp.SubGroupID, targetUserID, auth.UserInfo{})
+		_, err := group.ShareSubGroupWithTarget(context, grp.GroupID, sgrp.SubGroupID, group.ShareTarget{UserID: targetUserID}, auth.UserInfo{})
 		Expect(err).To(BeNil())
 
 		targetUserCtx := rmngctx.NewRmngContext(user.NewUser(targetUserID))

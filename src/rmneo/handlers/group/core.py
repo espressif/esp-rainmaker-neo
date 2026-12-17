@@ -6,6 +6,7 @@ from constructs import Construct
 
 from app_common import CommonResources
 from src.rmneo.handlers.group.group.stack import GroupAPI
+from src.rmneo.handlers.group.group_control.stack import GroupControl
 
 
 class GroupCore(Construct):
@@ -16,3 +17,4 @@ class GroupCore(Construct):
 
         # Create Lambda-based Group API
         GroupAPI(self, "GroupAPI", common_resources, node_data_reset_function=node_data_reset_function)
+        GroupControl(self, "GroupControl", common_resources)

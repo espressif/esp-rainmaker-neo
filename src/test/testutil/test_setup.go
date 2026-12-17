@@ -10,28 +10,27 @@ import (
 	"os"
 	"strings"
 
+	ssm_types "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+
+	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/admin_config_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/assoc_request_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_id_reservation_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_reg_failed_nodes_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_reg_req_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/nodes_online_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/processed_ts_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/sharing_request_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/timeseries_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_integration_db"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
-
-	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_id_reservation_db"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_reg_failed_nodes_db"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_reg_req_db"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/httpclient"
-
-	ssm_types "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 )
 
 var TestJWKUtil = InitCognitoUtils("us-east-1")
@@ -135,7 +134,7 @@ func TestSetup() {
 	dynamoDBMock.AddSecondaryIndex(user_group_db.UserGroupMappingByGroupIDIndex, user_group_db.UserGroupMappingTable, "group_id", "")
 	dynamoDBMock.AddTable(group_node_db.GroupDeviceMappingTable, "group_id", "node_id")
 	dynamoDBMock.AddSecondaryIndex(group_node_db.GroupDeviceMappingByNodeIDIndex, group_node_db.GroupDeviceMappingTable, "node_id", "")
-	dynamoDBMock.AddSecondaryIndex(group_node_db.GroupDeviceMappingByAliasIndex, group_node_db.GroupDeviceMappingTable, "alias", "")
+	AddAliasIndex(dynamoDBMock, FakeTransportName)
 	dynamoDBMock.AddTable(node_details_db.NodeDetailsTable, "node_id", "")
 	dynamoDBMock.AddTable(sharing_request_db.SharingRequestsTable, "user_id", "sharing_request_id")
 	dynamoDBMock.AddSecondaryIndex(sharing_request_db.SharingRequestsByGroupIndex, sharing_request_db.SharingRequestsTable, "group_id", "sub_entity_id")

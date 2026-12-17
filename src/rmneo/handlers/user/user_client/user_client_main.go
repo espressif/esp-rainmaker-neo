@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_integration_db"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/notification/push"

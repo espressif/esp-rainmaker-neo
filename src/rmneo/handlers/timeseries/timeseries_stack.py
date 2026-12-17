@@ -88,7 +88,7 @@ class TimeseriesCore(Construct):
             self, "TimeseriesLogGroup", rule_name="timeseries",
         )
 
-        # Keep legacy single-point reports on the direct IoT Rule -> DynamoDB
+        # Keep legacy single-point timeseries messages on the direct IoT Rule -> DynamoDB
         # path so existing devices do not incur a Lambda invocation.
         iot_rule_role = create_iot_rule_role(
             self, "TimeseriesIoTRuleRole",
@@ -104,7 +104,7 @@ class TimeseriesCore(Construct):
             resources=[get_table_arn(TABLE_NAMES['RAW_TS_DATA'], region)]
         ))
 
-        # Batch reports use a dedicated topic and Lambda which writes one raw
+        # Batched timeseries messages use a dedicated topic and Lambda which writes one raw
         # table row per data point.
         function_name = "timeseries_ingest_handler"
         timeseries_ingest_role = create_base_lambda_role(self, function_name, common_resources)
@@ -124,7 +124,7 @@ class TimeseriesCore(Construct):
 
         # Provision both delivery paths so node_ts_batch_rule can be switched
         # between Lambda-direct and SQS at runtime. In SQS mode, the event
-        # source mapping batches MQTT reports and applies backpressure before
+        # source mapping batches MQTT timeseries messages and applies backpressure before
         # invoking timeseries_ingest_handler.
         batch_sqs_infra = setup_sqs_lambda_infra(
             self,
@@ -198,7 +198,7 @@ class TimeseriesCore(Construct):
 
         # Dedicated batch ingestion rule. The extra "batch" topic segment keeps
         # it disjoint from node_ts_rule while remaining covered by existing
-        # device and bridge `.../ts/*` publish policies.
+        # device and plugin `.../ts/*` publish policies.
         node_ts_batch_rule = create_iot_topic_rule(
             self, "NodeTsBatchRule",
             rule_name="node_ts_batch_rule",

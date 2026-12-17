@@ -92,7 +92,7 @@ func SetSchedule(rmngCtx *rmngctx.RmngContext, groupID, nodeID string, operation
 		return nil, err
 	}
 
-	if err := scheduleService.Put(rmngCtx, nodeID, map[string]interface{}{schedule.APIScheduleKey: updated}); err != nil {
+	if err := scheduleService.Put(rmngCtx, nodeID, map[string]interface{}{schedule.APIScheduleKey: updated}, nil); err != nil {
 		return nil, err
 	}
 	return affected, nil

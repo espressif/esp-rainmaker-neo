@@ -598,54 +598,6 @@ var _ = Describe("Matter Utils", func() {
 		})
 	})
 
-	Describe("GroupIDFromFabricID", func() {
-		It("should reverse FabricIDFromGroupID", func() {
-			originalGroupID := "abc123"
-			fabricID := group.FabricIDFromGroupID(originalGroupID)
-			recoveredGroupID, err := group.GroupIDFromFabricID(fabricID)
-			Expect(err).To(BeNil())
-			Expect(recoveredGroupID).To(Equal(originalGroupID))
-		})
-
-		It("should handle various group IDs", func() {
-			testCases := []string{
-				"a",
-				"ab",
-				"abc",
-				"test",
-				"grp001",
-				"z9a8b7",
-			}
-			for _, tc := range testCases {
-				fabricID := group.FabricIDFromGroupID(tc)
-				recovered, err := group.GroupIDFromFabricID(fabricID)
-				Expect(err).To(BeNil(), "Failed for group ID: %s", tc)
-				Expect(recovered).To(Equal(tc), "Failed for group ID: %s", tc)
-			}
-		})
-
-		It("should handle lowercase fabric ID input", func() {
-			fabricID := group.FabricIDFromGroupID("abc")
-			// Convert to lowercase
-			lowerFabricID := strings.ToLower(fabricID)
-			recovered, err := group.GroupIDFromFabricID(lowerFabricID)
-			Expect(err).To(BeNil())
-			Expect(recovered).To(Equal("abc"))
-		})
-
-		It("should return error for invalid length", func() {
-			_, err := group.GroupIDFromFabricID("123")
-			Expect(err).NotTo(BeNil())
-			Expect(err.Error()).To(ContainSubstring("invalid fabric ID length"))
-		})
-
-		It("should return error for invalid hex", func() {
-			_, err := group.GroupIDFromFabricID("ZZZZZZZZZZZZZZZZ")
-			Expect(err).NotTo(BeNil())
-			Expect(err.Error()).To(ContainSubstring("failed to decode fabric ID"))
-		})
-	})
-
 	Describe("ConvertRawSignatureToDER", func() {
 		It("should convert valid 64-byte raw signature to DER", func() {
 			// Generate a key pair
@@ -762,30 +714,12 @@ var _ = Describe("Matter Utils", func() {
 			expectedFabricID := group.FabricIDFromGroupID(groupID)
 			Expect(matterGroup.MatterData.FabricID).To(Equal(expectedFabricID))
 
-			// Verify GetFabricID method
-			Expect(matterGroup.GetFabricID()).To(Equal(expectedFabricID))
-
 			// Verify other Matter fields are populated
 			Expect(matterGroup.MatterData.RootCA).To(ContainSubstring("-----BEGIN CERTIFICATE-----"))
 			Expect(matterGroup.MatterData.RootCAPrivateKey).To(ContainSubstring("-----BEGIN PRIVATE KEY-----"))
 			Expect(len(matterGroup.MatterData.IPK)).To(Equal(32))
 			Expect(len(matterGroup.MatterData.GroupCATIDAdmin)).To(Equal(8))
 			Expect(len(matterGroup.MatterData.GroupCATIDOperate)).To(Equal(8))
-		})
-
-		It("should have consistent fabric ID and group ID relationship", func() {
-			groupID := "grp123"
-			grp := &group.Group{
-				GroupID:   groupID,
-				GroupName: "Test",
-			}
-			matterGroup, err := group.NewMatterGroupFromScratch(grp)
-			Expect(err).To(BeNil())
-
-			// Verify we can recover group ID from fabric ID
-			recoveredGroupID, err := group.GroupIDFromFabricID(matterGroup.GetFabricID())
-			Expect(err).To(BeNil())
-			Expect(recoveredGroupID).To(Equal(groupID))
 		})
 	})
 })

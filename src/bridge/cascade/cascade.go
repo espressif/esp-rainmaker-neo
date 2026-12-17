@@ -32,7 +32,7 @@ func DeleteChildren(rmngCtx *rmngctx.RmngContext, parent, groupID string) error 
 
 	// Grant only what the remove chain actually checks: GroupGet (via
 	// getGroupNodeEntry), GroupListSubEntities (via GetGroupNode), and
-	// GroupEditNodes (RemoveNodeAuthorized explicit). Wildcard GroupAll
+	// GroupEditNodes (RemoveNode explicit). Wildcard GroupAll
 	// would escalate a secondary user past their primary's restrictions.
 	if groupID != "" {
 		if err := rmngCtx.SetAllowMultiple(

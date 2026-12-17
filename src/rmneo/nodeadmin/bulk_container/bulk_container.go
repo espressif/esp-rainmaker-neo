@@ -39,7 +39,7 @@ type ContainerConfig struct {
 	UserID          string
 	AdminGroupNames []string
 	Tags            []string
-	Capabilities    []string
+	Registration    node.Registration
 	RequestID       string
 }
 
@@ -77,11 +77,7 @@ func NewContainerConfigFromEnv() (*ContainerConfig, error) {
 		tags = strings.Split(tagsStr, ",")
 	}
 
-	capabilitiesStr := os.Getenv("CAPABILITIES")
-	var capabilities []string
-	if capabilitiesStr != "" {
-		capabilities = strings.Split(capabilitiesStr, ",")
-	}
+	reg := node.Registration{Services: listEnv("SERVICES"), Roles: listEnv("ROLES")}
 
 	return &ContainerConfig{
 		JobType:         jobType,
@@ -89,9 +85,17 @@ func NewContainerConfigFromEnv() (*ContainerConfig, error) {
 		UserID:          userID,
 		AdminGroupNames: adminGroupNames,
 		Tags:            tags,
-		Capabilities:    capabilities,
+		Registration:    reg,
 		RequestID:       requestID,
 	}, nil
+}
+
+// listEnv splits a comma-separated env var, nil when it is unset or empty.
+func listEnv(name string) []string {
+	if value := os.Getenv(name); value != "" {
+		return strings.Split(value, ",")
+	}
+	return nil
 }
 
 var (
@@ -112,7 +116,7 @@ const (
 var (
 	commonTags            []string
 	commonAdminGroupNames []string
-	commonCapabilities    []string
+	commonRegistration    node.Registration
 	adminId               string
 	jobType               string
 )
@@ -187,7 +191,7 @@ func ProcessNodeRow(req map[string]string) error {
 func processNodeRegister(req map[string]string) error {
 	groups, tags := rowGroupsAndTags(req)
 
-	nodeId, err := node.RegisterNodeInRmng(rmngCtx, req[CERT_HEADER], "", groups, tags, adminId, commonCapabilities)
+	nodeId, err := node.RegisterNodeInRmng(rmngCtx, req[CERT_HEADER], "", groups, tags, adminId, commonRegistration)
 	if err != nil {
 		// Cert parsing fails before the cert CN can be extracted, so fall back
 		// to the operator-supplied node_id from the CSV for failure reporting.
@@ -216,7 +220,7 @@ func processNodeUpdate(req map[string]string) error {
 	// (correcting a mistakenly-registered PEM).
 	newCert := req[CERT_HEADER]
 
-	err := node.UpdateNodeInRmng(rmngCtx, nodeID, newCert, groups, tags, nil)
+	err := node.UpdateNodeInRmng(rmngCtx, nodeID, newCert, groups, tags, node.Registration{})
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Msg("failed to update node: " + nodeID)
 		recordRowOutcome(nodeID, err)
@@ -331,7 +335,7 @@ func HandleContainer(config *ContainerConfig) error {
 	adminId = config.UserID
 	commonTags = config.Tags
 	commonAdminGroupNames = config.AdminGroupNames
-	commonCapabilities = config.Capabilities
+	commonRegistration = config.Registration
 	jobType = resolvedJobType
 
 	user := user.NewUser(adminId)
@@ -379,11 +383,19 @@ func HandleContainer(config *ContainerConfig) error {
 		return rmerror.NewRMError(err, "failed to update node reg request")
 	}
 
-	_, _, err = parallel.ProcessParallel(rmngCtx, nodes, ProcessNodeRow, parallel.ParallelOptions{
-		CollectResults: false,
+	// ProcessNodeRow records its own failures, so failed holds only the rows whose worker panicked.
+	_, failed, _, err := parallel.ProcessParallel(rmngCtx, nodes, func(_ context.Context, row map[string]string) (struct{}, error) {
+		_ = ProcessNodeRow(row)
+		return struct{}{}, nil
 	})
+	if rmngCtx.Err() != nil {
+		return rmerror.NewRMError(err, "ran out of time processing nodes")
+	}
 	if err != nil {
-		return rmerror.NewRMError(err, "failed to process nodes")
+		rlog.Error(rmngCtx).Err(err).Int("rows", len(failed)).Msg("rows panicked")
+	}
+	for _, row := range failed {
+		recordRowOutcome(row[NODE_ID_HEADER], rmerror.NewRMError(nil, "internal error while processing the row, see container logs"))
 	}
 
 	// Clone before persisting so the slice passed to RecordFailures is

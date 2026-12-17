@@ -96,7 +96,7 @@ func readFooterLinks() (links *linksData, complete bool) {
 func footerLink(envParam string) (string, bool) {
 	ctx := context.Background()
 	param := os.Getenv(envParam)
-	value, err := ssmutil.GetParameterWithCaching(ctx, param, false, false)
+	value, err := ssmutil.GetParameterEnvCached(ctx, param, false, false)
 	if err != nil && !ssmutil.IsParameterNotFound(err) {
 		rlog.Warn(ctx).Err(err).Str("parameter", param).Msg("sign-in page: footer link unreadable")
 		return "", false

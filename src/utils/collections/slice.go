@@ -35,3 +35,27 @@ func SlicesEqual[T comparable](slice1, slice2 []T) bool {
 
 	return true
 }
+
+// Union is the entries of every list in order, each once: Union([a b], [b c]) -> [a b c].
+func Union[T comparable](lists ...[]T) []T {
+	var out []T
+	for _, list := range lists {
+		for _, item := range list {
+			if !Contains(out, item) {
+				out = append(out, item)
+			}
+		}
+	}
+	return out
+}
+
+// Difference is the entries of a that b lacks: Difference([a b], [b]) -> [a].
+func Difference[T comparable](a, b []T) []T {
+	var out []T
+	for _, item := range a {
+		if !Contains(b, item) {
+			out = append(out, item)
+		}
+	}
+	return out
+}

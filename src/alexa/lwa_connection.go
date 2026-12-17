@@ -30,13 +30,13 @@ func StoreLWAConnection(ctx context.Context, conn LWAConnection) error {
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to marshal LWA connection")
 	}
-	return ssmutil.StoreParameter(ctx, AlexaSSMLWAConnectionParam, string(payload))
+	return ssmutil.StoreParameterSecure(ctx, AlexaSSMLWAConnectionParam, string(payload))
 }
 
 // GetLWAConnection returns the connected account, or ErrLWANotConnected.
 func GetLWAConnection(ctx context.Context) (LWAConnection, error) {
 	// Uncached: a disconnect or reconnect must take effect on the next request.
-	raw, err := ssmutil.GetParameterWithCaching(ctx, AlexaSSMLWAConnectionParam, true, false)
+	raw, err := ssmutil.GetParameterEnvCached(ctx, AlexaSSMLWAConnectionParam, true, false)
 	if ssmutil.IsParameterNotFound(err) {
 		return LWAConnection{}, ErrLWANotConnected
 	}

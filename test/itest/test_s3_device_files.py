@@ -359,11 +359,11 @@ def test_user_multiple_devices(test_user1):
 
 
 # ---------------------------------------------------------------------------
-# Negative tests: device without S3 capability
+# Negative tests: device without the S3 service
 # ---------------------------------------------------------------------------
 
-def test_device_without_s3_capability_denied(bare_device):
-    """Device registered without capabilities=["s3"] cannot get S3 credentials.
+def test_device_without_s3_service_denied(bare_device):
+    """Device registered without services=["s3"] cannot get S3 credentials.
 
     The IoT Credential Provider should return 400 because the rmng-node-file-policy
     is not attached to the device's certificate.
@@ -373,8 +373,8 @@ def test_device_without_s3_capability_denied(bare_device):
 
     import requests
 
-    # Register a device WITHOUT capabilities (no rmng-node-file-policy attached)
-    device = bare_device(thing_name=f"test-no-s3-cap-{uuid.uuid4().hex[:8]}", capabilities=None)  # No S3 capability
+    # Register a device WITHOUT services (no rmng-node-file-policy attached)
+    device = bare_device(thing_name=f"test-no-s3-cap-{uuid.uuid4().hex[:8]}", services=None)  # No S3 service
 
     try:
         # Try to get S3 credentials from the credential provider
@@ -399,7 +399,7 @@ def test_device_without_s3_capability_denied(bare_device):
 
             # Should fail — device doesn't have rmng-node-file-policy attached
             assert response.status_code != 200, (
-                f"Expected credential provider to deny access for device without S3 capability, "
+                f"Expected credential provider to deny access for device without the S3 service, "
                 f"but got status {response.status_code}"
             )
         finally:

@@ -721,7 +721,7 @@ Alexa sends control directives when the user issues a voice command.
 5. Route to the capability that owns the directive's namespace
 6. Map Alexa params to RainMaker params using cookie parameter mappings
 7. Subscribe to named shadow `params-<groupID>` for the device `<thingName>` to monitor state changes
-8. Publish the control command to the device's desired params on the `rainmaker/nodes/<thingName>/user/params-<groupID>/params` topic
+8. Publish the parameter write to the device's desired params on the `rainmaker/nodes/<thingName>/user/params-<groupID>/params` topic (for a node on a [module transport](node_params_messaging.md#transports), its module's `rainmaker_<transport>/nodes/<thingName>/...` topic, picked from the `cloud_transport` on the node's group row)
 9. Wait for named shadow update for related parameter with timeout
    - If successful, respond with success and current state
    - If timeout or device not reachable, respond with appropriate error

@@ -155,9 +155,8 @@ var _ = Describe("TimeseriesService", func() {
 		})
 
 		It("should be registered as a NodeService", func() {
-			svc, err := service.Registry().GetNodeService("timeseries")
-			Expect(err).To(BeNil())
-			Expect(svc).ToNot(BeNil())
+			svc, ok := service.Registry().GetAllNodeServices()["timeseries"]
+			Expect(ok).To(BeTrue())
 			Expect(svc.GetName()).To(Equal("timeseries"))
 		})
 	})
@@ -211,7 +210,7 @@ var _ = Describe("TimeseriesService", func() {
 					{Key: "temperature", DataType: "float", Timestamp: 1743656583, Value: json.RawMessage(`25.5`)},
 					{Key: "online", DataType: "bool", Timestamp: 1743656583, Value: json.RawMessage(`true`)},
 				},
-			})
+			}, nil)
 			Expect(err).ToNot(HaveOccurred())
 
 			entry, err := timeseries_db.NewTimeseriesDB(rmngCtx).GetLatestTimeseriesData(testNodeID, "temperature", "float")
@@ -227,7 +226,7 @@ var _ = Describe("TimeseriesService", func() {
 					{Key: "energy", DataType: "float", Timestamp: 1000, Value: json.RawMessage(`10`)},
 					{Key: "energy", DataType: "float", Timestamp: 2000, Value: json.RawMessage(`20`)},
 				},
-			})
+			}, nil)
 			Expect(err).ToNot(HaveOccurred())
 
 			operations := mockDB.ProfileGet().Accesses[timeseries_db.RawTSDataTable].Operations
@@ -245,7 +244,7 @@ var _ = Describe("TimeseriesService", func() {
 			for i := points; i > 0; i-- {
 				data = append(data, timeseries_db.NodeTimeseriesPayload{Key: "energy", DataType: "float", Timestamp: int64(i * 1000), Value: json.RawMessage(strconv.Itoa(i))})
 			}
-			Expect(timeseriesService.Put(rmngCtx, testNodeID, timeseries.TimeseriesBatchPayload{Data: data})).To(Succeed())
+			Expect(timeseriesService.Put(rmngCtx, testNodeID, timeseries.TimeseriesBatchPayload{Data: data}, nil)).To(Succeed())
 
 			operations := mockDB.ProfileGet().Accesses[timeseries_db.RawTSDataTable].Operations
 			Expect(operations).To(HaveLen(points))
@@ -348,7 +347,7 @@ var _ = Describe("TimeseriesService", func() {
 			ownerUser.Permissions.SetAllow(utils.GroupCreate.String(), "*")
 			ownerCtx = rmngctx.NewRmngContext(ownerUser)
 
-			createdGroup, err := group.CreateGroupForUser(ownerCtx, "Test Group")
+			createdGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Test Group", nil)
 			Expect(err).To(BeNil())
 			Expect(createdGroup).ToNot(BeNil())
 			groupID = createdGroup.GroupID
@@ -377,7 +376,7 @@ var _ = Describe("TimeseriesService", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to node timeseries data"))
 
-			_, err = group.ShareGroup(ownerCtx, groupID, "shared-ts-user", utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err = group.ShareGroupWithTarget(ownerCtx, groupID, group.ShareTarget{UserID: "shared-ts-user"}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			sharingRequests, err := group.GetMySharingRequests(sharedCtx)
@@ -421,7 +420,7 @@ var _ = Describe("TimeseriesService", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to node timeseries data"))
 
-			_, err = group.ShareSubGroup(ownerCtx, groupID, subgroupID, "shared-ts-user", auth.UserInfo{})
+			_, err = group.ShareSubGroupWithTarget(ownerCtx, groupID, subgroupID, group.ShareTarget{UserID: "shared-ts-user"}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			sharingRequests, err := group.GetMySharingRequests(sharedCtx)
@@ -1302,36 +1301,6 @@ var _ = Describe("Timeseries Service Integration", func() {
 			_, err := timeseriesService.GetLatest(unauthorizedCtx, testNodeID, "temperature", "float")
 			Expect(err).ToNot(BeNil())
 			Expect(err.Error()).To(ContainSubstring("unauthorized"))
-		})
-	})
-
-	Describe("GetTimeRange", func() {
-		It("should return data for specified time range", func() {
-			// Create system actor context for PutTimeseriesData operations
-			systemActor := utils.NewSystemActor()
-			systemRmngCtx := rmngctx.NewRmngContext(systemActor)
-			systemTimeseriesDB := timeseries_db.NewTimeseriesDB(systemRmngCtx)
-
-			// Add test data first
-			testEntry := &timeseries_db.TimeseriesEntry{
-				NodeID:    testNodeID,
-				DataKey:   "temperature",
-				DataType:  "float",
-				Timestamp: 1640995200,
-				Value:     25.5,
-			}
-			err := systemTimeseriesDB.PutTimeseriesData(testEntry)
-			Expect(err).To(BeNil())
-
-			// Get data via service
-			startTime := time.Unix(1640995000, 0)
-			endTime := time.Unix(1640995300, 0)
-			response, err := timeseriesService.GetTimeRange(rmngCtx, testNodeID, "temperature", "float", startTime, endTime)
-			Expect(err).To(BeNil())
-			Expect(response).ToNot(BeNil())
-			Expect(response.Data).To(HaveLen(1))
-			Expect(response.Data[0].Timestamp).To(Equal(int64(1640995200)))
-			Expect(response.Data[0].Value).To(Equal(25.5))
 		})
 	})
 

@@ -48,6 +48,8 @@ github.com/aws/aws-sdk-go-v2/service/iot v1.55.4 h1:kSWUXF8Bmqt7WA0TkQ/+rrGyNooD
 github.com/aws/aws-sdk-go-v2/service/iot v1.55.4/go.mod h1:yutfNjkxEV9lNXKElY0h0C58gIBsEanE/w3Ommjx92w=
 github.com/aws/aws-sdk-go-v2/service/iotdataplane v1.24.6 h1:qDAN8ec/3voE7cRNcI66npzIzQAznfDpeTZshG4wVTs=
 github.com/aws/aws-sdk-go-v2/service/iotdataplane v1.24.6/go.mod h1:cUaYzp38DpZCMPWm8xyO/c3bQTX3oDkJrtl5144bm3U=
+github.com/aws/aws-sdk-go-v2/service/iotwireless v1.56.0 h1:4YOOAr2A8rNt+6vsqaEgDLVBRxcjcpjT5VcJOQuRlzA=
+github.com/aws/aws-sdk-go-v2/service/iotwireless v1.56.0/go.mod h1:99fkJJ+5AnuS5NN+guW2wASnzPKo3eehF+3jT3D5bZE=
 github.com/aws/aws-sdk-go-v2/service/kinesisvideo v1.33.10 h1:Z3xoYyzvZa3YmIzTdUctjgEEvuE6NMcJqEKHAZkJxns=
 github.com/aws/aws-sdk-go-v2/service/kinesisvideo v1.33.10/go.mod h1:EgB0GBJpnq1xEuoeXnpRixPx2kwaWWMkl5JKMXx43f0=
 github.com/aws/aws-sdk-go-v2/service/kms v1.55.0 h1:uB8ymkVosyourmGXCZHyWhJ4wuKA4xq3ii2dVMPtBZY=

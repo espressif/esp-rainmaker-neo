@@ -51,7 +51,7 @@ user.do_user_node_assoc(device, group_id)
 device.wait_for_group_info()
 ```
 
-## Step 4: Device reports shadow data
+## Step 4: Device publishes shadow data
 
 Once connected, the device publishes to `$aws/things/{thingName}/shadow/name/iparams/update` with reported state. This populates the `iparams` shadow, which fleet indexing picks up and makes available to `SearchIndex` — see [Indexed Parameters](../device_management.md) for the document shape and [Fleet Indexing](fleet-indexing.md) for what is indexed.
 

@@ -66,7 +66,7 @@ class AssumeRoleAPI(Construct):
                 get_table_arn(TABLE_NAMES['GROUP_DEVICE_MAPPING'], region) + "/index/*"
             ]
         ))
-        
+
         # Lambda Function
         self.assume_role_function = create_lambda_function(
             self,

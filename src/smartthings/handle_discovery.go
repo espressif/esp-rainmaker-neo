@@ -62,8 +62,9 @@ const stDiscoveryFanout = 25
 // nodeRef is a node together with the group it was reached through, which is what the
 // per-node permission load needs.
 type nodeRef struct {
-	nodeID  string
-	groupID string
+	nodeID         string
+	groupID        string
+	cloudTransport string
 }
 
 func HandleDiscovery(ctx context.Context, request STRequest) (STResponse, error) {
@@ -89,26 +90,27 @@ func HandleDiscovery(ctx context.Context, request STRequest) (STResponse, error)
 	// cross-region hop on most deployments.
 	var refs []nodeRef
 	for _, grp := range groups {
-		for nodeID := range grp.NodeGroupEntries {
-			refs = append(refs, nodeRef{nodeID: nodeID, groupID: grp.GroupID})
+		for nodeID, row := range grp.NodeGroupEntries {
+			refs = append(refs, nodeRef{nodeID: nodeID, groupID: grp.GroupID, cloudTransport: row.CloudTransport})
 		}
 	}
 
 	// The fan-out inherits the caller's deadline, so dispatch stops once the Lambda's
 	// budget is gone rather than building devices nobody will read.
-	results, _, err := parallel.ProcessParallel(ctx, refs,
-		func(ref nodeRef) []STDiscoveryDevice {
-			return discoverDevicesFromNode(rmngCtx, ref.nodeID, ref.groupID)
+	results, _, _, err := parallel.ProcessParallel(ctx, refs,
+		func(_ context.Context, ref nodeRef) ([]STDiscoveryDevice, error) {
+			return discoverDevicesFromNode(rmngCtx, ref), nil
 		},
-		parallel.ParallelOptions{MaxRoutines: stDiscoveryFanout, CollectResults: true},
+		parallel.ParallelOptions{MaxRoutines: stDiscoveryFanout},
 	)
-	if err != nil {
+	if ctx.Err() != nil {
 		return STResponse{}, rmerror.NewRMError(err, "discovery fan-out did not complete")
 	}
+	if err != nil {
+		rlog.Warn(rmngCtx).Err(err).Msg("skipping nodes whose discovery panicked")
+	}
 
-	// One node must not cost the account its other devices, and nothing needs collecting
-	// per node: discoverDevicesFromNode already logs its own failures and returns an empty
-	// slice, and ProcessParallel logs a worker that panicked.
+	// One node must not cost the account its other devices: discoverDevicesFromNode logs its own failures and returns an empty slice, as does a node that panicked.
 	var devices []STDiscoveryDevice
 	for _, nodeDevices := range results {
 		devices = append(devices, nodeDevices...)
@@ -182,16 +184,17 @@ func needsCallbackGrant(ctx context.Context, userID string) bool {
 // auto-enables the st_en flag and pushes getSTEn to the device (mirroring Alexa's
 // HandleDiscover and GVA's HandleSync) — this makes the device start emitting
 // "smartthings" in its shadow notify map, which is what triggers proactive state callbacks.
-func discoverDevicesFromNode(ctx *rmngctx.RmngContext, nodeID string, groupID string) []STDiscoveryDevice {
+func discoverDevicesFromNode(ctx *rmngctx.RmngContext, ref nodeRef) []STDiscoveryDevice {
+	nodeID, groupID := ref.nodeID, ref.groupID
 	devices := buildSTDevices(ctx, nodeID, groupID)
 
 	// Mark node as SmartThings-enabled since it has discoverable devices
 	if len(devices) > 0 {
 		n := node.NewNode(nodeID)
+		n.SetCloudTransport(ref.cloudTransport)
 		if err := n.UpdateSTEnabled(ctx.Context, true); err != nil {
 			rlog.Debug(ctx).Err(err).Str("nodeID", nodeID).Msg("failed to update SmartThings enabled status")
 		}
-		n = node.NewNode(nodeID)
 		if err := n.SendSTEnabled(ctx.Context); err != nil {
 			rlog.Debug(ctx).Err(err).Str("nodeID", nodeID).Msg("failed to send SmartThings enabled notification")
 		}

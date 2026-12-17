@@ -6,7 +6,7 @@
 
 Covers the production rmng-bridge stack's addChild + removeChild
 flows. Each test runs against a fresh bridge (registered via
-capabilities=['bridge']) in a fresh group via the `bridge_in_group`
+roles=['bridge']) in a fresh group via the `bridge_in_group`
 fixture in conftest.py. See docs/en/specs/bridge.md §4.2 / §4.3 for the
 addChild/removeChild protocol.
 """
@@ -18,6 +18,8 @@ from queue import Empty
 import boto3
 import pytest
 from botocore.exceptions import ClientError
+
+from test.itest.conftest import assert_node_listed
 
 BRIDGE_CHILDREN_TABLE = "rmng-bridge-children"
 GROUP_NODE_ASSOC_TABLE = "rmng-group-node-assoc"
@@ -168,6 +170,8 @@ def test_addchild_creates_thing_ddb_and_group_assoc(
     assert _ddb_get_bridge_child(ddb, parent, child) is not None
     assert _iot_thing_exists(iot, child)
     assert _ddb_get_group_assoc(ddb, group_id, child) is not None
+    assert_node_listed(bridge_in_group["group_api"], group_id, parent, "mqtt", ["mqtt"], ["bridge"])
+    assert_node_listed(bridge_in_group["group_api"], group_id, child, "bridge", ["bridge"])
 
 
 def test_addchild_idempotent_on_child_local_id(bridge_in_group):

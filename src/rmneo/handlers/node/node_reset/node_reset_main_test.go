@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
@@ -263,6 +264,23 @@ var _ = Describe("handleRequest", func() {
 		test_utils.AssertNodeServiceDataExists(otherNodeID, "schedule")
 		test_utils.AssertNodeServiceDataExists(otherNodeID, "trigger")
 		test_utils.AssertAutomationExists(groupID, "other-auto")
+	})
+
+	It("should tell a node already out of its group that its schedules are gone, without a query on the group table", func() {
+		nodeID := "left-node"
+		test_utils.SetupNodeServiceData(nodeID, "schedule", map[string]interface{}{
+			"Schedules": []interface{}{map[string]interface{}{"id": "s1"}},
+		})
+		iotDataClient := awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
+		iotDataClient.PublishCalls = nil
+		awscommon.SetDynamoDBClient(&mock.FailingIndexQuery{DynamoDBMock: mockDB, IndexName: group_node_db.GroupDeviceMappingByNodeIDIndex})
+
+		Expect(handleRequest(context.Background(), node.NodeDataResetEvent{NodeIDs: []string{nodeID}, OldGroupID: "left-grp"})).To(Succeed())
+
+		Expect(iotDataClient.PublishCalls).NotTo(BeEmpty())
+		for _, call := range iotDataClient.PublishCalls {
+			Expect(*call.Topic).To(Equal("rainmaker/nodes/" + nodeID + "/from_cloud"))
+		}
 	})
 
 	It("should return error on empty node_ids without deleting anything", func() {

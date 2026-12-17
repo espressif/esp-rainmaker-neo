@@ -272,7 +272,7 @@ selected by whether a `nodeId` path parameter is present:
 | `POST /v1/assumed-roles` | MQTT | any authenticated user | MQTT topics for **all groups/subgroups the caller can access** |
 | `POST /v1/groups/{groupId}/assumed-roles` | MQTT | any caller with access to the group | MQTT topics scoped to that **one group** |
 | `POST /v1/groups/{groupId}/subgroups/{subGroupId}/assumed-roles` | MQTT | any caller with access to the subgroup | MQTT topics scoped to that **one subgroup** |
-| `POST /v1/groups/{groupId}/nodes/{nodeId}/assumed-roles` | **services** | user (or admin) with access to the node | **S3/KVS** for that **one node** — no IoT statements |
+| `POST /v1/groups/{groupId}/nodes/{nodeId}/assumed-roles` | **services** | user (or admin) with access to the node | **S3/KVS** for that **one node**, or its params shadow in this group — no other IoT statement |
 
 Common path (both modes):
 
@@ -280,7 +280,7 @@ Common path (both modes):
    selected when a `nodeId` path parameter is present.
 2. Validate the request: in MQTT mode, `services` must be **absent**; in
    services mode, `groupId` + `nodeId` are required and `services` must be a
-   non-empty subset of `{"s3","kvs"}` (any other value → 400).
+   non-empty subset of `{"s3","kvs","params"}` (any other value → 400).
 3. Build the request context from the request.
 4. `GetCallerIdentity` to obtain the account ID used to template resource ARNs.
 5. Build the mode-specific session policy (§3.3 / §3.4).
@@ -314,20 +314,27 @@ credentials are issued but cannot connect to the broker.
 Topic ARNs are appended as follows:
 
 - **Full-group access** contributes, for each group: a shadow-filter resource
-  (`.../shadow/name/params-<group>*/*`), a unicast params publish resource
-  (`.../rainmaker/nodes/*/user/params-<group>*/*`), a group-control topic, and
-  a subgroup-control wildcard. Because a full-group grant already covers all
-  its subgroups, per-subgroup ARNs are skipped for those groups.
+  (`.../shadow/name/params-<group>*/*`), a params publish resource
+  (`.../rainmaker*nodes/*/user/params-<group>*/*`, which also covers a module
+  node's topic, see [Transports](node_params_messaging.md#transport-access-control)), and one control resource
+  (`.../rainmaker/nodes/groups/<group>/*control`) covering the group's own control
+  topic and every subgroup's. Because a full-group grant already covers all its subgroups,
+  per-subgroup ARNs are skipped for those groups.
 - **Subgroup-only access** contributes, for each shared subgroup of a group the
-  caller does *not* fully own, a shadow-filter, a unicast params publish
-  resource (`.../rainmaker/nodes/*/user/params-<group>*<subgroup>*/*`) and a
-  subgroup-control topic ARN.
+  caller does *not* fully own, a shadow-filter, a params publish resource
+  (`.../rainmaker*nodes/*/user/params-<group>*<subgroup>*/*`, covering both topic
+  families the same way) and a subgroup-control topic ARN.
+- **Params shadows are read-only.** The shadow resources allow subscribe, receive
+  and publish, and one fixed `Deny` on publishing to any `$aws/*/update*` or
+  `$aws/*/delete*` topic leaves `get` as the only shadow request a user can make.
+  Params reach a node only through its transport's to-node topic. The node-scoped
+  `params` service is a separate policy and does grant `update`.
 
 The set of groups/subgroups the caller may access is resolved as follows:
 
 - **No `groupId` (the `/v1/assumed-roles` route):** the caller's full access
   map is returned. This is the normal per-user MQTT-credential path.
-- **With `groupId` (the group-scoped routes):** an admin is granted the whole requested group through a system actor, so it can mint credentials for a group it does not belong to. Every other caller is narrowed to the scope its own user-group grant carries — a subgroup-only member gets exactly its shared subgroups, never the group's wildcards — and is refused with 403 if it has no grant on that group. Only one group is encoded, so the policy stays a constant ~850 characters for an admin, a full-group member, and any caller on the per-subgroup route. A subgroup-only member asking for the whole group still gets three ARNs per shared subgroup; past roughly 5 the policy overruns the STS cap and the route returns 422 `"... request per subgroup"`, pointing the client at `POST /v1/groups/{groupId}/subgroups/{subGroupId}/assumed-roles`.
+- **With `groupId` (the group-scoped routes):** an admin is granted the whole requested group through a system actor, so it can mint credentials for a group it does not belong to. Every other caller is narrowed to the scope its own user-group grant carries — a subgroup-only member gets exactly its shared subgroups, never the group's wildcards — and is refused with 403 if it has no grant on that group. Only one group is encoded, so the policy stays a constant ~930 characters for an admin, a full-group member, and any caller on the per-subgroup route. A subgroup-only member asking for the whole group still gets three ARNs per shared subgroup; past 4 the policy overruns the STS cap and the route returns 422 `"... request per subgroup"`, pointing the client at `POST /v1/groups/{groupId}/subgroups/{subGroupId}/assumed-roles`.
 
 The resulting credentials, used to connect to IoT Core, can publish/subscribe
 only within the caller's entitled topic space — the enforcement point for the
@@ -336,8 +343,8 @@ group-control and shadow flows described in `group-control-feature.md` and
 
 **Known limitation — accessible-group ceiling.** STS caps the inline
 `AssumeRole` `Policy` parameter at **2048 characters**, and the MQTT document
-grows by roughly 343 characters per full-access group on about 503 characters of
-fixed overhead. That puts the ceiling at **4 full-access groups per session**.
+grows by roughly 250 to 260 characters per full-access group on about 660 characters of
+fixed overhead. That puts the ceiling at **5 full-access groups per session**.
 A caller above the ceiling is rejected with **HTTP 500** and
 `"Unable to issue credentials: too many accessible groups to encode in a
 session policy"` — the handler measures the document and fails fast rather than
@@ -345,11 +352,10 @@ letting STS return a `ValidationError` that is indistinguishable from a
 transient fault in the logs. Such a caller cannot obtain MQTT credentials at
 all. See also `limits.md`.
 
-### 3.4 Services-mode session policy (per-node S3/KVS)
+### 3.4 Services-mode session policy (per-node S3/KVS/params)
 
-The services-mode session policy builds a document with **no IoT statements at
-all** — only the requested per-node services, scoped to the single
-`nodeId`:
+The services-mode session policy holds only the requested per-node services,
+scoped to the single `nodeId`. Only `params` carries IoT statements:
 
 - **`s3`** (only if a files bucket is configured): `s3:ListBucket` on the
   bucket conditioned to prefix `node-data/<nodeId>/*`, plus `s3:GetObject` /
@@ -358,6 +364,10 @@ all** — only the requested per-node services, scoped to the single
   `GetSignalingChannelEndpoint`, `DescribeSignalingChannel`,
   `GetIceServerConfig` on channel `rmng-v1-<nodeId>/*`. See
   `kvs-camera-streaming.md`.
+- **`params`**: `iot:Connect` on the caller's own client ids, and
+  `iot:Publish` (`update`, `get`), `iot:Subscribe` and `iot:Receive` on this
+  node's params shadow in this group. Only the group's primary user gets it, and
+  only for a node that cannot report its own params, such as a Sidewalk device.
 
 Authorization is done up-front, using O(1) lookups:
 
@@ -539,7 +549,7 @@ The response echoes the `endpoint_id`; callers **must persist it** to later
 
 ## 8. Known limitations
 
-- **Accessible-group ceiling on MQTT credentials.** A caller with more than 4
+- **Accessible-group ceiling on MQTT credentials.** A caller with more than 5
   full-access groups cannot be issued MQTT credentials: the session policy
   exceeds STS's 2048-character inline-policy limit (§3.3).
 

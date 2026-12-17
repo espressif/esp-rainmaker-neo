@@ -876,7 +876,7 @@ var _ = Describe("AutomationService", func() {
 			ownerUser.Permissions.SetAllow(utils.GroupCreate.String(), "*")
 			ownerCtx = rmngctx.NewRmngContext(ownerUser)
 
-			createdGroup, err := group.CreateGroupForUser(ownerCtx, "Test Group")
+			createdGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Test Group", nil)
 			Expect(err).To(BeNil())
 			Expect(createdGroup).ToNot(BeNil())
 			sharedGroup = createdGroup.GroupID
@@ -913,7 +913,7 @@ var _ = Describe("AutomationService", func() {
 			_, err := automationService.Get(sharedCtx, sharedGroup)
 			Expect(err).To(HaveOccurred())
 
-			_, err = group.ShareGroup(ownerCtx, sharedGroup, "shared-user", utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err = group.ShareGroupWithTarget(ownerCtx, sharedGroup, group.ShareTarget{UserID: "shared-user"}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			sharingRequests, err := group.GetMySharingRequests(sharedCtx)
@@ -977,7 +977,7 @@ var _ = Describe("AutomationService", func() {
 			_, err = automationService.Get(sharedCtx, sharedGroup)
 			Expect(err).To(HaveOccurred())
 
-			_, err = group.ShareSubGroup(ownerCtx, sharedGroup, subgroupID, "shared-user", auth.UserInfo{})
+			_, err = group.ShareSubGroupWithTarget(ownerCtx, sharedGroup, subgroupID, group.ShareTarget{UserID: "shared-user"}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			sharingRequests, err := group.GetMySharingRequests(sharedCtx)
@@ -1058,7 +1058,7 @@ var _ = Describe("AutomationService", func() {
 			sharedUser := user.NewUser("shared-user")
 			sharedCtx := rmngctx.NewRmngContext(sharedUser)
 
-			_, err = group.ShareSubGroup(ownerCtx, sharedGroup, subgroupVisible.SubGroupID, "shared-user", auth.UserInfo{})
+			_, err = group.ShareSubGroupWithTarget(ownerCtx, sharedGroup, subgroupVisible.SubGroupID, group.ShareTarget{UserID: "shared-user"}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			sharingRequests, err := group.GetMySharingRequests(sharedCtx)

@@ -255,7 +255,7 @@ def test_mcp_tool_descriptions_carry_their_guidance(test_user1, mcp_client):
 
     list_devices = tools["list_devices"]["description"]
     assert "spec" in list_devices, \
-        "list_devices must distinguish what a device reports from what it will accept"
+        "list_devices must distinguish what a device sends from what it will accept"
 
     for tool_name in ("list_devices", "list_groups"):
         description = tools[tool_name]["description"]

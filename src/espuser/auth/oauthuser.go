@@ -56,7 +56,7 @@ var _ AuthService = (*OAuthUserAuthService)(nil)
 
 func NewOAuthUserAuthService(ctx context.Context) (*OAuthUserAuthService, error) {
 	// Fetch JWKS from SSM Parameter Store
-	userPoolJWKS, err := ssmutil.GetParameterWithCaching(ctx, os.Getenv("USER_JWKS_PARA_NAME"), false) // Caching as the info is not expected to change frequently and leads to throttling errors for sign in
+	userPoolJWKS, err := ssmutil.GetParameterEnvCached(ctx, os.Getenv("USER_JWKS_PARA_NAME"), false) // Caching as the info is not expected to change frequently and leads to throttling errors for sign in
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to get JWKS from SSM parameter")
 	}
@@ -224,7 +224,7 @@ func (s *OAuthUserAuthService) newMinter(ctx context.Context) (*jwtutil.Minter, 
 // Takes the last key because the publisher appends, so during a rotation overlap the newest key
 // still wins.
 func publishedKid(ctx context.Context) (string, error) {
-	jwksJSON, err := ssmutil.GetParameterWithCaching(ctx, os.Getenv("USER_JWKS_PARA_NAME"), false)
+	jwksJSON, err := ssmutil.GetParameterEnvCached(ctx, os.Getenv("USER_JWKS_PARA_NAME"), false)
 	if err != nil {
 		return "", rmerror.NewRMError(err, "failed to load published JWKS for the signing kid")
 	}

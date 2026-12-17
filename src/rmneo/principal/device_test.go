@@ -8,6 +8,8 @@ import (
 	"context"
 	"strings"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
@@ -115,7 +117,7 @@ var _ = Describe("Device principal", func() {
 			adminCtx.SetAllow(utils.NodeEditGroups, nodeID)
 			adminCtx.SetAllow(utils.GroupEditNodes, otherGroup)
 			adminCtx.SetAllow(utils.NodeGet, nodeID)
-			_, err := group.AddNode(adminCtx, otherGroup, nodeID, nil)
+			_, err := group.AddNode(adminCtx, otherGroup, nodeID, group_node_db.MQTTNode)
 			Expect(err).ToNot(HaveOccurred())
 
 			after := principal.FromAPIRequest(ctx, requestFrom(identity))

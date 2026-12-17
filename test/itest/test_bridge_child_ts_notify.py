@@ -16,7 +16,7 @@ The mechanism (same as to_cloud):
   2. The existing `node_ts_rule` (filter `rainmaker/nodes/+/ts/+`)
      extracts `topic(3) = <child>` and writes to the
      `rmng-raw-ts-data` table.
-  3. Batched reports take the `/batch` segment and `node_ts_batch_rule`
+  3. Batched timeseries messages take the `/batch` segment and `node_ts_batch_rule`
      (filter `rainmaker/nodes/+/ts/+/batch`) instead, which hands the
      points to timeseries_ingest_handler. The policy needs no new
      statement: `*` spans `/` in an IoT policy resource, so the

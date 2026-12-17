@@ -150,11 +150,11 @@ def test_device_fast_reconnect_preserves_online(associated_device):
 
 # Group-less nodes: the shadow name is derived as "params-<groupID>...", which
 # renders as the bare "params-" for a node with no group. That is the name such a
-# device reports into, so presence writes offline there as well as to the
+# device publishes into, so presence writes offline there as well as to the
 # group-independent "iparams".
 
 def _connect_groupless_device(bare_device):
-    """Register a never-associated device, report online into "params-" as
+    """Register a never-associated device, publish online into "params-" as
     firmware does, then disconnect it."""
     device = bare_device()
 
@@ -166,12 +166,12 @@ def _connect_groupless_device(bare_device):
     assert session_id, \
         f"node_connected_rule did not populate rmng-nodes-online for {device.node_thing_name}"
 
-    # Boot reports online into both shadows, so seed both: asserting iparams flips
+    # Boot publishes online into both shadows, so seed both: asserting iparams flips
     # to false only means something if it was true first.
     assert device.shadow_connect(["params-"]), "Failed to connect device shadow client"
     for shadow_name in ("params-", "iparams"):
         assert device.update_named_shadow(shadow_name, {"online": True}), \
-            f"Device failed to report online into the {shadow_name} shadow"
+            f"Device failed to publish online into the {shadow_name} shadow"
     for shadow_name in ("params-", "iparams"):
         assert wait_for_reported_online(device.node_thing_name, shadow_name, expected=True, timeout=20) is True, \
             f"Device's own online:true never landed in {shadow_name}"
@@ -183,7 +183,7 @@ def _connect_groupless_device(bare_device):
 def test_groupless_node_disconnect_writes_offline_shadows(bare_device):
     """Both shadows a group-less node has must be corrected to offline.
 
-    "params-" is the name it reports into (the shadow name renders that way for
+    "params-" is the name it publishes into (the shadow name renders that way for
     an empty group) and "iparams" is group-independent. Without the matching
     offline writes the reported online:true is stuck until association deletes
     the shadow. Requires the fix to be deployed.

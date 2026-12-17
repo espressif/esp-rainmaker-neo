@@ -287,12 +287,13 @@ Deploying this feature provisions the following resources in the base stack:
 ### 7.2 Node Registration Behavior
 
 S3 file access is opt-in per node at registration time. The node registration
-API (`POST /v1/admin/nodes`) accepts an optional `capabilities` field in the
+API (`POST /v1/admin/nodes`) accepts an optional `services` field in the
 request body (e.g. `["s3"]`). The base node policy (`rmng-base-node-policy`) is
 always attached to the device certificate; the `rmng-node-file-policy` is
-attached only when `"s3"` is present in `capabilities`. Nodes registered
+attached only when `"s3"` is present in `services`. Nodes registered
 without it behave exactly as before (backward-compatible). Bulk registration
-honors the same capabilities selection.
+and claim-verify honor the same `services` selection
+([node_reg.md §3.10](node_reg.md#310-roles-and-their-policies)).
 
 ### 7.3 Assume-Role Behavior
 

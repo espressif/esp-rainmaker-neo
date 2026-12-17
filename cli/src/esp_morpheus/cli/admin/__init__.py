@@ -32,6 +32,7 @@ from . import (
     platforms,
     providers,
     runtime,
+    sidewalk,
     testdata,
 )
 
@@ -168,7 +169,7 @@ def admin(ctx, password):
 # `guide` needs nothing itself: it prints the console half of a setup whose other half is here.
 for command in (botuser.bot_user, clients.clients, guide, integrations.integrations, messaging.ses,
                 messaging.sns, nodes.nodes, platforms.platforms, providers.providers,
-                runtime.claiming, runtime.iot_event_mode, testdata.test_data):
+                runtime.claiming, runtime.iot_event_mode, sidewalk.sidewalk_sim, testdata.test_data):
     admin.add_command(command)
 
 # Same reason, one level down: the node it writes is inert until `test-data setup` registers it.

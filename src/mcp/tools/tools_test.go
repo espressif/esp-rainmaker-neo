@@ -7,6 +7,8 @@ package mcp
 import (
 	"testing"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
@@ -19,14 +21,14 @@ func tenant(t *testing.T, userID, groupName, nodeID string) (*rmngctx.RmngContex
 	t.Helper()
 
 	ctx := rmngctx.NewRmngContext(user.NewUser(userID))
-	grp, err := group.CreateGroupForUser(ctx, groupName)
+	grp, err := group.CreateGroupForUserWithOptions(ctx, groupName, nil)
 	if err != nil {
 		t.Fatalf("failed to create group for %s: %v", userID, err)
 	}
 	if err := ctx.SetAllow(utils.NodeAll, nodeID); err != nil {
 		t.Fatalf("failed to grant node access for %s: %v", userID, err)
 	}
-	if _, err := group.AddNode(ctx, grp.GroupID, nodeID, nil); err != nil {
+	if _, err := group.AddNode(ctx, grp.GroupID, nodeID, group_node_db.MQTTNode); err != nil {
 		t.Fatalf("failed to add node for %s: %v", userID, err)
 	}
 	return ctx, grp.GroupID

@@ -54,3 +54,8 @@ The Term column lists the canonical form first, with accepted variants and ident
 | User-Node Association (`User-Node Associations`) | Association between User accounts and Nodes. |
 | Wi-Fi Provisioning (`Wi-Fi`, hyphenated) | Setup stage during which Nodes receive Wi-Fi credentials. |
 | X.509 Certificate | Mutual-auth credential between Node and Cloud. |
+| Cloud Transport (`cloud_transport`, plugin transport) | How the cloud reaches a Node: its own MQTT session (`mqtt`), a parent's (`bridge`), a device with the `matter_bridge` role (`matter_bridge`, pure Matter) or a plugin transport, such as `sidewalk`. One per Node, stored on the Node record and the group row; a plugin's commands go on `rainmaker_<transport>/nodes/<node_id>/user/<shadow>/params`. See `docs/en/specs/node_params_messaging.md` (Transports). |
+| Transports (`transports`; formerly `capabilities`) | Every way a Node can be reached: its Cloud Transport first, then `matter` for a Node on the group's Matter fabric, e.g. `["mqtt","matter"]`. See `docs/en/specs/node_reg.md` §3.9. |
+| Group Capabilities (`capabilities`) | On a Group, the features it has, e.g. `["matter"]` for a Matter fabric; each has a `cap_<name>` column. Not a Node field. See `docs/en/specs/group.md`. |
+| Node Role (`roles`; formerly `node_type`) | What a Node does for other Nodes besides being a device, e.g. `["bridge","controller"]`. Stored on the Node record; each role's module attaches its IoT policy at registration. Not an IAM role. |
+| Node Services (`services`) | The per-Node AWS services a Node's certificate may use: `s3`, `kvs`. Not the Service entity of a Node's Configuration. |

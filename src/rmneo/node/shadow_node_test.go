@@ -5,23 +5,27 @@
 package node_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
-
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
-	rmngctx "github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
-
-	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -298,9 +302,9 @@ var _ = Describe("ShadowNode", func() {
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
 
 			// Create group and add node
-			grp, err := group.CreateGroupForUser(rmng_context, "my-group")
+			grp, err := group.CreateGroupForUserWithOptions(rmng_context, "my-group", nil)
 			Expect(err).To(BeNil())
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, grp.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, grp.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 			test_utils.AssertNodeInGroup(grp.GroupID, nodeID)
 
@@ -324,7 +328,7 @@ var _ = Describe("ShadowNode", func() {
 			lambdaMock.InvokeCalls = nil
 
 			// Add again to the same group — should succeed (no-op)
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, grp.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, grp.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Node still in group
@@ -375,9 +379,9 @@ var _ = Describe("ShadowNode", func() {
 			oldCtx := rmngctx.NewRmngContext(oldUser)
 			oldCtx.SetAllow(utils.NodeAll, nodeID)
 
-			oldGroup, err := group.CreateGroupForUser(oldCtx, "old-user-group")
+			oldGroup, err := group.CreateGroupForUserWithOptions(oldCtx, "old-user-group", nil)
 			Expect(err).To(BeNil())
-			err = node.ShadowNodeAddToGroup(oldCtx, nodeID, oldGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(oldCtx, nodeID, oldGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 			test_utils.AssertNodeInGroup(oldGroup.GroupID, nodeID)
 			VerifyGetGroupInfo(iotDataClient, nodeID, oldGroup.GroupID, []string{})
@@ -415,10 +419,10 @@ var _ = Describe("ShadowNode", func() {
 			newCtx := rmngctx.NewRmngContext(newUser)
 			newCtx.SetAllow(utils.NodeAll, nodeID)
 
-			newGroup, err := group.CreateGroupForUser(newCtx, "new-user-group")
+			newGroup, err := group.CreateGroupForUserWithOptions(newCtx, "new-user-group", nil)
 			Expect(err).To(BeNil())
 
-			err = node.ShadowNodeAddToGroup(newCtx, nodeID, newGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(newCtx, nodeID, newGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Node group entry: new mapping created
@@ -457,7 +461,7 @@ var _ = Describe("ShadowNode", func() {
 			rmng_context := rmngctx.NewRmngContext(newUser)
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
 
-			mainGroup, err := group.CreateGroupForUser(rmng_context, groupName)
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, groupName, nil)
 			Expect(err).To(BeNil())
 
 			// Create a subgroup
@@ -469,7 +473,7 @@ var _ = Describe("ShadowNode", func() {
 			Expect(err).To(BeNil())
 
 			// Add node to main group first
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Create some data in named shadow of the thing
@@ -489,7 +493,7 @@ var _ = Describe("ShadowNode", func() {
 				GroupID: mainGroup.GroupID,
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroup.SubGroupID, SubGroupName: subGroup.SubGroupName, NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, SubGrp1: subGroup.SubGroupID},
+						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup.SubGroupID},
 					}},
 					{SubGroupID: subGroup2.SubGroupID, SubGroupName: subGroup2.SubGroupName},
 				},
@@ -519,10 +523,10 @@ var _ = Describe("ShadowNode", func() {
 				GroupID: mainGroup.GroupID,
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroup.SubGroupID, SubGroupName: subGroup.SubGroupName, NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, SubGrp1: subGroup.SubGroupID, SubGrp2: subGroup2.SubGroupID},
+						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup.SubGroupID, SubGrp2: subGroup2.SubGroupID},
 					}},
 					{SubGroupID: subGroup2.SubGroupID, SubGroupName: subGroup2.SubGroupName, NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, SubGrp1: subGroup.SubGroupID, SubGrp2: subGroup2.SubGroupID},
+						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup.SubGroupID, SubGrp2: subGroup2.SubGroupID},
 					}},
 				},
 			}
@@ -554,7 +558,7 @@ var _ = Describe("ShadowNode", func() {
 			rmng_context := rmngctx.NewRmngContext(newUser)
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
 
-			mainGroup, err := group.CreateGroupForUser(rmng_context, groupName)
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, groupName, nil)
 			Expect(err).To(BeNil())
 
 			// Create two subgroups
@@ -564,7 +568,7 @@ var _ = Describe("ShadowNode", func() {
 			Expect(err).To(BeNil())
 
 			// Add node to main group
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Add node to both subgroups
@@ -597,7 +601,7 @@ var _ = Describe("ShadowNode", func() {
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroup.SubGroupID, SubGroupName: subGroup.SubGroupName},
 					{SubGroupID: subGroup2.SubGroupID, SubGroupName: subGroup2.SubGroupName, NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, SubGrp2: subGroup2.SubGroupID},
+						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp2: subGroup2.SubGroupID},
 					}},
 				},
 			}
@@ -654,11 +658,11 @@ var _ = Describe("ShadowNode", func() {
 			rmng_context := rmngctx.NewRmngContext(newUser)
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
 
-			mainGroup, err := group.CreateGroupForUser(rmng_context, groupName)
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, groupName, nil)
 			Expect(err).To(BeNil())
 
 			// Add node to main group
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Try to remove node from non-existent subgroup
@@ -675,11 +679,11 @@ var _ = Describe("ShadowNode", func() {
 			rmng_context := rmngctx.NewRmngContext(newUser)
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
 
-			mainGroup, err := group.CreateGroupForUser(rmng_context, groupName)
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, groupName, nil)
 			Expect(err).To(BeNil())
 
 			// Add node to main group
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Create two subgroups
@@ -702,7 +706,7 @@ var _ = Describe("ShadowNode", func() {
 				GroupID: mainGroup.GroupID,
 				SubGroups: []group.SubGroup{
 					{SubGroupID: subGroup.SubGroupID, SubGroupName: subGroup.SubGroupName, NodeGroupEntries: map[string]*group_node_db.GroupNode{
-						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, SubGrp1: subGroup.SubGroupID},
+						nodeID: {GroupID: mainGroup.GroupID, NodeID: nodeID, CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: subGroup.SubGroupID},
 					}},
 					{SubGroupID: subGroup2.SubGroupID, SubGroupName: subGroup2.SubGroupName},
 				},
@@ -725,7 +729,7 @@ var _ = Describe("ShadowNode", func() {
 			rmng_context := rmngctx.NewRmngContext(newUser)
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
 			// Create a new group
-			mainGroup, err := group.CreateGroupForUser(rmng_context, groupName)
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, groupName, nil)
 			Expect(err).To(BeNil())
 
 			// Create a subgroup
@@ -749,11 +753,11 @@ var _ = Describe("ShadowNode", func() {
 			rmng_context := rmngctx.NewRmngContext(newUser)
 			rmng_context.SetAllow(utils.NodeAll, nodeID)
 
-			mainGroup, err := group.CreateGroupForUser(rmng_context, groupName)
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, groupName, nil)
 			Expect(err).To(BeNil())
 
 			// Add node to main group
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Try to add node to non-existent subgroup
@@ -785,11 +789,11 @@ var _ = Describe("ShadowNode", func() {
 
 		It("should succeed even if IoT thing is not registered (best-effort attribute update)", func() {
 			delete(iotClient.Things, nodeID)
-			mainGroup, err := group.CreateGroupForUser(rmng_context, "attr-fail-group")
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "attr-fail-group", nil)
 			Expect(err).To(BeNil())
 
 			// ShadowNodeAddToGroup should succeed even if UpdateThingAttribute fails
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Group membership notification should still be sent
@@ -818,10 +822,10 @@ var _ = Describe("ShadowNode", func() {
 		})
 
 		It("should send empty notification even when IoT thing is not registered (best-effort attribute clear)", func() {
-			mainGroup, err := group.CreateGroupForUser(rmng_context, "remove-test-group-2")
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "remove-test-group-2", nil)
 			Expect(err).To(BeNil())
 
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			// Unregister IoT thing
@@ -851,11 +855,11 @@ var _ = Describe("ShadowNode", func() {
 			lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
 			lambdaMock.InvokeCalls = nil
 
-			mainGroup, err := group.CreateGroupForUser(rmng_context, "full-disassoc-test")
+			mainGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "full-disassoc-test", nil)
 			Expect(err).To(BeNil())
 
 			// Add node to group
-			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, nil)
+			err = node.ShadowNodeAddToGroup(rmng_context, nodeID, mainGroup.GroupID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 			test_utils.AssertNodeInGroup(mainGroup.GroupID, nodeID)
 
@@ -956,4 +960,116 @@ var _ = Describe("ShadowNode", func() {
 		})
 	})
 
+})
+
+var _ = Describe("who is told when a node leaves a group", func() {
+	var (
+		ctx        *rmngctx.RmngContext
+		grp        *group.Group
+		lambdaMock *mock.LambdaMock
+	)
+
+	invoked := func() []string {
+		var names []string
+		for _, call := range lambdaMock.InvokeCalls {
+			names = append(names, *call.FunctionName)
+		}
+		return names
+	}
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		ctx = rmngctx.NewRmngContext(user.NewUser("owner-user"))
+		lambdaMock = awscommon.GetLambdaClient().(*mock.LambdaMock)
+		DeferCleanup(test_utils.UseTransports(test_utils.FakeTransport{NoFromCloud: true, Subscribed: []transport.Hook{transport.HookNodeAssociated, transport.HookNodeConfigUploaded, transport.HookNodeLeftGroup, transport.HookNodeRolesChanged}}))
+		var err error
+		grp, err = group.CreateGroupForUserWithOptions(ctx, "Owner Group", nil)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	place := func(nodeID string, nodeTransports group_node_db.NodeTransports) {
+		ctx.SetAllow(utils.NodeAll, nodeID)
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nodeTransports)).To(Succeed())
+		lambdaMock.InvokeCalls = nil
+	}
+
+	It("tells the node's plugin, from the row, without reading the record", func() {
+		place("plugin-node", group_node_db.PluginNode("fake", false))
+		Expect(node.ShadowNodeRemoveFromGroup(ctx, "plugin-node", grp.GroupID)).To(Succeed())
+		Expect(invoked()).To(ContainElement("rmng-fake-node-left-group-hook"))
+	})
+
+	It("removes a node for a caller that tells no owner without reading its record", func() {
+		place("parent", group_node_db.MQTTNode)
+		original := awscommon.GetDynamoDBClient()
+		awscommon.SetDynamoDBClient(mock.TableReadFailure{DynamoDBClientInterface: original, Table: node_details_db.NodeDetailsTable, Err: errors.New("ProvisionedThroughputExceededException")})
+		DeferCleanup(func() { awscommon.SetDynamoDBClient(original) })
+
+		_, err := node.ShadowNodeRemoveFromGroupAuthorized(ctx, "parent", grp.GroupID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(invoked()).NotTo(ContainElement(HaveSuffix("-hook")))
+	})
+
+	It("tells the bridge module about a bridge parent, from its record", func() {
+		Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).AddNode(node_details_db.NewNodeDetails("parent", "mqtt", []string{"bridge"}, nil))).To(Succeed())
+		place("parent", group_node_db.MQTTNode)
+		Expect(node.ShadowNodeRemoveFromGroup(ctx, "parent", grp.GroupID)).To(Succeed())
+		Expect(invoked()).To(ContainElement("rmng-bridge-node-left-group-hook"))
+	})
+
+	It("tells nobody about a Wi-Fi node", func() {
+		place("plain", group_node_db.MQTTNode)
+		Expect(node.ShadowNodeRemoveFromGroup(ctx, "plain", grp.GroupID)).To(Succeed())
+		Expect(invoked()).NotTo(ContainElement(HaveSuffix("node-left-group-hook")))
+	})
+
+	It("tells the old roles and plugin transport when the node moves to another group", func() {
+		place("mover", group_node_db.PluginNode("fake", false))
+		other, err := group.CreateGroupForUserWithOptions(ctx, "Other Group", nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(node.ShadowNodeAddToGroup(ctx, "mover", other.GroupID, group_node_db.PluginNode("fake", false))).To(Succeed())
+		Expect(invoked()).To(ContainElement("rmng-fake-node-left-group-hook"))
+	})
+
+	It("tells the bridge module about a bridge parent from its row, without reading its record", func() {
+		Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).AddNode(node_details_db.NewNodeDetails("parent", "mqtt", []string{"bridge"}, nil))).To(Succeed())
+		place("parent", group_node_db.MQTTNode)
+		original := awscommon.GetDynamoDBClient()
+		awscommon.SetDynamoDBClient(mock.TableReadFailure{DynamoDBClientInterface: original, Table: node_details_db.NodeDetailsTable, Err: errors.New("ProvisionedThroughputExceededException")})
+		DeferCleanup(func() { awscommon.SetDynamoDBClient(original) })
+		Expect(node.ShadowNodeRemoveFromGroup(ctx, "parent", grp.GroupID)).To(Succeed())
+		Expect(invoked()).To(ContainElement("rmng-bridge-node-left-group-hook"))
+	})
+
+	It("fails the removal, leaving a row written before roles were copied, when the owner cannot be read", func() {
+		Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).AddNode(node_details_db.NewNodeDetails("parent", "mqtt", []string{"bridge"}, nil))).To(Succeed())
+		place("parent", group_node_db.MQTTNode)
+		_, err := awscommon.GetDynamoDBClient().UpdateItem(ctx.Context, &dynamodb.UpdateItemInput{
+			TableName:                aws.String(group_node_db.GroupDeviceMappingTable),
+			Key:                      map[string]ddbtypes.AttributeValue{"group_id": &ddbtypes.AttributeValueMemberS{Value: grp.GroupID}, "node_id": &ddbtypes.AttributeValueMemberS{Value: "parent"}},
+			UpdateExpression:         aws.String("REMOVE #r"),
+			ExpressionAttributeNames: map[string]string{"#r": "roles"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		original := awscommon.GetDynamoDBClient()
+		awscommon.SetDynamoDBClient(mock.TableReadFailure{DynamoDBClientInterface: original, Table: node_details_db.NodeDetailsTable, Err: errors.New("ProvisionedThroughputExceededException")})
+		DeferCleanup(func() { awscommon.SetDynamoDBClient(original) })
+		Expect(node.ShadowNodeRemoveFromGroup(ctx, "parent", grp.GroupID)).NotTo(Succeed())
+		Expect(invoked()).To(BeEmpty())
+		_, err = group_node_db.NewGroupNodeDB(ctx).GetGroupNode(grp.GroupID, "parent")
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("tells a plugin node that takes from_cloud about its removal on its plugin's topic", func() {
+		DeferCleanup(test_utils.UseTransports(test_utils.FakeTransport{}))
+		place("plugin-node", group_node_db.PluginNode("fake", false))
+		dataPlane := awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
+		dataPlane.PublishCalls = nil
+		Expect(node.ShadowNodeRemoveFromGroup(ctx, "plugin-node", grp.GroupID)).To(Succeed())
+		var topics []string
+		for _, call := range dataPlane.PublishCalls {
+			topics = append(topics, *call.Topic)
+		}
+		Expect(topics).To(ContainElement("rainmaker_fake/nodes/plugin-node/from_cloud"))
+	})
 })

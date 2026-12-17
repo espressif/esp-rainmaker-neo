@@ -179,9 +179,11 @@ esp-morpheus [--client-outputs SRC] [--json] [--raw] [-v]
       test-data              setup | destroy
                              gen-device <name> <rsa|ec> [--stdout] [--force]
       bot-user               create [NAME] [--rotate] | delete [NAME] | show
+      sidewalk-sim <name>    [--init [--config FILE] [--mac MAC]]  # no --init -> prompt
+                             send | status
       guide                  alexa | gva | smartthings | ios | android
   app-sim [--password PW] <identity>
-      list  select  stats  update  update-group  update-subgroup  prov
+      list  select  stats  update  update-group  update-subgroup  prov  sidewalk-prov
       schedule               set | get | delete
       automation             create | add-trigger | add-action | complete
                              list | get | delete
@@ -229,7 +231,7 @@ group users <group_id>                     # a group's users and their access
 Its commands split in two:
 
 - `integrations`, `platforms`, `clients`, `nodes`, `iot-event-mode` and `claiming` call the admin API, which returns 403 for a regular user, so they need an admin identity. Name one before the command; without it, `esp-morpheus` uses the admin `test_config.json` flags.
-- `ses`, `sns`, `providers`, `test-data` and `bot-user` call AWS directly and need no identity, only credentials for the account the outputs name.
+- `ses`, `sns`, `providers`, `test-data`, `bot-user` and `sidewalk-sim` call AWS directly and need no identity, only credentials for the account the outputs name. `sidewalk-sim --init` needs neither: it only writes the simulated device's local state.
 
 ```bash
 esp-morpheus admin platforms list
@@ -310,6 +312,8 @@ ses setup-sender otp@company.com           # SES mails a link; the owner opens i
 ses setup-sender --mailosaur               # mint a test address and open the link for you
 test-data setup
 bot-user create
+sidewalk-sim light1 --init                 # an unprovisioned Sidewalk device; app-sim sidewalk-prov provisions it
+sidewalk-sim light1                        # its prompt: send {"Light":{"Power":true}}, status
 ```
 
 ### `device` — a physical node
@@ -327,7 +331,7 @@ set-node-config node_config.json
 
 ### `device-sim <thing_name>` — the device simulator
 
-A node that reports params and tags. Unlike `app-sim`, it needs a `test_config.json` entry, since a node authenticates with a certificate and key, which cannot be typed at a prompt. The entry also needs `node_cfg` and `node_tags`; only `node_multi` and `node_switch` qualify in the default config.
+A node that publishes params and tags. Unlike `app-sim`, it needs a `test_config.json` entry, since a node authenticates with a certificate and key, which cannot be typed at a prompt. The entry also needs `node_cfg` and `node_tags`; only `node_multi` and `node_switch` qualify in the default config.
 
 ```
 update-params {"Colour Light":{"Power":true}}
@@ -357,6 +361,7 @@ update <node_id> {"Light":{"power":true}}
 automation create Evening lights
 schedule get <node_id>
 prov                                       # BLE provisioning
+sidewalk-prov light1                       # provision the Sidewalk simulator light1 into the selected group
 ```
 
 ## 6. Output

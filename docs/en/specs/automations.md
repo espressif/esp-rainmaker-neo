@@ -24,7 +24,7 @@ says *what combination of watched conditions should cause what changes* across
 the group. Triggers are the sensors, automations are the wiring.
 
 A separate **runtime engine** in the notification pipeline closes the loop. When
-a device reports that one of its triggers fired, it publishes a notification; the
+a device notices that one of its triggers fired, it publishes a notification; the
 engine records the new trigger value into the automation's runtime state,
 re-evaluates the boolean condition, and — if the condition now holds and the
 automation is enabled — executes the actions by writing to the target nodes'
@@ -271,7 +271,7 @@ clobbers the client's definition.
 ### 3.4 The runtime engine
 
 The runtime engine in the notification pipeline is the piece that ties device
-trigger reports to action execution. It is a *notification service*: it receives
+trigger notifications to action execution. It is a *notification service*: it receives
 a direct notification originating from a device and reacts to it. This is a
 deliberate cross-location boundary — the CRUD services define the data model and
 the evaluator/executor implementations, but they are **driven** from the
@@ -333,12 +333,12 @@ the rest of the batch.
 
 Action target `path` follows the data-model convention used across RainMaker:
 `<deviceId>.<paramId>`, e.g. `Light.Power`. Matter nodes use the same
-convention — pure Matter and Matter + RainMaker nodes alike report a
+convention — pure Matter and Matter + RainMaker nodes alike send a
 `data_model: "default"` config of devices and params.
 
 The `value` is passed through with the same JSON type it was stored with (bool,
 number, string, list, object, or nil) and written through the
-`PublishToDeviceDesired` sink.
+node's cloud transport, as every core to-node message is ([Transports](node_params_messaging.md#transports)).
 
 ### 3.6 Cleanup when a node leaves a group
 
@@ -456,7 +456,7 @@ the schema:
   caught — or silently skipped — at runtime, not rejected on write.
 - **Scheduled automations.** Time-based rules are handled by the schedules
   feature; see [schedules.md](schedules.md). Automations here are event-driven,
-  fired by device trigger reports.
+  fired by device trigger notifications.
 
 ---
 

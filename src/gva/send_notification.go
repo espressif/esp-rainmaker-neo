@@ -38,7 +38,7 @@ func NewGVANotification() *GVANotification {
 
 // getServiceAccountCredentials reads the full service account JSON from SSM.
 func getServiceAccountCredentials(ctx context.Context) ([]byte, error) {
-	serviceAccountJSON, err := ssmutil.GetParameterWithCaching(ctx, GVASSMServiceAccountJSONParam, true)
+	serviceAccountJSON, err := ssmutil.GetParameterEnvCached(ctx, GVASSMServiceAccountJSONParam, true)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to get GVA service account config")
 	}

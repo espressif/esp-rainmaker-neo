@@ -88,8 +88,7 @@ func AttachCertificateToThing(ctx context.Context, thingName, certArn string) er
 
 	_, err := iotClient.AttachThingPrincipal(ctx, attachInput)
 	if err != nil {
-		var awsErr smithy.APIError
-		if errors.As(err, &awsErr) && awsErr.ErrorCode() == "ResourceAlreadyExistsException" {
+		if IsAlreadyExists(err) {
 			rlog.Debug(ctx).Str("certArn", certArn).Str("thingName", thingName).Msg("certificate already attached to thing")
 			return nil
 		}
@@ -100,9 +99,8 @@ func AttachCertificateToThing(ctx context.Context, thingName, certArn string) er
 	return nil
 }
 
-// attachPolicy attaches a named IoT policy to a certificate.
-// Returns nil if the policy is already attached (idempotent).
-func attachPolicy(ctx context.Context, policyName, certArn string) error {
+// AttachPolicy attaches a named IoT policy to a certificate; one already attached is nil.
+func AttachPolicy(ctx context.Context, policyName, certArn string) error {
 	iotClient := awscommon.GetIoTClient()
 
 	_, err := iotClient.AttachPolicy(ctx, &iot.AttachPolicyInput{
@@ -110,16 +108,46 @@ func attachPolicy(ctx context.Context, policyName, certArn string) error {
 		Target:     aws.String(certArn),
 	})
 	if err != nil {
-		var awsErr smithy.APIError
-		if errors.As(err, &awsErr) && awsErr.ErrorCode() == "ResourceAlreadyExistsException" {
+		if IsAlreadyExists(err) {
 			rlog.Debug(ctx).Str("policyName", policyName).Str("certArn", certArn).Msg("policy already attached to certificate")
 			return nil
 		}
 		return rmerror.NewRMError(err, fmt.Sprintf("failed to attach policy '%s' to certificate: %v", policyName, err))
 	}
 
-	rlog.Info(ctx).Str("policyName", policyName).Str("certArn", certArn).Msg("policy attached to certificate successfully")
+	rlog.Debug(ctx).Str("policyName", policyName).Str("certArn", certArn).Msg("policy attached to certificate successfully")
 	return nil
+}
+
+// IsResourceNotFound reports whether err is AWS IoT's ResourceNotFoundException, such as a policy that does not exist.
+func IsResourceNotFound(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "ResourceNotFoundException"
+}
+
+// IsAlreadyExists reports whether err is AWS IoT's ResourceAlreadyExistsException, such as a certificate whose first registration's reply was lost.
+func IsAlreadyExists(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "ResourceAlreadyExistsException"
+}
+
+// EnsureCertificate registers certPEM, or finds the ARN it already has when an earlier attempt registered it, and reports whether this call registered it.
+func EnsureCertificate(ctx context.Context, certPEM string) (arn string, created bool, err error) {
+	arn, err = RegisterCertificate(ctx, certPEM)
+	if err == nil {
+		return arn, true, nil
+	}
+	if !IsAlreadyExists(err) {
+		return "", false, rmerror.NewRMError(err, "failed to register certificate")
+	}
+	certID, err := GetCertIDFromPEM(certPEM)
+	if err != nil {
+		return "", false, rmerror.NewRMError(err, "failed to compute the registered certificate's id")
+	}
+	if arn, err = DescribeCertificateARN(ctx, certID); err != nil {
+		return "", false, rmerror.NewRMError(err, "failed to find the registered certificate's ARN")
+	}
+	return arn, false, nil
 }
 
 // ListAttachedPolicies returns the names of every IoT policy attached to a principal (cert ARN), across all pages.
@@ -145,7 +173,7 @@ func ListAttachedPolicies(ctx context.Context, principalArn string) ([]string, e
 // AttachPolicies attaches each named policy to certArn once, skipping repeats. Idempotent, so a retry after a partial attach completes it.
 func AttachPolicies(ctx context.Context, certArn string, names []string) error {
 	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
-		if err := attachPolicy(ctx, name, certArn); err != nil {
+		if err := AttachPolicy(ctx, name, certArn); err != nil {
 			return err
 		}
 	}
@@ -153,46 +181,44 @@ func AttachPolicies(ctx context.Context, certArn string, names []string) error {
 }
 
 // AttachDefaultPolicy attaches the default thing policy to a certificate.
-// Per-capability additions owned by core are attached on top of the base policy:
+// Per-service additions owned by core are attached on top of the base policy:
 //   - "s3"  → rmng-node-file-policy   (S3 file access via IoT Credential Provider)
 //   - "kvs" → rmng-node-video-policy  (KVS access via IoT Credential Provider)
 //
-// Capability policies owned by a separately-deployed optional stack are
-// attached out-of-band by the node-register lifecycle hook
-// (nodelifecycle.OnNodeRegister), not here.
-func AttachDefaultPolicy(ctx context.Context, certArn string, capabilities []string) error {
+// Role policies are attached by node.AttachRolePolicies, not here.
+func AttachDefaultPolicy(ctx context.Context, certArn string, services []string) error {
 	policyName := os.Getenv("DEFAULT_THING_POLICY_NAME")
 	if policyName == "" {
 		policyName = "rmng-base-node-policy"
 		rlog.Warn(ctx).Str("policyName", policyName).Msg("DEFAULT_THING_POLICY_NAME not set, using fallback policy name")
 	}
 
-	if err := attachPolicy(ctx, policyName, certArn); err != nil {
+	if err := AttachPolicy(ctx, policyName, certArn); err != nil {
 		return err
 	}
 
-	// Only attach the device file policy if "s3" capability is requested
-	if HasCapability(capabilities, "s3") {
+	// Only attach the device file policy if the s3 service is requested
+	if slices.Contains(services, ServiceS3) {
 		deviceFilePolicyName := os.Getenv("DEVICE_FILE_POLICY_NAME")
 		if deviceFilePolicyName == "" {
 			deviceFilePolicyName = "rmng-node-file-policy"
 			rlog.Warn(ctx).Str("policyName", deviceFilePolicyName).Msg("DEVICE_FILE_POLICY_NAME not set, using fallback policy name")
 		}
 
-		if err := attachPolicy(ctx, deviceFilePolicyName, certArn); err != nil {
+		if err := AttachPolicy(ctx, deviceFilePolicyName, certArn); err != nil {
 			return err
 		}
 	}
 
 	// Attach the device video policy for KVS access via IoT Credential Provider
-	if HasCapability(capabilities, "kvs") {
+	if slices.Contains(services, ServiceKVS) {
 		deviceVideoPolicyName := os.Getenv("DEVICE_VIDEO_POLICY_NAME")
 		if deviceVideoPolicyName == "" {
 			deviceVideoPolicyName = "rmng-node-video-policy"
 			rlog.Warn(ctx).Str("policyName", deviceVideoPolicyName).Msg("DEVICE_VIDEO_POLICY_NAME not set, using fallback policy name")
 		}
 
-		if err := attachPolicy(ctx, deviceVideoPolicyName, certArn); err != nil {
+		if err := AttachPolicy(ctx, deviceVideoPolicyName, certArn); err != nil {
 			return err
 		}
 	}
@@ -222,45 +248,25 @@ func CreateSignalingChannel(ctx context.Context, channelName string) error {
 }
 
 // EnsureSignalingChannel creates the node's KVS signaling channel,
-// rmng-v1-{nodeID}, when the node registers with the "kvs" capability.
+// rmng-v1-{nodeID}, when the node registers with the kvs service.
 //
 // The device video role (rmng-node-video-role) may connect to that channel but
 // never create it, so the node layer calls this next to AttachDefaultPolicy on
 // every register and certificate replacement (node.RegisterNodeInRmng /
 // UpdateNodeInRmng): the video policy never comes without its channel. A no-op
 // for nodes without "kvs"; idempotent for an existing channel.
-func EnsureSignalingChannel(ctx context.Context, nodeID string, capabilities []string) error {
-	if !HasCapability(capabilities, "kvs") {
+func EnsureSignalingChannel(ctx context.Context, nodeID string, services []string) error {
+	if !slices.Contains(services, ServiceKVS) {
 		return nil
 	}
 	return CreateSignalingChannel(ctx, "rmng-v1-"+nodeID)
 }
 
-// HasCapability checks if a specific capability is present in the capabilities slice.
-func HasCapability(capabilities []string, target string) bool {
-	for _, c := range capabilities {
-		if c == target {
-			return true
-		}
-	}
-	return false
-}
-
-func ListThingGroups(ctx context.Context) ([]string, error) {
-	iotClient := awscommon.GetIoTClient()
-
-	listGroupsInput := &iot.ListThingGroupsInput{}
-	groups, err := iotClient.ListThingGroups(ctx, listGroupsInput)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list thing groups: %w", err)
-	}
-
-	groupNames := make([]string, 0)
-	for _, group := range groups.ThingGroups {
-		groupNames = append(groupNames, *group.GroupName)
-	}
-	return groupNames, nil
-}
+// Services core attaches a per-node policy for at registration.
+const (
+	ServiceS3  = "s3"
+	ServiceKVS = "kvs"
+)
 
 // DescribeThingGroup returns metadata for a thing group, or nil if it does not exist.
 func DescribeThingGroup(ctx context.Context, groupName string) (*iot.DescribeThingGroupOutput, error) {
@@ -396,24 +402,35 @@ func GetCertIDFromPEM(certPEM string) (string, error) {
 	return hex.EncodeToString(hash[:]), nil
 }
 
+// DescribeCertificate returns the certificate with id certID, or nil when AWS has none.
+func DescribeCertificate(ctx context.Context, certID string) (*types.CertificateDescription, error) {
+	out, err := awscommon.GetIoTClient().DescribeCertificate(ctx, &iot.DescribeCertificateInput{
+		CertificateId: aws.String(certID),
+	})
+	if err != nil {
+		if IsResourceNotFound(err) {
+			return nil, nil
+		}
+		return nil, rmerror.NewRMError(err, "failed to describe certificate")
+	}
+	return out.CertificateDescription, nil
+}
+
 // DescribeCertificateARN returns the canonical ARN for an existing AWS IoT
 // certificate. Used by the registration retry path to recover an ARN for a
 // cert that was registered by an earlier (partial) attempt.
 func DescribeCertificateARN(ctx context.Context, certID string) (string, error) {
-	iotClient := awscommon.GetIoTClient()
-	out, err := iotClient.DescribeCertificate(ctx, &iot.DescribeCertificateInput{
-		CertificateId: aws.String(certID),
-	})
+	desc, err := DescribeCertificate(ctx, certID)
 	if err != nil {
-		return "", rmerror.NewRMError(err, "failed to describe certificate")
+		return "", err
 	}
-	if out == nil || out.CertificateDescription == nil || out.CertificateDescription.CertificateArn == nil {
+	if desc == nil || desc.CertificateArn == nil {
 		return "", rmerror.NewRMError(fmt.Errorf("DescribeCertificate returned no ARN for %s", certID), "")
 	}
-	return *out.CertificateDescription.CertificateArn, nil
+	return *desc.CertificateArn, nil
 }
 
-func UpdateCertificate(ctx context.Context, certID string, status types.CertificateStatus) error {
+func updateCertificate(ctx context.Context, certID string, status types.CertificateStatus) error {
 	iotClient := awscommon.GetIoTClient()
 
 	updateInput := &iot.UpdateCertificateInput{
@@ -427,11 +444,16 @@ func UpdateCertificate(ctx context.Context, certID string, status types.Certific
 	return nil
 }
 
+// DeactivateCertificate stops a certificate from authenticating, leaving it registered and attached as it was.
+func DeactivateCertificate(ctx context.Context, certID string) error {
+	return updateCertificate(ctx, certID, types.CertificateStatusInactive)
+}
+
 // DeleteCertificate deletes a certificate from AWS IoT Core
 func DeleteCertificate(ctx context.Context, certID string) error {
 	iotClient := awscommon.GetIoTClient()
 
-	err := UpdateCertificate(ctx, certID, types.CertificateStatusInactive)
+	err := updateCertificate(ctx, certID, types.CertificateStatusInactive)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to deactivate certificate")
 	}
@@ -461,8 +483,7 @@ func DeleteThing(ctx context.Context, thingName string) error {
 
 	_, err := iotClient.DeleteThing(ctx, deleteInput)
 	if err != nil {
-		var awsErr smithy.APIError
-		if errors.As(err, &awsErr) && awsErr.ErrorCode() == "ResourceNotFoundException" {
+		if IsResourceNotFound(err) {
 			rlog.Debug(ctx).Str("thingName", thingName).Msg("thing already absent; delete is a no-op")
 			return nil
 		}
@@ -495,6 +516,63 @@ func UpdateThingAttribute(ctx context.Context, thingName, attributeKey, attribut
 	}
 
 	rlog.Debug(ctx).Str("thingName", thingName).Str("key", attributeKey).Msg("thing attribute updated")
+	return nil
+}
+
+// DeactivateAttachedCertsExcept deactivates, then detaches, every certificate on thingName but keepCertID; a missing thing has none.
+func DeactivateAttachedCertsExcept(ctx context.Context, thingName, keepCertID string) error {
+	certARNs, err := GetThingCertificateArns(ctx, thingName)
+	if err != nil {
+		return err
+	}
+	return DeactivateListedCertsExcept(ctx, thingName, certARNs, keepCertID)
+}
+
+// GetThingCertificateArns lists the certificates attached to thingName; a missing thing has none.
+func GetThingCertificateArns(ctx context.Context, thingName string) ([]string, error) {
+	paginator := iot.NewListThingPrincipalsPaginator(awscommon.GetIoTClient(), &iot.ListThingPrincipalsInput{
+		ThingName: aws.String(thingName),
+	})
+	var certARNs []string
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			if IsResourceNotFound(err) {
+				return nil, nil
+			}
+			return nil, rmerror.NewRMError(err, "failed to list principals for thing")
+		}
+		for _, principal := range page.Principals {
+			if strings.Contains(principal, ":cert/") {
+				certARNs = append(certARNs, principal)
+			}
+		}
+	}
+	return certARNs, nil
+}
+
+// DeactivateListedCertsExcept deactivates, then detaches from thingName, each of certARNs but keepCertID. All are deactivated before any is detached, so a failure leaves each one listed for a retry.
+func DeactivateListedCertsExcept(ctx context.Context, thingName string, certARNs []string, keepCertID string) error {
+	deactivate := make([]string, 0, len(certARNs))
+	for _, arn := range certARNs {
+		if keepCertID == "" || !strings.HasSuffix(arn, "/"+keepCertID) {
+			deactivate = append(deactivate, arn)
+		}
+	}
+	for _, arn := range deactivate {
+		certID, err := ExtractCertIDFromARN(arn)
+		if err != nil {
+			return rmerror.NewRMError(err, "failed to extract certificate ID from ARN")
+		}
+		if err := updateCertificate(ctx, certID, types.CertificateStatusInactive); err != nil {
+			return rmerror.NewRMError(err, fmt.Sprintf("failed to deactivate certificate %s", certID))
+		}
+	}
+	for _, arn := range deactivate {
+		if err := DetachThingPrincipal(ctx, thingName, arn); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -34,7 +34,7 @@ var _ = Describe("Subgroup access conditions", func() {
 		ownerCtx = rmngctx.NewRmngContext(user.NewUser("owner-user"))
 		sharedCtx = rmngctx.NewRmngContext(user.NewUser("subentity-user"))
 
-		parentGroup, err := group.CreateGroupForUser(ownerCtx, "Parent Group")
+		parentGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Parent Group", nil)
 		Expect(err).To(BeNil())
 		parentID = parentGroup.GroupID
 

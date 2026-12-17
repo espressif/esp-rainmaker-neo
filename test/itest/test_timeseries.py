@@ -576,10 +576,10 @@ def _table(name):
     return boto3.resource("dynamodb", region_name=region).Table(name)
 
 
-def _row_count(table_name, node_id):
+def _row_count(table_name, node_id, param_key=PARAM_KEY):
     """Rows in one node/param partition of the given table."""
     from boto3.dynamodb.conditions import Key
-    partition = f"{node_id}.{PARAM_KEY}.{PARAM_DT}"
+    partition = f"{node_id}.{param_key}.{PARAM_DT}"
     resp = _table(table_name).query(
         KeyConditionExpression=Key("node_key_dt").eq(partition),
         ConsistentRead=True,
@@ -775,3 +775,37 @@ def test_range_excludes_the_window_after_end_date(archived_days):
     )
     assert DAY_0 in dates, f"range {DAY_0}..{DAY_1} is missing start_date {DAY_0}; got {dates}"
     assert DAY_1 in dates, f"range {DAY_0}..{DAY_1} is missing end_date {DAY_1}; got {dates}"
+
+
+# DynamoDB refuses a partition key over 2048 bytes, and one refused item fails its whole BatchWriteItem call.
+REFUSED_KEY = "x" * 2100
+# BatchWriteItem takes 25 items, so this many points behind a refused one need a second call.
+POINTS_BEHIND_REFUSED = 30
+BATCH_INGEST_TIMEOUT_S = 90
+
+
+def _batch(param_key, start, count):
+    return [{"k": param_key, "dt": PARAM_DT, "tz": "UTC", "t": start + i, "v": float(i), "cumulative": False}
+            for i in range(count)]
+
+
+def test_a_refused_batch_write_stores_nothing_after_it(associated_device):
+    """Points are stored oldest first and a failed write stops there, so a series is cut short and never has a gap."""
+    device, _, _, _ = associated_device
+    assert connect_device_with_retry(device), "failed to connect device"
+    device.get_group_info()
+    node_id = device.node_thing_name
+    now = int(time.time())
+
+    refused = _batch(REFUSED_KEY, now - 1000, 1)
+    assert device.publish_timeseries_batch(refused + _batch("behindrefused", now - 900, POINTS_BEHIND_REFUSED))
+    # The same shape without the refused point, so a dead pipeline or a bad payload cannot pass.
+    assert device.publish_timeseries_batch(_batch("control", now - 900, POINTS_BEHIND_REFUSED))
+
+    deadline = time.time() + BATCH_INGEST_TIMEOUT_S
+    while _row_count(RAW_TABLE, node_id, "control") < POINTS_BEHIND_REFUSED and time.time() < deadline:
+        time.sleep(2)
+    assert _row_count(RAW_TABLE, node_id, "control") == POINTS_BEHIND_REFUSED, "the control batch was not stored"
+    # The two messages are not ordered, so the refused one gets as long again as a queued message takes.
+    time.sleep(20)
+    assert _row_count(RAW_TABLE, node_id, "behindrefused") == 0, "points after the refused write were stored"

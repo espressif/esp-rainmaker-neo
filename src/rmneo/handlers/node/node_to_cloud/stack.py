@@ -19,7 +19,12 @@ from app_common import (
     setup_sqs_lambda_infra,
 )
 from arn_utils import get_index_arn, get_s3_object_arn, get_table_arn, get_topic_arn
-from src.rmneo.stacks.base_res_constants import FUNCTION_NAMES, TABLE_NAMES
+from src.rmneo.stacks.base_res_constants import (
+    FUNCTION_NAMES,
+    NODE_LIFECYCLE_HOOK_EVENTS,
+    TABLE_NAMES,
+    node_lifecycle_hook_pattern,
+)
 
 
 class PublishInputEventHandlerAPI(Construct):
@@ -34,7 +39,7 @@ class PublishInputEventHandlerAPI(Construct):
         # Add IoT publish permission
         publish_input_lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["iot:Publish"],
-            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region)]
+            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region), get_topic_arn('rainmaker_*/nodes/*/from_cloud', region)]
         ))
 
         # Add DynamoDB permissions for group_device_mapping table
@@ -73,6 +78,12 @@ class PublishInputEventHandlerAPI(Construct):
                 f"arn:aws:lambda:{Aws.REGION}:{Aws.ACCOUNT_ID}:function:"
                 f"{FUNCTION_NAMES['NOTIFICATIONS']}",
             ],
+        ))
+
+        # setNodeConfig invokes the node-config-uploaded hook of the node's plugin; without a grant on the pattern an undeployed hook answers 403 instead of not-found.
+        publish_input_lambda_role.add_to_policy(iam.PolicyStatement(
+            actions=["lambda:InvokeFunction"],
+            resources=[f"arn:aws:lambda:{region}:{Aws.ACCOUNT_ID}:function:{node_lifecycle_hook_pattern(NODE_LIFECYCLE_HOOK_EVENTS['NODE_CONFIG_UPLOADED'])}"],
         ))
 
         # Create Lambda function for publish_input_event_handler

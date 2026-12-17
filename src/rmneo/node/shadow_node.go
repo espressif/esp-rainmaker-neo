@@ -5,6 +5,7 @@
 package node
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -15,7 +16,7 @@ import (
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/lambdautil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/hooks"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
@@ -122,7 +123,7 @@ func EmitGroupMembershipChangeAsync(ctx *rmngctx.RmngContext, nodeID, groupID st
 // downstream child operations that route through the Authorized primitives)
 // notifies consistently.
 //
-// This is deliberately separate from the generic nodelifecycle.OnNodeLeftGroup
+// This is deliberately separate from the generic hooks.OnNodeLeftGroup
 // hook (fired by the user-flow wrappers): that hook is user-flow-only and
 // remove-only to avoid re-entrancy in its downstream handler, whereas the
 // Alexa/GVA notification must fire on all flows and both directions. Notifying
@@ -181,7 +182,7 @@ func notifyNodeRemovedFromGroup(ctx *rmngctx.RmngContext, nodeID string, oldGrou
 // Returns the node's prior group/subgroups so callers can fan out the
 // membership-change notification to the right subgroup users.
 func removeNodeFromGroupAuthorizedNoReset(ctx *rmngctx.RmngContext, nodeID, groupID string) (group_node_db.NodesGroups, error) {
-	oldGroup, err := group.RemoveNodeAuthorized(ctx, groupID, nodeID)
+	oldGroup, err := group.RemoveNode(ctx, groupID, nodeID)
 	if err != nil {
 		return group_node_db.NodesGroups{}, rmerror.NewRMError(err, "Failed to remove node from group")
 	}
@@ -204,8 +205,8 @@ func removeNodeFromGroupAuthorizedNoReset(ctx *rmngctx.RmngContext, nodeID, grou
 // attribute, shadow migration, iparams clear, getGroupInfo notify),
 // async per-user data reset, and the Alexa/GVA membership notification.
 // Returns the prior group/subgroups.
-func ShadowNodeAddToGroupAuthorized(ctx *rmngctx.RmngContext, nodeID, groupID string, capabilities []string) (group_node_db.NodesGroups, error) {
-	oldGroup, err := group.AddNode(ctx, groupID, nodeID, capabilities)
+func ShadowNodeAddToGroupAuthorized(ctx *rmngctx.RmngContext, nodeID, groupID string, nodeTransports group_node_db.NodeTransports) (group_node_db.NodesGroups, error) {
+	oldGroup, err := group.AddNode(ctx, groupID, nodeID, nodeTransports)
 	if err != nil {
 		return group_node_db.NodesGroups{}, rmerror.NewRMError(err, "failed to add node to group")
 	}
@@ -215,7 +216,9 @@ func ShadowNodeAddToGroupAuthorized(ctx *rmngctx.RmngContext, nodeID, groupID st
 		return oldGroup, nil
 	}
 
-	if err := NewNode(nodeID).NotifyCleanupGroupAddSync(ctx, oldGroup, groupID); err != nil {
+	placed := NewNode(nodeID)
+	placed.SetCloudTransport(nodeTransports.CloudTransport)
+	if err := placed.NotifyCleanupGroupAddSync(ctx, oldGroup, groupID); err != nil {
 		rlog.Error(ctx).Err(err).Send()
 	}
 	CleanupNodeFromGroupAsync(ctx, []string{nodeID}, oldGroup.Group)
@@ -224,7 +227,7 @@ func ShadowNodeAddToGroupAuthorized(ctx *rmngctx.RmngContext, nodeID, groupID st
 	// association has no subgroups yet (those are assigned via UpdateSubGroup).
 	// If the node moved from another group, also tell that group's users to drop
 	// the now-stale endpoint. (The child-node cascade off the old group is handled
-	// separately by nodelifecycle.OnNodeLeftGroup in the user-flow wrappers.)
+	// separately by hooks.OnNodeLeftGroup in the user-flow wrappers.)
 	onGroupMembershipChanged(ctx, nodeID, groupID, nil, groupMembershipActionAdded)
 	if oldGroup.Group != "" {
 		onGroupMembershipChanged(ctx, nodeID, oldGroup.Group, oldGroup.SubGroups, groupMembershipActionRemoved)
@@ -234,15 +237,29 @@ func ShadowNodeAddToGroupAuthorized(ctx *rmngctx.RmngContext, nodeID, groupID st
 
 // ShadowNodeRemoveFromGroupAuthorized runs disassoc + sync notify +
 // async per-user data reset for a single node.
-func ShadowNodeRemoveFromGroupAuthorized(ctx *rmngctx.RmngContext, nodeID, groupID string) error {
-	oldGroup, err := removeNodeFromGroupAuthorizedNoReset(ctx, nodeID, groupID)
+func ShadowNodeRemoveFromGroupAuthorized(ctx *rmngctx.RmngContext, nodeID, groupID string) (group_node_db.NodesGroups, error) {
+	return shadowRemoveFromGroup(ctx, nodeID, groupID)
+}
+
+// ShadowNodeRemoveAndInvokeLeftGroupHook is ShadowNodeRemoveFromGroupAuthorized followed by the node-left-group hook of the node's roles and plugin.
+func ShadowNodeRemoveAndInvokeLeftGroupHook(ctx *rmngctx.RmngContext, nodeID, groupID string) error {
+	oldGroup, err := shadowRemoveFromGroup(ctx, nodeID, groupID)
 	if err != nil {
 		return err
+	}
+	hooks.OnNodeLeftGroup(ctx, nodeID, oldGroup)
+	return nil
+}
+
+func shadowRemoveFromGroup(ctx *rmngctx.RmngContext, nodeID, groupID string) (group_node_db.NodesGroups, error) {
+	oldGroup, err := removeNodeFromGroupAuthorizedNoReset(ctx, nodeID, groupID)
+	if err != nil {
+		return group_node_db.NodesGroups{}, err
 	}
 	CleanupNodeFromGroupAsync(ctx, []string{nodeID}, groupID)
 	// Notify Alexa/GVA to drop the node from their device registries.
 	onGroupMembershipChanged(ctx, nodeID, groupID, oldGroup.SubGroups, groupMembershipActionRemoved)
-	return nil
+	return oldGroup, nil
 }
 
 // ShadowNodeRemoveFromGroupAuthorizedBulk removes N nodes from the same
@@ -273,7 +290,7 @@ func ShadowNodeRemoveFromGroupAuthorizedBulk(
 
 	// Per node: returns the nodeID on a successful disassoc (so the results slice doubles as the removed list), or "" when the disassoc failed or was skipped.
 	// Best-effort: any disassoc or perNode error is logged and the rest of the fan-out continues.
-	removed, _, _ := parallel.ProcessParallel(ctx, nodeIDs, func(nodeID string) string {
+	removed, failed, _, err := parallel.ProcessParallel(ctx, nodeIDs, func(_ context.Context, nodeID string) (string, error) {
 		removedID := ""
 		if groupID != "" {
 			oldGroup, err := removeNodeFromGroupAuthorizedNoReset(ctx, nodeID, groupID)
@@ -294,8 +311,11 @@ func ShadowNodeRemoveFromGroupAuthorizedBulk(
 					Msg("bulk remove: perNode callback failed; continuing")
 			}
 		}
-		return removedID
+		return removedID, nil
 	})
+	if err != nil {
+		rlog.Error(ctx).Err(err).Strs("node_ids", failed).Msg("bulk remove: some nodes were not processed")
+	}
 
 	if groupID == "" {
 		return
@@ -322,16 +342,16 @@ func ShadowNodeRemoveFromGroupAuthorizedBulk(
 // the target group, runs the system-flow add, then fires the
 // node-left-group lifecycle hook if this is a real group change (a
 // downstream handler, if deployed, reacts to it).
-func ShadowNodeAddToGroup(ctx *rmngctx.RmngContext, nodeID, groupID string, capabilities []string) error {
+func ShadowNodeAddToGroup(ctx *rmngctx.RmngContext, nodeID, groupID string, nodeTransports group_node_db.NodeTransports) error {
 	if _, err := group.GetUserGroupAccess(ctx, groupID); err != nil {
 		return rmerror.NewRMError(group.ErrGroupAccessDenied, "group does not exist or access denied")
 	}
-	oldGroup, err := ShadowNodeAddToGroupAuthorized(ctx, nodeID, groupID, capabilities)
+	oldGroup, err := ShadowNodeAddToGroupAuthorized(ctx, nodeID, groupID, nodeTransports)
 	if err != nil {
 		return rmerror.NewRMError(err, "Failed to add node to new group")
 	}
 	if oldGroup.Group != groupID {
-		nodelifecycle.OnNodeLeftGroup(ctx, nodeID, oldGroup.Group)
+		hooks.OnNodeLeftGroup(ctx, nodeID, oldGroup)
 	}
 	return nil
 }
@@ -343,11 +363,7 @@ func ShadowNodeRemoveFromGroup(ctx *rmngctx.RmngContext, nodeID, groupID string)
 	if _, err := group.GetUserGroupAccess(ctx, groupID); err != nil {
 		return rmerror.NewRMError(group.ErrGroupAccessDenied, "group does not exist or access denied")
 	}
-	if err := ShadowNodeRemoveFromGroupAuthorized(ctx, nodeID, groupID); err != nil {
-		return err
-	}
-	nodelifecycle.OnNodeLeftGroup(ctx, nodeID, groupID)
-	return nil
+	return ShadowNodeRemoveAndInvokeLeftGroupHook(ctx, nodeID, groupID)
 }
 
 // ShadowNodeUpdateSubGroup updates a node's subgroup membership and

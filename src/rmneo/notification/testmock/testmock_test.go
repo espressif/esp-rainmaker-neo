@@ -28,7 +28,7 @@ func TestTestmockSuite(t *testing.T) {
 const mockBase = "https://mock.example.com/prod"
 
 func publishMock(ctx context.Context, value string) {
-	Expect(ssmutil.StoreParameter(ctx, testmock.PARAM_NAME, value)).To(Succeed())
+	Expect(ssmutil.StoreParameterSecure(ctx, testmock.PARAM_NAME, value)).To(Succeed())
 	testmock.Reset()
 }
 

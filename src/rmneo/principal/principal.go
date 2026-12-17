@@ -7,6 +7,7 @@ package principal
 
 import (
 	"context"
+	"reflect"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
@@ -22,6 +23,12 @@ func FromAPIRequest(ctx context.Context, request events.APIGatewayProxyRequest) 
 		return fromDeviceIdentity(ctx, identity)
 	}
 	return user.NewContextWithAPIRequest(ctx, request)
+}
+
+// IsNode reports whether the caller is a node on its own MQTT session; the type is named, not imported, since package node depends on packages that call this.
+func IsNode(ctx *rmngctx.RmngContext) bool {
+	accessor := ctx.GetAccessor()
+	return accessor != nil && reflect.TypeOf(accessor).String() == "*node.Node"
 }
 
 func signedByNonCognitoPrincipal(identity events.APIGatewayRequestIdentity) bool {

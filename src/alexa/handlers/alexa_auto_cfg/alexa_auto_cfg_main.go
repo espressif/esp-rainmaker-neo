@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	alexa_skill "github.com/espressif/esp-rainmaker-neo/src/alexa"
 	"github.com/espressif/esp-rainmaker-neo/src/alexa/smapi"
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/lambdautil"
@@ -86,7 +88,7 @@ func accountLinkingConfig(ctx context.Context) (authURL, tokenURL, clientID, cli
 		return "", "", "", "", rmerror.NewRMError(nil, "Account-linking config not set")
 	}
 
-	clientSecret, err = ssmutil.GetParameterWithCaching(ctx, secretParam, true)
+	clientSecret, err = ssmutil.GetParameterEnvCached(ctx, secretParam, true)
 	if err != nil || clientSecret == "" {
 		return "", "", "", "", rmerror.NewRMError(err, "Account-linking config not set: the linking client's secret is unavailable")
 	}
@@ -238,7 +240,7 @@ func handleAutoConfiguration(ctx context.Context, request events.APIGatewayProxy
 
 	// Each POST creates or replaces: the deployment's live skill when this profile can reach it, else a new skill, so repeated runs do not pile skills up at Amazon.
 	skillID, stage := "", "updating"
-	live, err := ssmutil.GetParameterWithCaching(ctx, alexa_skill.AlexaSSMSkillIDParam, true, false)
+	live, err := ssmutil.GetParameterEnvCached(ctx, alexa_skill.AlexaSSMSkillIDParam, true, false)
 	switch {
 	case ssmutil.IsParameterNotFound(err):
 	case err != nil:

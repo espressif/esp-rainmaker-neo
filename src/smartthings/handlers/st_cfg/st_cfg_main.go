@@ -147,7 +147,7 @@ func handleStoreConfig(ctx context.Context, request events.APIGatewayProxyReques
 }
 
 func handleGetConfig(ctx context.Context) events.APIGatewayProxyResponse {
-	clientID, err := ssmutil.GetParameterWithCaching(ctx, STSSMClientIDParam, false, false)
+	clientID, err := ssmutil.GetParameterEnvCached(ctx, STSSMClientIDParam, false, false)
 	if err != nil {
 		// An absent parameter means the integration has never been configured,
 		// which is a 404 rather than a fault: clients (the dashboard among them)

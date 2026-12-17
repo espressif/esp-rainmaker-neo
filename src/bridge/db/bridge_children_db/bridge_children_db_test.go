@@ -13,6 +13,7 @@ import (
 
 	"github.com/espressif/esp-rainmaker-neo/src/bridge/db/bridge_children_db"
 	"github.com/espressif/esp-rainmaker-neo/src/bridge/testutil"
+	bridgetransport "github.com/espressif/esp-rainmaker-neo/src/bridge/transport"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
@@ -142,14 +143,14 @@ var _ = Describe("BridgeChildrenDB", func() {
 
 		It("returns the group and grants GroupGet, GroupListSubEntities, GroupEditNodes", func() {
 			sysCtx := rmngctx.NewRmngContext(utils.NewSystemActor())
-			Expect(group_node_db.NewGroupNodeDB(sysCtx).AddNode(groupA, childA1, nil)).To(Succeed())
+			Expect(group_node_db.NewGroupNodeDB(sysCtx).AddNode(groupA, childA1, bridgetransport.Child, nil)).To(Succeed())
 
 			nodeCtx := rmngctx.NewRmngContext(node.NewNode(childA1))
 			nodeDB := bridge_children_db.NewBridgeChildrenDB(nodeCtx)
 
 			ng, err := nodeDB.GetMyGroup()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(ng).To(Equal(group_node_db.NodesGroups{Group: groupA}))
+			Expect(ng).To(Equal(group_node_db.NodesGroups{Group: groupA, CloudTransport: "bridge", Roles: []string{}}))
 
 			Expect(nodeCtx.IsAuthorized(utils.GroupGet, groupA)).To(Succeed())
 			Expect(nodeCtx.IsAuthorized(utils.GroupListSubEntities, groupA)).To(Succeed())

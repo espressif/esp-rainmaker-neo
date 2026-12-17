@@ -22,7 +22,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/bridge/testutil"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/hooks"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
@@ -133,8 +133,8 @@ var _ = Describe("handleCascadeDelete", func() {
 				_ = i
 			}
 
-			Expect(handleCascadeDelete(ctx, nodelifecycle.NodeLeftGroupEvent{
-				NodeID:     bridgeName,
+			Expect(handleCascadeDelete(ctx, hooks.NodeLeftGroupEvent{
+				Node:       hooks.Node{NodeID: bridgeName},
 				OldGroupID: groupID,
 			})).To(Succeed())
 
@@ -153,8 +153,8 @@ var _ = Describe("handleCascadeDelete", func() {
 
 	Describe("no children", func() {
 		It("returns success without invoking anything", func() {
-			Expect(handleCascadeDelete(ctx, nodelifecycle.NodeLeftGroupEvent{
-				NodeID:     bridgeName,
+			Expect(handleCascadeDelete(ctx, hooks.NodeLeftGroupEvent{
+				Node:       hooks.Node{NodeID: bridgeName},
 				OldGroupID: groupID,
 			})).To(Succeed())
 		})
@@ -162,8 +162,8 @@ var _ = Describe("handleCascadeDelete", func() {
 
 	Describe("empty parent_node_id", func() {
 		It("returns nil and is a no-op", func() {
-			Expect(handleCascadeDelete(ctx, nodelifecycle.NodeLeftGroupEvent{
-				NodeID:     "",
+			Expect(handleCascadeDelete(ctx, hooks.NodeLeftGroupEvent{
+				Node:       hooks.Node{NodeID: ""},
 				OldGroupID: groupID,
 			})).To(Succeed())
 		})
@@ -183,8 +183,8 @@ var _ = Describe("handleCascadeDelete", func() {
 			seedGroupAssoc(child1)
 			seedGroupAssoc(child2)
 
-			Expect(handleCascadeDelete(ctx, nodelifecycle.NodeLeftGroupEvent{
-				NodeID:     bridgeName,
+			Expect(handleCascadeDelete(ctx, hooks.NodeLeftGroupEvent{
+				Node:       hooks.Node{NodeID: bridgeName},
 				OldGroupID: groupID,
 			})).To(Succeed())
 
@@ -196,15 +196,15 @@ var _ = Describe("handleCascadeDelete", func() {
 		})
 	})
 
-	Describe("empty oldGroupID (first placement)", func() {
+	Describe("empty oldGroupID (first association)", func() {
 		It("leaves children added after association untouched", func() {
 			child := bridgeName + "--c1"
 			Expect(bcDB.AddChild(bridgeName, child, "loc-c1")).To(Succeed())
 			createIotThing(child)
 			seedGroupAssoc(child)
 
-			Expect(handleCascadeDelete(ctx, nodelifecycle.NodeLeftGroupEvent{
-				NodeID:     bridgeName,
+			Expect(handleCascadeDelete(ctx, hooks.NodeLeftGroupEvent{
+				Node:       hooks.Node{NodeID: bridgeName},
 				OldGroupID: "",
 			})).To(Succeed())
 

@@ -121,7 +121,7 @@ class Device:
         self.not_ready = None
 
     @requires('node_id', 'node_cert', blocked=False)
-    def register_test_node(self, admin_group_names=None, capabilities=None, caller_identity=None):
+    def register_test_node(self, admin_group_names=None, services=None, roles=None, caller_identity=None):
         """Register this device as a node via a direct invoke of the rmng-admin-node-reg Lambda.
 
         caller_identity is the API-Gateway CognitoAuthenticationProvider string of a REAL
@@ -150,8 +150,10 @@ class Device:
                 "tags": tags,
                 "admin_group_names": admin_group_names,
             }
-            if capabilities:
-                request_body["capabilities"] = capabilities
+            if services:
+                request_body["services"] = services
+            if roles:
+                request_body["roles"] = roles
 
             # Invoke Lambda function directly
             try:
@@ -1468,8 +1470,8 @@ class Device:
         return self._publish_to_topic(topic, params, "controller group control")
 
 
-def _generate_key_and_cert(thing_name, key_type='ec', node_key=None, node_validity_days=365):
-    """Internal implementation that supports passing an existing node_key and custom validity."""
+def _generate_key_and_cert(thing_name, key_type='ec', node_key=None, node_validity_days=365, description=None):
+    """Internal implementation that supports passing an existing node_key, a custom validity and a subject description."""
     # Generate CA key
     if key_type == 'ec':
         ca_key = ec.generate_private_key(ec.SECP256R1())
@@ -1522,7 +1524,7 @@ def _generate_key_and_cert(thing_name, key_type='ec', node_key=None, node_validi
         x509.NameAttribute(NameOID.LOCALITY_NAME, "San Francisco"),
         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Test Organization"),
         x509.NameAttribute(NameOID.COMMON_NAME, thing_name),
-    ])
+    ] + ([x509.NameAttribute(x509.ObjectIdentifier("2.5.4.13"), description)] if description else []))
     node_cert = x509.CertificateBuilder().subject_name(
         node_subject
     ).issuer_name(
@@ -1556,8 +1558,8 @@ def _generate_key_and_cert(thing_name, key_type='ec', node_key=None, node_validi
 
     return node_key_pem, combined_cert_pem
 
-def generate_key_and_cert(thing_name, key_type='ec'):
-    return _generate_key_and_cert(thing_name, key_type=key_type)
+def generate_key_and_cert(thing_name, key_type='ec', description=None):
+    return _generate_key_and_cert(thing_name, key_type=key_type, description=description)
 
 def reported_or_desired_shadow_to_structured(target_state):
     """

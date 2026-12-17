@@ -63,7 +63,7 @@ func Get(ctx context.Context) (Config, bool) {
 
 // read reports a missing or malformed parameter as no mock, and any other failure as an error.
 func read(ctx context.Context) (Config, bool, error) {
-	raw, err := ssmutil.GetParameterWithCaching(ctx, PARAM_NAME, false, false)
+	raw, err := ssmutil.GetParameterEnvCached(ctx, PARAM_NAME, false, false)
 	if ssmutil.IsParameterNotFound(err) {
 		return Config{}, false, nil
 	}

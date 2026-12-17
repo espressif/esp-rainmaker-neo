@@ -31,8 +31,9 @@ const syncFanout = 25
 // syncNodeRef is a node together with the group it was reached through, which is what the
 // per-node permission load needs.
 type syncNodeRef struct {
-	nodeID  string
-	groupID string
+	nodeID         string
+	groupID        string
+	cloudTransport string
 }
 
 // syncResult carries each node's outcome so one failure stays that node's own. done
@@ -74,20 +75,23 @@ func HandleSync(ctx context.Context, request GVARequest, accessToken string) (GV
 	var refs []syncNodeRef
 	for _, grp := range groups {
 		rlog.Debug(rmngCtx).Interface("group", grp).Send()
-		for nodeID := range grp.NodeGroupEntries {
-			refs = append(refs, syncNodeRef{nodeID: nodeID, groupID: grp.GroupID})
+		for nodeID, row := range grp.NodeGroupEntries {
+			refs = append(refs, syncNodeRef{nodeID: nodeID, groupID: grp.GroupID, cloudTransport: row.CloudTransport})
 		}
 	}
 
-	results, _, err := parallel.ProcessParallel(ctx, refs,
-		func(ref syncNodeRef) syncResult {
-			nodeDevices, err := createDevicesFromNode(rmngCtx, ref.nodeID, ref.groupID)
-			return syncResult{devices: nodeDevices, err: err, done: true}
+	results, _, _, err := parallel.ProcessParallel(ctx, refs,
+		func(_ context.Context, ref syncNodeRef) (syncResult, error) {
+			nodeDevices, err := createDevicesFromNode(rmngCtx, ref)
+			return syncResult{devices: nodeDevices, err: err, done: true}, nil
 		},
-		parallel.ParallelOptions{MaxRoutines: syncFanout, CollectResults: true},
+		parallel.ParallelOptions{MaxRoutines: syncFanout},
 	)
-	if err != nil {
+	if ctx.Err() != nil {
 		return GVAResponse{}, rmerror.NewRMError(err, "sync fan-out did not complete")
+	}
+	if err != nil {
+		rlog.Warn(rmngCtx).Err(err).Msg("skipping nodes whose sync panicked")
 	}
 
 	var devices []Device
@@ -166,7 +170,8 @@ func getNodeCfg(ctx *rmngctx.RmngContext, nodeID string) (config.NodeCfg, error)
 	return nodeCfg, nil
 }
 
-func createDevicesFromNode(ctx *rmngctx.RmngContext, nodeID string, groupID string) ([]Device, error) {
+func createDevicesFromNode(ctx *rmngctx.RmngContext, ref syncNodeRef) ([]Device, error) {
+	nodeID, groupID := ref.nodeID, ref.groupID
 	nodeCfg, err := getNodeCfg(ctx, nodeID)
 	if err != nil {
 		return []Device{}, rmerror.NewRMError(err, "failed to get node config")
@@ -185,6 +190,7 @@ func createDevicesFromNode(ctx *rmngctx.RmngContext, nodeID string, groupID stri
 	if len(nodeCfg.Devices) > 0 {
 		// Mark node as GVA-enabled since it has discoverable devices
 		n := node.NewNode(nodeID)
+		n.SetCloudTransport(ref.cloudTransport)
 		err = n.UpdateGVAEnabled(ctx.Context, true)
 		if err != nil {
 			// Continue with discovery even if we fail to update the GVA enabled status

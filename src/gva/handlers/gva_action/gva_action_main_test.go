@@ -78,7 +78,7 @@ var _ = Describe("GVA Action", func() {
 
 		// Create a test group
 		var err error
-		testGroup, err = group.CreateGroupForUser(rmngUserContext, "Living Room")
+		testGroup, err = group.CreateGroupForUserWithOptions(rmngUserContext, "Living Room", nil)
 		Expect(err).To(BeNil())
 
 		// Create test nodes with different configurations
@@ -778,17 +778,17 @@ var _ = Describe("GVA Action", func() {
 			Entry("OnOff command for switch", "OnOff", "Switch", "groupID", "paramMap_OnOff", "power", "action.devices.commands.OnOff",
 				map[string]interface{}{"on": true},
 				nil,                                                   // No expected states for OnOff
-				"Switch", map[string]interface{}{"power": true}, 3, 0, // 3 reads, 0 writes (GetUserIDFromToken now resolves sub from token claims — no user-details read)
+				"Switch", map[string]interface{}{"power": true}, 3, 1, // 3 reads; 1 write because the fixture's row predates roles, so the first read copies them onto it
 				map[string]interface{}{"power": false}), // Initial shadow state - opposite of final state
 			Entry("BrightnessAbsolute command for light", "BrightnessAbsolute", "Light", "groupID", "paramMap_Brightness", "brightness", "action.devices.commands.BrightnessAbsolute",
 				map[string]interface{}{"brightness": 75},
 				map[string]interface{}{"brightness": float64(75), "online": true}, // Expected states for brightness
-				"Light", map[string]interface{}{"brightness": 75}, 3, 0, // 3 reads, 0 writes (GetUserIDFromToken now resolves sub from token claims — no user-details read)
+				"Light", map[string]interface{}{"brightness": 75}, 3, 1, // 3 reads; 1 write because the fixture's row predates roles, so the first read copies them onto it
 				map[string]interface{}{"brightness": 25}), // Initial shadow state - different from final state (75)
 			Entry("OnOff command for light power", "OnOff", "Light", "groupID", "paramMap_OnOff", "Power", "action.devices.commands.OnOff",
 				map[string]interface{}{"on": false},
 				map[string]interface{}{"on": false, "online": true}, // Expected states for OnOff
-				"Light", map[string]interface{}{"Power": false}, 3, 0, // 3 reads, 0 writes (GetUserIDFromToken now resolves sub from token claims — no user-details read)
+				"Light", map[string]interface{}{"Power": false}, 3, 1, // 3 reads; 1 write because the fixture's row predates roles, so the first read copies them onto it
 				map[string]interface{}{"Power": true}), // Initial shadow state - opposite of final state
 		)
 

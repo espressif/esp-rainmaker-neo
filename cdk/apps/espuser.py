@@ -41,7 +41,7 @@ def discover_espuser_modules():
     """Yield (name, register_espuser) for each add-on package exposing that entrypoint.
 
     The espuser app uses register_espuser (not register) so that add-ons meant for the rmng core
-    app — src_acc, src_bridge, which define register — are not synthesized onto the identity app,
+    app, which define register, are not synthesized onto the identity app,
     and vice-versa. Absent addon_modules folder (OSS checkout) → nothing, pure Cognito-only core."""
     root = _bootstrap.REPO_ROOT.parent / OPTIONAL_MODULES_DIR
     if not root.is_dir():

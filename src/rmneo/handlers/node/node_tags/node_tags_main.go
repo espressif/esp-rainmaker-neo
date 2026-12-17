@@ -7,9 +7,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
@@ -50,29 +51,16 @@ func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("nodeId is required")), nil
 	}
 
-	// Verify the caller has access to the group.
-	groups, err := group.ListGroupForUser(userCtx, groupID, false)
-	if err != nil {
+	// Also grants NodeAll on this node alone, authorizing the shadow op below.
+	_, err := group.GetUserNodeAccess(userCtx, groupID, nodeID)
+	switch {
+	case errors.Is(err, group.ErrGroupAccessDenied):
+		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("You don't have access to this group")), nil
+	case errors.Is(err, group.ErrNodeAccessDenied):
+		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("You don't have access to this node")), nil
+	case err != nil:
 		rlog.Error(userCtx).Err(err).Send()
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to verify group access")), nil
-	}
-
-	groupFound := false
-	for _, g := range groups {
-		if g.GroupID == groupID {
-			groupFound = true
-			break
-		}
-	}
-
-	if !groupFound {
-		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("You don't have access to this group")), nil
-	}
-
-	// Reject a node that is not a member of this group (blocks cross-tenant access).
-	// GetGroupNode also grants NodeAll on userCtx, authorizing the shadow op below.
-	if _, err := group_node_db.NewGroupNodeDB(userCtx).GetGroupNode(groupID, nodeID); err != nil {
-		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("You don't have access to this node")), nil
 	}
 
 	switch request.HTTPMethod {

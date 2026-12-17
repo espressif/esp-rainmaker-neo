@@ -7,6 +7,8 @@ package main
 import (
 	"context"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/node_reset_handler"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"

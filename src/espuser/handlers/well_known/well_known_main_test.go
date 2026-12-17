@@ -44,7 +44,7 @@ var _ = Describe("GET /.well-known/* (OIDC Discovery 1.0 s4, RFC 8414 s3)", func
 		return resp
 	}
 	storedJWKS := func() string {
-		value, err := ssmutil.GetParameterWithCaching(context.Background(), test_utils.EspUserJWKSParam, false, false)
+		value, err := ssmutil.GetParameterEnvCached(context.Background(), test_utils.EspUserJWKSParam, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		return value
 	}

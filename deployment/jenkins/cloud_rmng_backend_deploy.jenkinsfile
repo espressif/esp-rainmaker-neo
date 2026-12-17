@@ -34,6 +34,7 @@ pipeline {
         string(name: 'RMNG_ADMIN_EMAILS', defaultValue: '', description: '(Optional) Comma-separated admin emails to register on deploy')
         booleanParam(name: 'RUN_TEST', defaultValue: false, description: 'Run Pytest post deployment if checked')
         booleanParam(name: 'DEPLOY_CLAIM', defaultValue: true, description: 'Also deploy the Assisted Claiming group (rmng-claim-base/core). Creates a billable KMS CA key; uncheck to skip it')
+        booleanParam(name: 'DEPLOY_SIDEWALK', defaultValue: false, description: 'Also deploy the Sidewalk group. Deploys into us-east-1 as well as AWS_REGION and creates a Sidewalk device profile; the Sidewalk itests skip when it is not deployed')
     }
     stages {
         stage('Initialization') {
@@ -42,7 +43,7 @@ pipeline {
                     cloud_utils = load "${WORKSPACE}/deployment/jenkins/utils.groovy"
                     cloud_utils.setup_aws_credentials()
                     currentBuild.displayName = "${BUILD_NUMBER} - ${env.ACCOUNT_ID} - ${params.AWS_REGION}"
-                    currentBuild.description = "Branch: ${params.BRANCH ?: 'main'} | Mode: ${params.DEPLOY_MODE}${params.DEPLOY_CLAIM ? ' | +claim' : ''}"
+                    currentBuild.description = "Branch: ${params.BRANCH ?: 'main'} | Mode: ${params.DEPLOY_MODE}${params.DEPLOY_CLAIM ? ' | +claim' : ''}${params.DEPLOY_SIDEWALK ? ' | +sidewalk' : ''}"
                     sh '''
                     echo "Workspace is ${WORKSPACE}"
                     echo "Deploy Mode: ${DEPLOY_MODE}"

@@ -78,12 +78,12 @@ var _ = Describe("Test Formation", func() {
 			GroupName:  "test-group-id",
 			AccessType: utils.GroupPrimaryAccess,
 			NodeGroupEntries: map[string]*group_node_db.GroupNode{
-				"test-node-id":   {GroupID: g1ID, NodeID: "test-node-id", SubGrp1: sg1ID},
-				"test-node-id-2": {GroupID: g1ID, NodeID: "test-node-id-2"},
+				"test-node-id":   {GroupID: g1ID, NodeID: "test-node-id", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: sg1ID},
+				"test-node-id-2": {GroupID: g1ID, NodeID: "test-node-id-2", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}},
 			},
 			SubGroups: []group.SubGroup{
 				{SubGroupID: sg1ID, SubGroupName: "test-sub-group-id", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"test-node-id": {GroupID: g1ID, NodeID: "test-node-id", SubGrp1: sg1ID},
+					"test-node-id": {GroupID: g1ID, NodeID: "test-node-id", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: sg1ID},
 				}},
 			},
 		}
@@ -92,11 +92,11 @@ var _ = Describe("Test Formation", func() {
 			GroupName:  "test-group-id-2",
 			AccessType: utils.GroupSubEntityAccess,
 			NodeGroupEntries: map[string]*group_node_db.GroupNode{
-				"test-node-id-3": {GroupID: g2ID, NodeID: "test-node-id-3", SubGrp1: sg2ID},
+				"test-node-id-3": {GroupID: g2ID, NodeID: "test-node-id-3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: sg2ID},
 			},
 			SubGroups: []group.SubGroup{
 				{SubGroupID: sg2ID, SubGroupName: "test-sub-group-id-2", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"test-node-id-3": {GroupID: g2ID, NodeID: "test-node-id-3", SubGrp1: sg2ID},
+					"test-node-id-3": {GroupID: g2ID, NodeID: "test-node-id-3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: sg2ID},
 				}},
 			},
 		}
@@ -114,12 +114,12 @@ var _ = Describe("Test Formation", func() {
 			GroupName:  "test-group-id-2",
 			AccessType: utils.GroupPrimaryAccess,
 			NodeGroupEntries: map[string]*group_node_db.GroupNode{
-				"test-node-id-3":  {GroupID: g2ID, NodeID: "test-node-id-3", SubGrp1: sg2ID},
-				"test-node-id-30": {GroupID: g2ID, NodeID: "test-node-id-30"},
+				"test-node-id-3":  {GroupID: g2ID, NodeID: "test-node-id-3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: sg2ID},
+				"test-node-id-30": {GroupID: g2ID, NodeID: "test-node-id-30", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}},
 			},
 			SubGroups: []group.SubGroup{
 				{SubGroupID: sg2ID, SubGroupName: "test-sub-group-id-2", NodeGroupEntries: map[string]*group_node_db.GroupNode{
-					"test-node-id-3": {GroupID: g2ID, NodeID: "test-node-id-3", SubGrp1: sg2ID},
+					"test-node-id-3": {GroupID: g2ID, NodeID: "test-node-id-3", CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, SubGrp1: sg2ID},
 				}},
 			},
 		}

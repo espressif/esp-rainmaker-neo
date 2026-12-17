@@ -91,6 +91,7 @@ class GVAActionCore(Construct):
             ],
             resources=[
                 get_topic_arn('rainmaker/nodes/*', region),
+                get_topic_arn('rainmaker_*/nodes/*', region),
                 get_iot_thing_arn('*', region)
             ]
         ))
