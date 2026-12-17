@@ -2084,8 +2084,10 @@ paths:
         `username` may be omitted to create a QR-code sharing request instead:
         the response's `request_id` is meant to be encoded into a QR code and
         claimed by whoever scans it, via `POST /v1/sharing-requests/{requestId}/accept`.
-        The invite is single-use: the first accept or reject spends it, and the
-        sharer takes it back by rejecting it themselves.
+        The invite is single-use: the first accept or reject spends it.
+
+        Any primary user of the group can take back a pending request, named or
+        QR code, with `DELETE /v1/groups/{groupId}/sharing-requests/{requestId}`.
 
         A request expires if nobody acts on it: 24 hours for a named invitee,
         7 days for a QR-code request, which has to survive being printed or
@@ -2130,6 +2132,48 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /v1/groups/{groupId}/sharing-requests/{requestId}:
+    delete:
+      summary: Withdraw a group's pending sharing request
+      description: |
+        Deletes a pending sharing request of the group so that it can no longer
+        be accepted or rejected. Works for every kind of request: named,
+        QR-code, and subgroup requests.
+
+        Any user with primary access to the group can withdraw any of its
+        requests, including one sent by another primary user or by a user who
+        has since left the group or lost primary access. Secondary and
+        subgroup-only members, and non-members, get `403`.
+
+        A request that is not pending in this group answers `404`: an unknown
+        ID, another group's request, or one already accepted, rejected or
+        withdrawn. A request past its expiry that has not been removed yet is
+        withdrawn like any other.
+
+        Withdrawing a share to an unregistered username answers exactly as
+        withdrawing a real one, so this endpoint does not reveal whether an
+        account exists.
+      tags:
+        - Group Sharing
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "204":
+          description: The sharing request was withdrawn.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -2291,8 +2335,9 @@ paths:
 
         A QR-code request (one created without a `username`) is single-use, so
         declining spends it: the code stops working for every later scanner,
-        exactly as accepting it would. The sharer who created the request may
-        reject it themselves, which is how they take the invite back.
+        exactly as accepting it would. The sharer who created the request cannot
+        reject it (`400`); a primary user takes an invite back with
+        `DELETE /v1/groups/{groupId}/sharing-requests/{requestId}`.
       tags:
         - Sharing Requests
       security:

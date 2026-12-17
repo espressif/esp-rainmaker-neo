@@ -159,7 +159,7 @@ esp-morpheus [--client-outputs SRC] [--json] [--raw] [-v]
       group subgroup         create | rename | add-node | remove-node | share
       node                   assoc | remove | claim
       matter                 initiate | verify | confirm | get-noc
-      sharing                received | sent | accept | reject
+      sharing                received | sent | accept | reject | withdraw
       push                   register-ios | register-android | register
   device <node> [SUBCOMMAND...]                               # no subcommand -> prompt
       connect  shadow-connect  subscribe  publish  to-cloud  group-info
@@ -214,6 +214,7 @@ subscribe node_rsa params local            # subscribe to a node's named shadows
 push register-ios com.app.id <token>       # register a push endpoint
 sharing received                           # shares sent to me
 sharing sent <group_id> --sent-by me       # shares my group sent that I sent
+sharing withdraw <group_id> <request_id>   # take back a pending invite
 group users <group_id>                     # a group's users and their access
 ```
 

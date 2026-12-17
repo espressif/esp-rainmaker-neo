@@ -234,6 +234,14 @@ class Group:
             params['start_key'] = start_key
         return self.user.make_api_request('GET', path, params=params or None)
 
+    def withdraw_sharing_request(self, group_id: str, request_id: str):
+        response = self.withdraw_sharing_request_raw(group_id, request_id)
+        assert response.status_code == 204, f"Expected 204, but got {response.status_code}: {response.text}"
+
+    def withdraw_sharing_request_raw(self, group_id: str, request_id: str):
+        """Returns the raw response without asserting status code. Any primary user of the group can withdraw any of its pending requests."""
+        return self.user.make_api_request('DELETE', f'/v1/groups/{group_id}/sharing-requests/{request_id}')
+
     def unshare_group(self, group_id: str, target_user_id: str):
         print("Unsharing group", group_id, "with user", target_user_id)
         unshare_response = self.user.make_api_request('DELETE', f'/v1/groups/{group_id}/users/{target_user_id}')

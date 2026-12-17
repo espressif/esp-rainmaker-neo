@@ -80,6 +80,7 @@ def isolated_config(tmp_path, monkeypatch):
     ['user', 'someone', 'sharing', '--help'],
     ['user', 'someone', 'sharing', 'received', '--help'],
     ['user', 'someone', 'sharing', 'sent', '--help'],
+    ['user', 'someone', 'sharing', 'withdraw', '--help'],
     ['user', 'someone', 'push', '--help'],
     ['device', 'node_light', 'subscribe', '--help'],
 ])

@@ -26,6 +26,8 @@ Schema:
   - "primary": Full access, including node management and sharing
   - "secondary": Primary without node management, group delete, sharing, fabric conversion or the full member list
   - "subentity": Access only to specific subgroup
+- primary_user_id (String): The user who sent the request
+- primary_email, primary_phone_number (String): The sender's contact details, shown to the recipient
 
 Example Records:
 1. Group sharing request:
@@ -64,11 +66,16 @@ Query Patterns:
    - Query the by-group GSI by group_id, optionally narrowed to one sub_entity_id
    - Used by primary users to see every invite their group has sent
 
+4. Withdraw a request:
+   - Query the by-group GSI by group_id, filtered on sharing_request_id, to learn the row's user_id, then delete the row
+   - Used by any primary user of the group to take back a pending invite, whoever sent it
+
 Lifecycle:
-1. Owner shares group/subgroup -> Creates request
-2. Target user accepts/rejects -> Creates user_group_mapping entry
-3. Request deleted after processing
-4. Auto-expires after 24 hours, or 7 days for an unclaimed QR-code request
+1. A primary user shares group/subgroup -> Creates request
+2. Target user accepts or rejects it, or a primary user withdraws it -> Request deleted; an accept then creates the user_group_mapping entry
+3. Auto-expires after 24 hours, or 7 days for an unclaimed QR-code request
+
+Each of these deletes requires the row to still exist, so only one accept, reject or withdraw of a request can succeed.
 
 Unclaimed (QR code) requests:
 - CreateSharingRequest may be called with an empty userID when the sharer
@@ -83,8 +90,8 @@ Unclaimed (QR code) requests:
   deletes the row via DeleteUnclaimedSharingRequest, since the placeholder
   key, not the claimer's id, is the row's actual key.
 - An unclaimed request is single-use: whoever acts on it first spends it.
-  Rejecting deletes the row exactly as accepting does, whether that is a
-  scanner declining or the sharer taking their own invite back.
+  Rejecting deletes the row exactly as accepting does. The sharer cannot
+  reject their own invite; they withdraw it instead.
 
 Decoy requests:
 - A username that resolves to no account still gets a row, stored under
@@ -95,7 +102,7 @@ Decoy requests:
   such a listing cannot reveal whether a username is registered.
 
 Access Control:
-- Creating requests requires group sharing permission
+- Creating, listing and withdrawing a group's requests requires group sharing permission
 - Users can only view/accept their own requests
 - Requests automatically expire after 24 hours; unclaimed QR-code requests get 7 days
 */
@@ -135,12 +142,13 @@ const (
 	unclaimedSharingRequestTTL = 7 * 24 * time.Hour
 )
 
-// Handlers map these to 404, 410, 400 and 403 respectively.
+// Callers map these to 404, 410, 400, 403 and 403.
 var (
 	ErrSharingRequestNotFound = errors.New("sharing request not found")
 	ErrSharingRequestExpired  = errors.New("sharing request has expired")
 	ErrInvalidStartKey        = errors.New("invalid start_key")
 	ErrListForbidden          = errors.New("insufficient permissions to list sharing requests")
+	ErrWithdrawForbidden      = errors.New("insufficient permissions to withdraw sharing requests")
 )
 
 // unclaimedUserIDPrefix marks the placeholder partition key of an unclaimed
@@ -312,6 +320,37 @@ func (db *SharingRequestDB) ListGroupSharingRequests(groupID, subGroupID, sentBy
 	return &ListGroupSharingRequestsOutput{Entries: page.Items, NextKey: page.NextToken}, nil
 }
 
+// WithdrawGroupSharingRequest deletes groupID's pending request sharingRequestID, whoever sent it, whether it is named, QR-code or decoy, and even if it is past its expiry. A request not pending in this group is ErrSharingRequestNotFound.
+func (db *SharingRequestDB) WithdrawGroupSharingRequest(groupID, sharingRequestID string) error {
+	if err := db.Ctx.IsAuthorized(utils.GroupShare, groupID); err != nil {
+		return rmerror.NewRMError(errors.Join(ErrWithdrawForbidden, err), "insufficient permissions to withdraw sharing requests")
+	}
+
+	entry, err := db.findGroupSharingRequest(groupID, sharingRequestID)
+	if err != nil {
+		return err
+	}
+	return db.deleteSharingRequestByUserIDAuthorized(entry.UserID, sharingRequestID, ddbu.WriteOpts{
+		If: expression.Name("group_id").Equal(expression.Value(groupID)),
+	})
+}
+
+// findGroupSharingRequest reads the row of groupID's request sharingRequestID through the by-group GSI, which is the only way to learn a named request's user_id from its ID.
+func (db *SharingRequestDB) findGroupSharingRequest(groupID, sharingRequestID string) (*SharingRequestEntry, error) {
+	page, err := db.requests.Query(db.Ctx.Context, expression.Key("group_id").Equal(expression.Value(groupID)), ddbu.QueryOpts{
+		Index:  SharingRequestsByGroupIndex,
+		Filter: expression.Name("sharing_request_id").Equal(expression.Value(sharingRequestID)),
+		Limit:  1,
+	})
+	if err != nil {
+		return nil, rmerror.NewRMError(err, "failed to look up the group's sharing request")
+	}
+	if len(page.Items) == 0 {
+		return nil, rmerror.NewRMError(ErrSharingRequestNotFound, "sharing request not found")
+	}
+	return &page.Items[0], nil
+}
+
 // getSharingRequestByUserIDAuthorized reads the request row stored under userID.
 // It runs no authorization of its own, so it stays unexported: each exported
 // wrapper below pins the partition key to something the caller is already
@@ -354,9 +393,14 @@ func (db *SharingRequestDB) DeleteUnclaimedSharingRequest(sharingRequestID strin
 	return db.deleteSharingRequestByUserIDAuthorized(unclaimedUserID(sharingRequestID), sharingRequestID)
 }
 
-// deleteSharingRequestByUserIDAuthorized deletes the request row stored under
-// userID. Unexported for the same reason as its Get counterpart above: it trusts
-// the caller to have pinned the key.
-func (db *SharingRequestDB) deleteSharingRequestByUserIDAuthorized(userID, sharingRequestID string) error {
-	return db.requests.DeleteAllowMissing(db.Ctx.Context, db.requests.Key(userID, sharingRequestID))
+// deleteSharingRequestByUserIDAuthorized fails with ErrSharingRequestNotFound if the row is already gone, so only one accept, reject or withdraw wins; like the Get, it trusts the caller's key.
+func (db *SharingRequestDB) deleteSharingRequestByUserIDAuthorized(userID, sharingRequestID string, opts ...ddbu.WriteOpts) error {
+	err := db.requests.Delete(db.Ctx.Context, db.requests.Key(userID, sharingRequestID), opts...)
+	if ddbu.IsConditionFailed(err) {
+		return rmerror.NewRMError(ErrSharingRequestNotFound, "sharing request not found")
+	}
+	if err != nil {
+		return rmerror.NewRMError(err, "failed to delete sharing request")
+	}
+	return nil
 }

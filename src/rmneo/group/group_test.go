@@ -16,6 +16,7 @@ import (
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 
+	ddbu "github.com/espressif/esp-rainmaker-neo/src/awsutils/dynamodbutil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
@@ -1054,6 +1055,16 @@ var _ = Describe("Group Sharing", func() {
 			})).To(BeNil(), "a later scanner must not gain access to a spent invite")
 		})
 
+		It("should refuse the sharer rejecting their own unclaimed request, leaving it claimable", func() {
+			requestID, err := group.ShareGroupWithTarget(rmngContext1, sharedGroupID.GroupID, group.ShareTarget{UserID: ""}, utils.GroupSecondaryAccess, auth.UserInfo{})
+			Expect(err).To(BeNil())
+
+			err = group.RejectSharingRequest(rmngContext1, requestID)
+			Expect(errors.Is(err, group.ErrSelfSharingRequest)).To(BeTrue(), "got %v", err)
+
+			Expect(group.ApproveSharingRequest(rmngContext2, requestID)).To(Succeed())
+		})
+
 		It("should report an unknown request id as not found rather than a generic failure", func() {
 			err := group.ApproveSharingRequest(rmngContext2, "no-such-request-id")
 			Expect(errors.Is(err, sharing_request_db.ErrSharingRequestNotFound)).To(BeTrue())
@@ -1192,8 +1203,7 @@ var _ = Describe("Group Sharing", func() {
 			outsiderCtx := rmngctx.NewRmngContext(outsider)
 
 			err := group.UnshareGroup(outsiderCtx, sharedGroupID.GroupID, outsider.GetID())
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("parent group does not exist"))
+			Expect(errors.Is(err, group.ErrGroupAccessDenied)).To(BeTrue(), "got %v", err)
 		})
 
 		It("should fail kick when caller has no access to the group", func() {
@@ -1202,8 +1212,7 @@ var _ = Describe("Group Sharing", func() {
 
 			// outsider tries to kick testUser2 (who is a legitimate primary)
 			err := group.UnshareGroup(outsiderCtx, sharedGroupID.GroupID, testUser2.GetID())
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("parent group does not exist"))
+			Expect(errors.Is(err, group.ErrGroupAccessDenied)).To(BeTrue(), "got %v", err)
 
 			// testUser2's mapping must still be intact.
 			test_utils.AssertRowInDB(user_group_db.UserGroupMappingTable, map[string]types.AttributeValue{
@@ -1409,12 +1418,10 @@ var _ = Describe("Group Sharing", func() {
 			})
 
 			_, err := group.ShareGroupWithTarget(rmngContext2, parentGroupID, group.ShareTarget{UserID: testUser3.GetID()}, utils.GroupSecondaryAccess, auth.UserInfo{})
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("parent group does not exist"))
+			Expect(errors.Is(err, group.ErrGroupAccessDenied)).To(BeTrue(), "got %v", err)
 
 			err = group.DeleteGroup(rmngContext2, parentGroupID)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("parent group does not exist"))
+			Expect(errors.Is(err, group.ErrGroupAccessDenied)).To(BeTrue(), "got %v", err)
 		})
 
 		It("should successfully share/unshare multiple subgroups", func() {
@@ -2115,6 +2122,53 @@ var _ = Describe("Sharing request storage", func() {
 	})
 })
 
+var (
+	testSharingRequestsSchema = ddbu.Schema{Name: sharing_request_db.SharingRequestsTable, HashKey: "user_id", RangeKey: "sharing_request_id"}
+	testUserGroupSchema       = ddbu.Schema{Name: user_group_db.UserGroupMappingTable, HashKey: "user_id", RangeKey: "group_id"}
+)
+
+// withdrawAfterRead deletes a sharing request row as soon as a read returns it, standing in for a withdraw that lands while an accept is in progress.
+type withdrawAfterRead struct {
+	*mock.DynamoDBMock
+	inviteeID, requestID string
+}
+
+func (c withdrawAfterRead) GetItem(ctx context.Context, in *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	out, err := c.DynamoDBMock.GetItem(ctx, in, optFns...)
+	if err != nil || out.Item == nil || aws.ToString(in.TableName) != sharing_request_db.SharingRequestsTable {
+		return out, err
+	}
+	requests := ddbu.NewTable[sharing_request_db.SharingRequestEntry](c.DynamoDBMock, testSharingRequestsSchema)
+	if err := requests.Delete(ctx, requests.Key(c.inviteeID, c.requestID)); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+var _ = Describe("Accepting a sharing request withdrawn mid-accept", func() {
+	It("should not grant access when the request is withdrawn after accept has read it", func() {
+		test_utils.TestSetup()
+		owner := rmngctx.NewRmngContext(user.NewUser("race-owner"))
+		g, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
+		Expect(err).To(BeNil())
+		reqID, err := group.ShareGroupWithTarget(owner, g.GroupID, group.ShareTarget{UserID: "race-invitee"}, utils.GroupSecondaryAccess, auth.UserInfo{})
+		Expect(err).To(BeNil())
+
+		dbMock := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+		awscommon.SetDynamoDBClient(withdrawAfterRead{DynamoDBMock: dbMock, inviteeID: "race-invitee", requestID: reqID})
+		DeferCleanup(func() { awscommon.SetDynamoDBClient(dbMock) })
+
+		err = group.ApproveSharingRequest(rmngctx.NewRmngContext(user.NewUser("race-invitee")), reqID)
+		Expect(errors.Is(err, sharing_request_db.ErrSharingRequestNotFound)).To(BeTrue(), "got %v", err)
+
+		awscommon.SetDynamoDBClient(dbMock)
+		memberships := ddbu.NewTable[user_group_db.UserGroupEntry](dbMock, testUserGroupSchema)
+		_, found, err := memberships.Get(context.Background(), memberships.Key("race-invitee", g.GroupID))
+		Expect(err).To(BeNil())
+		Expect(found).To(BeFalse(), "a withdrawn request must not grant access")
+	})
+})
+
 var _ = Describe("ListGroupSharingRequests", func() {
 	var (
 		owner, primary2, subOnly, outsider *rmngctx.RmngContext
@@ -2229,6 +2283,47 @@ var _ = Describe("ListGroupSharingRequests", func() {
 	It("should refuse a subgroup-only member", func() {
 		_, err := group.ListGroupSharingRequests(subOnly, groupID, "", "", 0, "")
 		Expect(errors.Is(err, group.ErrGroupAccessDenied)).To(BeTrue(), "got %v", err)
+	})
+
+	Describe("WithdrawSharingRequest", func() {
+		It("should let a primary user withdraw an invite another primary sent, so the invitee cannot accept it", func() {
+			reqID := shareGroup(owner, "ls-invitee")
+
+			Expect(group.WithdrawSharingRequest(primary2, groupID, reqID)).To(Succeed())
+			Expect(list(owner, "", "")).To(BeEmpty())
+			err := group.ApproveSharingRequest(rmngctx.NewRmngContext(user.NewUser("ls-invitee")), reqID)
+			Expect(errors.Is(err, sharing_request_db.ErrSharingRequestNotFound)).To(BeTrue(), "got %v", err)
+		})
+
+		It("should refuse a subgroup-only member and a non-member", func() {
+			reqID := shareGroup(owner, "")
+
+			for _, caller := range []*rmngctx.RmngContext{subOnly, outsider} {
+				err := group.WithdrawSharingRequest(caller, groupID, reqID)
+				Expect(errors.Is(err, group.ErrGroupAccessDenied)).To(BeTrue(), "got %v", err)
+			}
+			Expect(requestIDs(list(owner, "", ""))).To(ConsistOf(reqID))
+		})
+
+		It("should refuse a secondary member", func() {
+			secondary := rmngctx.NewRmngContext(user.NewUser("ls-secondary"))
+			ShareAndApproveGroup(owner, secondary, groupID, utils.GroupSecondaryAccess)
+			reqID := shareGroup(owner, "ls-invitee")
+
+			err := group.WithdrawSharingRequest(secondary, groupID, reqID)
+			Expect(errors.Is(err, sharing_request_db.ErrWithdrawForbidden)).To(BeTrue(), "got %v", err)
+		})
+
+		It("should report another group's invite as not found and leave it in place", func() {
+			other, err := group.CreateGroupForUserWithOptions(outsider, "Other House", nil)
+			Expect(err).To(BeNil())
+			foreignID, err := group.ShareGroupWithTarget(outsider, other.GroupID, group.ShareTarget{UserID: "ls-invitee"}, utils.GroupSecondaryAccess, auth.UserInfo{})
+			Expect(err).To(BeNil())
+
+			err = group.WithdrawSharingRequest(owner, groupID, foreignID)
+			Expect(errors.Is(err, sharing_request_db.ErrSharingRequestNotFound)).To(BeTrue(), "got %v", err)
+			Expect(group.ApproveSharingRequest(rmngctx.NewRmngContext(user.NewUser("ls-invitee")), foreignID)).To(Succeed())
+		})
 	})
 
 })

@@ -70,7 +70,7 @@ def test_subgroup_sharing_access(shared_subgroup, subtests):
                 assert sub_entry is not None, "Subgroup invite is missing from the subgroup list"
                 assert sub_entry["subgroup_id"] == data['subgroup_id']
             finally:
-                data["test_user1"].reject_sharing_request(request_id)
+                user1_group_api.withdraw_sharing_request(data['group_id'], request_id)
         elif stage == "subgroup_share":
             groups = user2_group_api.list_groups()
             shared_group = next((group for group in groups['groups'] if group['group_id'] == data['group_id']), None)
@@ -793,4 +793,34 @@ def test_primary_lists_group_invites_and_filters_by_sender(test_user1, test_user
     finally:
         if mine:
             test_user3.reject_sharing_request(mine)
+        user1_group_api.delete_group(group_id, warn_error=True)
+
+
+# Withdrawing a group's pending sharing request: DELETE /v1/groups/{groupId}/sharing-requests/{requestId}.
+
+def test_primary_withdraws_named_and_qr_invites(test_user1, test_user2, test_user3):
+    """Any primary user withdraws any of the group's invites, named or QR code, and a withdrawn invite can no longer be accepted."""
+    user1_group_api, user2_group_api = Group(test_user1), Group(test_user2)
+    group_id = user1_group_api.create_group(f"Test Group {uuid.uuid4()}")
+    try:
+        user1_group_api.share_group(group_id, test_user2.username, "primary")
+        accept_sharing_request_for(test_user2, group_id, "")
+
+        named = user1_group_api.share_group(group_id, test_user3.username, "secondary").json()["request_id"]
+        qr = user1_group_api.share_group_by_qr_code(group_id, "secondary")
+
+        resp = test_user1.process_sharing_request_raw(qr, "reject")
+        assert resp.status_code == 400, f"The sender must withdraw their own invite, not reject it; got {resp.status_code}: {resp.text}"
+
+        user2_group_api.withdraw_sharing_request(group_id, named)
+        user1_group_api.withdraw_sharing_request(group_id, qr)
+        assert not {named, qr} & set(_listed(user1_group_api, group_id)), "A withdrawn invite is still listed"
+
+        for request_id in (named, qr):
+            resp = test_user3.process_sharing_request_raw(request_id, "accept")
+            assert resp.status_code == 404, f"Accepting a withdrawn invite returned {resp.status_code}: {resp.text}"
+
+        resp = user1_group_api.withdraw_sharing_request_raw(group_id, named)
+        assert resp.status_code == 404, f"Withdrawing twice returned {resp.status_code}: {resp.text}"
+    finally:
         user1_group_api.delete_group(group_id, warn_error=True)
