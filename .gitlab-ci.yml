@@ -212,6 +212,9 @@ cdk_synth:
         - cdk/Stackfile.yaml
         - deployment/docker/Dockerfile
         - Makefile
+        # Read at synth: the stacks import gsi_infra from this submodule, and rmng_base_stack.py loads the policy.
+        - src/esp-cloud-common
+        - src/rmneo/node/node_policy.json
   variables:
     CDK_PUBLISH: "true"
     DASHBOARD_SKIP: "1"
