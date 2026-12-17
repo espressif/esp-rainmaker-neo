@@ -42,6 +42,7 @@ from constructs import Construct
 
 from arn_utils import (
     get_api_gateway_invoke_arn,
+    get_cloudfront_distribution_arn,
     get_lambda_integration_uri,
     get_ssm_parameter_arn,
     get_table_arn,
@@ -1968,22 +1969,25 @@ def discover_cognito_custom_domain(
             resource.get_att_string("OAuthHost"))
 
 
-_COGNITO_EMAIL_DISCOVERY_CODE = """
+_STACK_RESOURCE_LOOKUP_CODE = """
 import json
 import boto3
 import cfnresponse
 from botocore.exceptions import ClientError
 
-FIELDS = ['EmailSendingAccount', 'SourceArn', 'From', 'ReplyToEmailAddress', 'ConfigurationSet']
-
-def find_pool_id(stack_id, logical_id):
+def find_physical_id(stack_id, logical_id):
     try:
         return boto3.client('cloudformation').describe_stack_resource(
-            StackName=stack_id, LogicalResourceId=logical_id)['StackResourceDetail']['PhysicalResourceId']
+            StackName=stack_id, LogicalResourceId=logical_id)['StackResourceDetail']['PhysicalResourceId'] or None
     except ClientError as e:
         if 'does not exist' in e.response['Error'].get('Message', ''):
             return None
         raise
+"""
+
+
+_COGNITO_EMAIL_DISCOVERY_CODE = _STACK_RESOURCE_LOOKUP_CODE + """
+FIELDS = ['EmailSendingAccount', 'SourceArn', 'From', 'ReplyToEmailAddress', 'ConfigurationSet']
 
 def handler(event, context):
     # Log the raw event first - carries ResponseURL, which unstick_custom_resource.py needs if this hangs.
@@ -1991,7 +1995,7 @@ def handler(event, context):
     physical_id = event.get('PhysicalResourceId')
     try:
         if event['RequestType'] in ['Create', 'Update']:
-            pool_id = find_pool_id(event['StackId'], event['ResourceProperties']['UserPoolLogicalId'])
+            pool_id = find_physical_id(event['StackId'], event['ResourceProperties']['UserPoolLogicalId'])
             config = {}
             if pool_id:
                 config = boto3.client('cognito-idp').describe_user_pool(UserPoolId=pool_id)['UserPool'].get('EmailConfiguration', {})
@@ -2019,40 +2023,10 @@ def discover_cognito_email_configuration(
 
     UpdateUserPool resets every omitted setting, so a sender switched to SES outside CDK would revert to COGNITO_DEFAULT on the next pool update. The pool is found through the stack's own resource record, not Ref (the pool itself consumes the result) nor its name (names are not unique); no pool yet (first deploy) yields COGNITO_DEFAULT.
     """
-    purpose = "cognito_email_discovery"
-    stack = Stack.of(scope)
-    fn = stack.node.try_find_child(purpose)
-    if fn is None:
-        aws_function_name = f"{stack.stack_name}-{purpose.replace('_', '-')}"
-        role = create_base_lambda_role(stack, purpose)
-        role.add_to_policy(iam.PolicyStatement(
-            actions=["logs:CreateLogStream", "logs:PutLogEvents"],
-            resources=[lambda_log_group_arn(stack, aws_function_name)],
-        ))
-        role.add_to_policy(iam.PolicyStatement(
-            actions=["cognito-idp:DescribeUserPool"],
-            resources=["*"],
-        ))
-        role.add_to_policy(iam.PolicyStatement(
-            actions=["cloudformation:DescribeStackResource"],
-            resources=[stack.stack_id],
-        ))
-        fn = lambda_.Function(
-            stack, purpose,
-            function_name=aws_function_name,
-            runtime=lambda_.Runtime.PYTHON_3_12,
-            handler="index.handler",
-            role=role,
-            code=lambda_.Code.from_inline(_COGNITO_EMAIL_DISCOVERY_CODE),
-            timeout=Duration.seconds(120),
-            log_group=create_lambda_log_group(
-                stack, f"{purpose}_log_group",
-                purpose=purpose,
-                aws_function_name=aws_function_name,
-            ),
-        )
-        fn.node.default_child.override_logical_id(stable_logical_id("LambdaFunc", purpose))
-
+    fn = _stack_resource_lookup_function(
+        Stack.of(scope), "cognito_email_discovery", _COGNITO_EMAIL_DISCOVERY_CODE,
+        iam.PolicyStatement(actions=["cognito-idp:DescribeUserPool"], resources=["*"]),
+    )
     resource = CustomResource(
         scope, id,
         service_token=fn.function_arn,
@@ -2062,6 +2036,40 @@ def discover_cognito_email_configuration(
         stable_logical_id("CustomResource", name))
     # A whole-object attribute, not one GetAtt per field, so unset fields are absent rather than "".
     return resource.get_att("EmailConfiguration")
+
+
+def _stack_resource_lookup_function(stack: Stack, purpose: str, code: str, grant: iam.PolicyStatement) -> lambda_.Function:
+    """The stack's one Lambda for `purpose`, backing a custom resource that finds a resource of its own stack by logical ID, so it can read a resource that consumes its result without a Ref cycle."""
+    fn = stack.node.try_find_child(purpose)
+    if fn is not None:
+        return fn
+    aws_function_name = f"{stack.stack_name}-{purpose.replace('_', '-')}"
+    role = create_base_lambda_role(stack, purpose)
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["logs:CreateLogStream", "logs:PutLogEvents"],
+        resources=[lambda_log_group_arn(stack, aws_function_name)],
+    ))
+    role.add_to_policy(grant)
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["cloudformation:DescribeStackResource"],
+        resources=[stack.stack_id],
+    ))
+    fn = lambda_.Function(
+        stack, purpose,
+        function_name=aws_function_name,
+        runtime=lambda_.Runtime.PYTHON_3_12,
+        handler="index.handler",
+        role=role,
+        code=lambda_.Code.from_inline(code),
+        timeout=Duration.seconds(120),
+        log_group=create_lambda_log_group(
+            stack, f"{purpose}_log_group",
+            purpose=purpose,
+            aws_function_name=aws_function_name,
+        ),
+    )
+    fn.node.default_child.override_logical_id(stable_logical_id("LambdaFunc", purpose))
+    return fn
 
 
 _CLOUDFRONT_DOMAIN_DISCOVERY_CODE = """
@@ -2093,6 +2101,62 @@ def handler(event, context):
         print('Error: ' + str(e))
         cfnresponse.send(event, context, cfnresponse.FAILED, {}, physical_id)
 """
+
+
+_CLOUDFRONT_VIEWER_DISCOVERY_CODE = _STACK_RESOURCE_LOOKUP_CODE + """
+# GetDistributionConfig name -> CloudFormation ViewerCertificate name.
+CERT_FIELDS = {'ACMCertificateArn': 'AcmCertificateArn', 'IAMCertificateId': 'IamCertificateId',
+               'SSLSupportMethod': 'SslSupportMethod', 'MinimumProtocolVersion': 'MinimumProtocolVersion'}
+DEFAULT_CERT = {'CloudFrontDefaultCertificate': True}
+
+def viewer_config(distribution_id):
+    if not distribution_id:
+        return [], DEFAULT_CERT
+    config = boto3.client('cloudfront').get_distribution_config(Id=distribution_id)['DistributionConfig']
+    aliases = (config.get('Aliases') or {}).get('Items') or []
+    cert = config.get('ViewerCertificate') or {}
+    # Only the flag for the default certificate: the SSL fields CloudFront reports alongside it are its own, not settings to send back.
+    if cert.get('CloudFrontDefaultCertificate'):
+        return aliases, DEFAULT_CERT
+    return aliases, {cfn: cert[api] for api, cfn in CERT_FIELDS.items() if cert.get(api)}
+
+def handler(event, context):
+    # Log the raw event first - carries ResponseURL, which unstick_custom_resource.py needs if this hangs.
+    print("CR_EVENT " + json.dumps(event))
+    physical_id = event.get('PhysicalResourceId')
+    try:
+        if event['RequestType'] in ['Create', 'Update']:
+            distribution_id = find_physical_id(event['StackId'], event['ResourceProperties']['DistributionLogicalId'])
+            aliases, cert = viewer_config(distribution_id)
+            print('Discovered aliases=' + json.dumps(aliases) + ' viewer certificate=' + json.dumps(cert))
+            cfnresponse.send(event, context, cfnresponse.SUCCESS, {'Aliases': aliases, 'ViewerCertificate': cert}, physical_id)
+        else:
+            cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, physical_id)
+    except Exception as e:
+        print('Error: ' + str(e))
+        cfnresponse.send(event, context, cfnresponse.FAILED, {}, physical_id)
+"""
+
+
+def _preserve_cloudfront_viewer_config(dist: cloudfront.Distribution, *, name: str) -> None:
+    """Feed the distribution's live alternate domain names and viewer certificate back into its own config at deploy time.
+
+    Custom domains are attached outside CDK and CloudFormation sends the whole DistributionConfig on every update, so any change to the distribution, a new RMNGVersion tag included, would otherwise drop them.
+    """
+    stack = Stack.of(dist)
+    cfn_dist = dist.node.default_child
+    fn = _stack_resource_lookup_function(
+        stack, "cf_viewer_discovery", _CLOUDFRONT_VIEWER_DISCOVERY_CODE,
+        iam.PolicyStatement(actions=["cloudfront:GetDistributionConfig"], resources=[get_cloudfront_distribution_arn("*")]),
+    )
+    resource = CustomResource(
+        dist, "ViewerDiscovery",
+        service_token=fn.function_arn,
+        properties={"DistributionLogicalId": cfn_dist.logical_id, "RediscoverOn": _DISCOVERY_SALT},
+    )
+    resource.node.default_child.override_logical_id(stable_logical_id("CustomResource", f"{name}-viewer-discovery"))
+    cfn_dist.add_property_override("DistributionConfig.Aliases", resource.get_att("Aliases"))
+    cfn_dist.add_property_override("DistributionConfig.ViewerCertificate", resource.get_att("ViewerCertificate"))
 
 
 def discover_cloudfront_custom_domain(
@@ -2298,6 +2362,8 @@ def create_cloudfront_distribution(
     **kwargs,
 ) -> cloudfront.Distribution:
     """CloudFront Distribution with a stable logical ID, which keeps `DistributionId` (and `<id>.cloudfront.net`) constant across refactors.
+
+    Alternate domain names and the viewer certificate are not set here: they are attached outside CDK and carried over on every deploy by _preserve_cloudfront_viewer_config.
     """
     dist = cloudfront.Distribution(
         scope, id,
@@ -2308,6 +2374,7 @@ def create_cloudfront_distribution(
     )
     dist.node.default_child.override_logical_id(
         stable_logical_id("CFDistribution", distribution_name))
+    _preserve_cloudfront_viewer_config(dist, name=distribution_name)
     return dist
 
 
