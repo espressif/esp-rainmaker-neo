@@ -1081,6 +1081,47 @@ func (m *DynamoDBMock) Scan(ctx context.Context, params *dynamodb.ScanInput, opt
 	return m.ScanInternal(params)
 }
 
+// addToAttribute applies an ADD action: a number is summed and a string set unioned, a missing attribute counting as zero or the empty set. A stored value of another type fails as DynamoDB does: NULL ADD {SS:["a"]} -> ValidationException.
+func addToAttribute(item map[string]types.AttributeValue, name string, added types.AttributeValue) error {
+	existing, present := item[name]
+	switch added := added.(type) {
+	case *types.AttributeValueMemberN:
+		if added.Value == "" {
+			return nil
+		}
+		sum, _ := strconv.Atoi(added.Value)
+		if present {
+			current, ok := existing.(*types.AttributeValueMemberN)
+			if !ok {
+				return incorrectOperandTypeError()
+			}
+			stored, _ := strconv.Atoi(current.Value)
+			sum += stored
+		}
+		item[name] = &types.AttributeValueMemberN{Value: strconv.Itoa(sum)}
+	case *types.AttributeValueMemberSS:
+		var merged []string
+		if present {
+			current, ok := existing.(*types.AttributeValueMemberSS)
+			if !ok {
+				return incorrectOperandTypeError()
+			}
+			merged = append(merged, current.Value...)
+		}
+		for _, member := range added.Value {
+			if !slices.Contains(merged, member) {
+				merged = append(merged, member)
+			}
+		}
+		item[name] = &types.AttributeValueMemberSS{Value: merged}
+	}
+	return nil
+}
+
+func incorrectOperandTypeError() error {
+	return &smithy.GenericAPIError{Code: "ValidationException", Message: "An operand in the update expression has an incorrect data type"}
+}
+
 func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	output := &dynamodb.UpdateItemOutput{}
 	// Extract the table name and item ID from the input
@@ -1148,34 +1189,7 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 					applyErr = fmt.Errorf("mock: ADD on a nested attribute is not supported")
 					return
 				}
-				switch added := value.(type) {
-				case *types.AttributeValueMemberN:
-					if added.Value != "" {
-						existValInt := 0
-						if item[name] != nil && item[name].(*types.AttributeValueMemberN).Value != "" {
-							existValInt, _ = strconv.Atoi(item[name].(*types.AttributeValueMemberN).Value)
-						}
-						addValInt, _ := strconv.Atoi(added.Value)
-						item[name] = &types.AttributeValueMemberN{Value: strconv.Itoa(existValInt + addValInt)}
-					}
-				case *types.AttributeValueMemberSS:
-					// ADD onto a string set is set-union: keep existing members, append new ones absent.
-					seen := map[string]bool{}
-					var merged []string
-					if existing, ok := item[name].(*types.AttributeValueMemberSS); ok {
-						for _, member := range existing.Value {
-							seen[member] = true
-							merged = append(merged, member)
-						}
-					}
-					for _, member := range added.Value {
-						if !seen[member] {
-							seen[member] = true
-							merged = append(merged, member)
-						}
-					}
-					item[name] = &types.AttributeValueMemberSS{Value: merged}
-				}
+				applyErr = addToAttribute(item, name, value)
 			case ListAppend:
 				if nested {
 					applyErr = fmt.Errorf("mock: list_append on a nested attribute is not supported")

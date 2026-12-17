@@ -6,6 +6,7 @@ package mock_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/smithy-go"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -243,6 +245,77 @@ var _ = Describe("Dynamodb", func() {
 				err := update(nil, expression.Set(expression.Name("val"), expression.Name("missing").Plus(expression.Value(1))))
 				Expect(err).To(MatchError(ContainSubstring("does not exist")))
 			})
+		})
+
+		Context("UpdateItem ADD", func() {
+			key := map[string]types.AttributeValue{"id": &types.AttributeValueMemberS{Value: "a"}}
+			seed := func(attr types.AttributeValue) {
+				_, err := dbMock.PutItem(context.TODO(), &dynamodb.PutItemInput{
+					TableName: aws.String(table1),
+					Item:      map[string]types.AttributeValue{"id": key["id"], "v": attr},
+				})
+				Expect(err).To(BeNil())
+			}
+			add := func(value types.AttributeValue) error {
+				expr, err := expression.NewBuilder().WithUpdate(expression.Add(expression.Name("v"), expression.Value(value))).Build()
+				Expect(err).To(BeNil())
+				_, err = dbMock.UpdateItem(context.TODO(), &dynamodb.UpdateItemInput{
+					TableName:                 aws.String(table1),
+					Key:                       key,
+					UpdateExpression:          expr.Update(),
+					ExpressionAttributeNames:  expr.Names(),
+					ExpressionAttributeValues: expr.Values(),
+				})
+				return err
+			}
+			stored := func() types.AttributeValue {
+				output, err := dbMock.GetItem(context.TODO(), &dynamodb.GetItemInput{TableName: aws.String(table1), Key: key})
+				Expect(err).To(BeNil())
+				return output.Item["v"]
+			}
+			stringSet := func(members ...string) *types.AttributeValueMemberSS {
+				return &types.AttributeValueMemberSS{Value: members}
+			}
+
+			It("creates a string set on an absent item", func() {
+				Expect(add(stringSet("x"))).To(Succeed())
+				Expect(stored()).To(Equal(stringSet("x")))
+			})
+
+			It("creates a string set the item does not have", func() {
+				_, err := dbMock.PutItem(context.TODO(), &dynamodb.PutItemInput{TableName: aws.String(table1), Item: key})
+				Expect(err).To(BeNil())
+				Expect(add(stringSet("x"))).To(Succeed())
+				Expect(stored()).To(Equal(stringSet("x")))
+			})
+
+			It("unions into an existing string set", func() {
+				seed(stringSet("x", "y"))
+				Expect(add(stringSet("y", "z"))).To(Succeed())
+				Expect(stored()).To(Equal(stringSet("x", "y", "z")))
+			})
+
+			It("sums onto an existing number", func() {
+				seed(&types.AttributeValueMemberN{Value: "2"})
+				Expect(add(&types.AttributeValueMemberN{Value: "3"})).To(Succeed())
+				Expect(stored()).To(Equal(&types.AttributeValueMemberN{Value: "5"}))
+			})
+
+			DescribeTable("fails with ValidationException and leaves the item unchanged when the stored type differs",
+				func(existing, added types.AttributeValue) {
+					seed(existing)
+					var apiErr smithy.APIError
+					Expect(errors.As(add(added), &apiErr)).To(BeTrue())
+					Expect(apiErr.ErrorCode()).To(Equal("ValidationException"))
+					Expect(apiErr.ErrorMessage()).To(Equal("An operand in the update expression has an incorrect data type"))
+					Expect(stored()).To(Equal(existing))
+				},
+				Entry("a string set onto NULL", &types.AttributeValueMemberNULL{Value: true}, stringSet("x")),
+				Entry("a string set onto a string", &types.AttributeValueMemberS{Value: "s"}, stringSet("x")),
+				Entry("a string set onto a list", &types.AttributeValueMemberL{Value: []types.AttributeValue{&types.AttributeValueMemberS{Value: "x"}}}, stringSet("x")),
+				Entry("a number onto a string", &types.AttributeValueMemberS{Value: "s"}, &types.AttributeValueMemberN{Value: "1"}),
+				Entry("a number onto a string set", stringSet("x"), &types.AttributeValueMemberN{Value: "1"}),
+			)
 		})
 
 		Context("GetItem", func() {

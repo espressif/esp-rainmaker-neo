@@ -10,7 +10,6 @@ import (
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
@@ -60,7 +59,7 @@ func (t *Table[T]) PutOp(item T, opts ...TxOpts) TxOp {
 }
 
 func (t *Table[T]) putOp(item T, cond expression.ConditionBuilder, o TxOpts) TxOp {
-	av, err := attributevalue.MarshalMap(item)
+	av, err := marshalItemWithoutNulls(item)
 	if err != nil {
 		return TxOp{err: t.wrap("transact put", err)}
 	}
