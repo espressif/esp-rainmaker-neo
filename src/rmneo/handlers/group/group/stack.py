@@ -16,8 +16,9 @@ from app_common import (
 from arn_utils import get_index_arn, get_table_arn, get_topic_arn
 from src.rmneo.stacks.base_res_constants import (
     FUNCTION_NAMES,
-    NODE_LIFECYCLE_HOOKS,
+    NODE_LIFECYCLE_HOOK_EVENTS,
     TABLE_NAMES,
+    node_lifecycle_hook_pattern,
 )
 
 
@@ -53,14 +54,14 @@ class GroupAPI(Construct):
         ))
         group_lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["iot:Publish"],
-            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region)]
+            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region), get_topic_arn('rainmaker_*/nodes/*/from_cloud', region)]
         ))
         group_lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["iot:GetThingShadow", "iot:DeleteThingShadow", "iot:UpdateThingShadow", "iot:UpdateThing"],
             resources=["*"]
         ))
         # Node-left-group lifecycle hook: the DELETE /v1/groups/{groupId}/
-        # nodes/{nodeId} path runs nodelifecycle.OnNodeLeftGroup after disassoc.
+        # nodes/{nodeId} path runs hooks.OnNodeLeftGroup after disassoc.
         # Core invokes the hook Lambda by its conventional name (a core-owned
         # constant; no CFN cross-stack dep, no dependency on any downstream
         # module). The Lambda is created by a separately-deployed downstream
@@ -69,7 +70,7 @@ class GroupAPI(Construct):
             actions=["lambda:InvokeFunction"],
             resources=[
                 f"arn:aws:lambda:{Aws.REGION}:{Aws.ACCOUNT_ID}:function:"
-                f"{NODE_LIFECYCLE_HOOKS['NODE_LEFT_GROUP']}",
+                f"{node_lifecycle_hook_pattern(NODE_LIFECYCLE_HOOK_EVENTS['NODE_LEFT_GROUP'])}",
             ],
         ))
         # Group-membership percolation: DELETE /v1/groups/{groupId}/nodes/{nodeId}
@@ -87,8 +88,6 @@ class GroupAPI(Construct):
         # Lambda Function
         environment = {}
         environment["NODE_DATA_RESET_FUNCTION_NAME"] = node_data_reset_function.function_name
-        environment["NODE_LEFT_GROUP_HOOK_FUNCTION_NAME"] = \
-            NODE_LIFECYCLE_HOOKS["NODE_LEFT_GROUP"]
         environment["NOTIFICATIONS_FUNCTION_NAME"] = FUNCTION_NAMES["NOTIFICATIONS"]
 
         self.group_function = create_lambda_function(

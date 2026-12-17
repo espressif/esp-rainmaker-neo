@@ -52,25 +52,23 @@ teaches the checkpoint to recognise the certificate principal.
 
 ### 3.1 Registration
 
-Registered like any node, with the `controller` capability:
+Registered like any node, with the `controller` role:
 
-- Single node: `POST /v1/admin/nodes` with `"capabilities": ["controller"]`.
+- Single node: `POST /v1/admin/nodes` with `"roles": ["controller"]`.
 - Bulk: the same value on the registration job, applied to every node in the CSV — so controllers
   are registered in their own batch.
-- Assisted claiming: `capabilities` on the claim-verify request, carried through to the same
-  registration path. Re-claim after a factory erase must restate it, since the capability policies
-  are attached to the replacement certificate (see `assisted-claiming.md` §3.6).
+- Assisted claiming: `roles` on the claim-verify request, carried through to the same
+  registration path. Re-claim after a factory erase must restate it, since the role's policy
+  is attached to the replacement certificate (see `assisted-claiming.md` §3.6).
 
-The controller's node-register hook (`src/controller/hooks`) attaches `rmng-controller-policy` for
-the capability, through the same `nodelifecycle.CapabilityPolicy` helper bridge uses. If the
-controller stack is not deployed the policy does not exist, and registration answers `400`
-(capability unavailable) rather than failing opaquely. Core also records the registered capabilities on the `node_details` row as
-`reg_capabilities`.
+Core attaches `rmng-controller-policy` for the role (`node.AttachRolePolicies`), the same way it
+attaches `rmng-bridge-policy`. If the controller stack is not deployed the policy does not exist, and registration answers
+`400` (`role "controller" is not available on this deployment`) rather than failing opaquely. Core
+stores the requested roles on the `node_details` row as `roles`
+([node_reg.md §3.9](node_reg.md#39-node-identity), [§3.10](node_reg.md#310-roles-and-their-policies)).
 
-Note what core does **not** do: it never writes `node_type`. That field belongs to the node-register
-lifecycle hook, which a separately-deployed optional stack owns, and core stores it without
-interpreting it. Admitting the controller by its capability policy keeps that boundary intact — see
-§7.1.
+Admitting the controller by its role's policy, not by reading `roles`, keeps who may act as a
+controller on the certificate — see §6.4 and §7.1.
 
 ### 3.2 `rmng-controller-policy`
 
@@ -102,7 +100,7 @@ on the open connection until it reconnects.
 
 1. The controller obtains SigV4 credentials from the **AWS IoT Credential Provider** (certificate →
    controller role alias). Only a certificate carrying `rmng-controller-policy` may use that alias,
-   and the register hook attaches it only for the `controller` capability.
+   and the register hook attaches it only for the `controller` role.
 2. It signs every data call with them. The credential provider names the role session after the
    **certificate ID** (the SHA-256 of the certificate), so API Gateway hands the Lambda
    `assumed-role/<role>/<certificate id>` as the caller's `UserArn`.
@@ -189,9 +187,8 @@ role alias `rmng-controller-role-v1`, with `execute-api:Invoke` on `GET /v1/grou
 `rmng-controller-policy` IoT policy. The controller has no compute of its own.
 
 In core, and generic: every data Lambda may call `iot:ListPrincipalThings` on certificates, the
-lookup §3.3 needs. Registration needs no IAM change: the register hook runs in-process inside the
-registration and claim Lambdas, whose shared node-register policy already grants
-`iot:AttachPolicy` on `*`.
+lookup §3.3 needs. Registration needs no IAM change: core attaches the role policy inside the registration and claim
+Lambdas, whose shared node-register policy already grants `iot:AttachPolicy` on `*`.
 
 ## 5. Firmware
 
@@ -217,10 +214,10 @@ Cognito identity and are always resolved as users (§3.4). The one way around it
 that can assume a role with `execute-api` rights and pick its own session name; that takes
 account-admin IAM rights.
 
-### 6.4 Capability, not classification
+### 6.4 Policy, not the stored role
 Who may act as a controller is decided by the certificate's policy: only a certificate carrying
-`rmng-controller-policy`, attached for the `controller` capability, can assume the controller role.
-Nothing consults `node_type`, which an optional stack owns and core does not interpret.
+`rmng-controller-policy`, attached for the `controller` role, can assume the controller role alias.
+No access check reads the `roles` stored on the record.
 
 ### 6.5 No user credentials on the device
 The device holds only its X.509 key, already required for MQTT. Revoking the certificate stops the
@@ -237,18 +234,16 @@ isolation is a firmware concern, consistent with the rest of the device plane.
 A different kind of controller — a Matter controller, say — layers on this baseline rather than
 replacing it. Three seams matter:
 
-- **Classification.** Because core never writes `node_type`, an optional stack's node-register hook
-  attaches its own policy and may classify the node however it likes. Hooks accumulate and all of
-  them run, so two capability modules do not contend; `node_type` carries one value, so the first
-  non-empty classification wins. This controller registers a hook (`src/controller/hooks`) and
-  deliberately classifies nothing, since its capability policy is what admits it.
-- **The capability gate.** A second kind adds its own capability, policy and role alias rather than
-  a second `node_type` literal.
+- **Roles.** `roles` is a list, so a second kind is one more role beside `controller`. An optional
+  stack creates `rmng-<role>-policy` for its role and core attaches it; each role's policy is
+  attached independently, so two role modules do not contend. A node holding several roles reaches each role's
+  lifecycle hooks.
+- **The role gate.** A second kind adds its own role, policy and role alias.
 - **The checkpoint.** Core resolves any credential-provider session to its node and grants
   identically whatever the node's kind, so adding a kind is additive and cannot widen access: scope
   is a property of live membership.
 
-The IoT policies are orthogonal and additive, so a node holding two controller capabilities is not a
+The IoT policies are orthogonal and additive, so a node holding two controller roles is not a
 policy conflict.
 
 ### 7.2 Controller-initiated membership changes

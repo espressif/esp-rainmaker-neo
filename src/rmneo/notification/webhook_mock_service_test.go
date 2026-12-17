@@ -50,7 +50,7 @@ var _ = Describe("WebhookMockService.SendTo", func() {
 	})
 
 	It("delivers to the mock's data endpoint with its API key", func() {
-		Expect(ssmutil.StoreParameter(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"k"}`)).To(Succeed())
+		Expect(ssmutil.StoreParameterSecure(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"k"}`)).To(Succeed())
 		testmock.Reset()
 		Expect(mockHTTP.RegisterResponse(mockBase+"/v1/data", "POST", 200, `{}`)).To(BeNil())
 

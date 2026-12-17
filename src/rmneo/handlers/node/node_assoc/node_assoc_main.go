@@ -19,14 +19,15 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
-	"github.com/espressif/esp-cloud-common/go/rbac/rbac"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/assoc_request_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/hooks"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/espressif/esp-rainmaker-neo/src/utils/ids"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
-	"github.com/espressif/esp-rainmaker-neo/src/awsutils/lambdautil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
@@ -70,7 +71,7 @@ func handleInitiate(ctx context.Context, request events.APIGatewayProxyRequest) 
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Missing groupId")), nil
 	}
 
-	// Load the group to check capabilities
+	// Load the group to check its transports
 	loadedGroup, err := group.GetGroupByID(rmngCtx, groupID)
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Send()
@@ -93,18 +94,7 @@ func handleInitiate(ctx context.Context, request events.APIGatewayProxyRequest) 
 		challenge = ids.GenerateChallenge()
 	}
 
-	// Store the association request
-	assocDB := assoc_request_db.NewAssocRequestDB(rmngCtx)
-	entry := &assoc_request_db.AssocRequestEntry{
-		RequestID:     requestID,
-		Challenge:     challenge,
-		UserID:        userID,
-		GroupID:       groupID,
-		IsMatterGroup: isMatterGroup,
-		Status:        assoc_request_db.AssocStatusPending,
-	}
-
-	err = assocDB.StoreAssocRequest(entry)
+	err = node.CreateAssocRequest(rmngCtx, requestID, challenge, userID, groupID, isMatterGroup)
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Send()
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to store data")), nil
@@ -153,14 +143,13 @@ func handleVerify(ctx context.Context, request events.APIGatewayProxyRequest) (e
 			utils.NewAPIStatus("Either challenge_response or nocsr_elements is required")), nil
 	}
 
-	assocDB := assoc_request_db.NewAssocRequestDB(rmngCtx)
-	storedEntry, errResp := loadAssocRequest(rmngCtx, assocDB, requestID, pathGroupID)
+	storedEntry, errResp := loadAssocRequest(rmngCtx, requestID, pathGroupID)
 	if errResp != nil {
 		return *errResp, nil
 	}
 
 	// Verify must consume a pending request exactly once: the Matter branch below leaves the row in place for confirm, so without this a single initiate would mint NOCs for unlimited CSRs.
-	if err := assocRequestUsable(storedEntry, assoc_request_db.AssocStatusPending); err != nil {
+	if err := node.CheckAssocRequestForVerify(storedEntry); err != nil {
 		rlog.Warn(rmngCtx).Err(err).Str("request_id", requestID).Msg("rejecting association request")
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Association request is expired or already used")), nil
 	}
@@ -261,7 +250,7 @@ func handleVerify(ctx context.Context, request events.APIGatewayProxyRequest) (e
 		rlog.Debug(rmngCtx).Msg("Successfully extracted CSR from NOCSRElements and verified attestation")
 
 		// Process Matter verification with the CSR
-		return handleMatterVerifyWithCSR(ctx, rmngCtx, assocDB, requestID, nodeID, csrPEM, storedEntry.GroupID)
+		return handleMatterVerifyWithCSR(ctx, rmngCtx, requestID, nodeID, csrPEM, storedEntry.GroupID)
 	}
 
 	// challenge_response flow: traditional signature verification
@@ -289,18 +278,30 @@ func handleVerify(ctx context.Context, request events.APIGatewayProxyRequest) (e
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Invalid challenge response format")), nil
 	}
 
-	err = n.VerifySignature(challengeHash[:], signature)
+	verifying, err := n.VerifySignature(challengeHash[:], signature)
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Send()
-		burnAssocRequest(rmngCtx, assocDB, requestID)
+		burnAssocRequest(rmngCtx, requestID)
 		return utils.APIGwRespJSON(http.StatusUnauthorized, utils.NewAPIStatus("Invalid challenge response")), nil
 	}
 
 	// For both Matter and non-Matter groups using challenge_response:
 	// The node is verified and added to the group directly (no NOC generation).
-	// A challenge_response node is a registered RainMaker device, so it is tagged "rmng"
-	// (no "matter" — NOC generation requires the nocsr_elements flow).
-	err = confirmNodeAssociation(rmngCtx, assocDB, requestID, requestBody.NodeID, storedEntry.GroupID, []string{group.NodeCapabilityRMNG})
+	// A challenge_response node is on its own session unless the certificate that verified names its plugin.
+	pluginName, err := node.TransportFromCertificate(verifying)
+	if err != nil {
+		rlog.Error(rmngCtx).Err(err).Send()
+		if errors.Is(err, node.ErrInvalidTransportAttribute) {
+			return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("The node's certificate is invalid")), nil
+		}
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to look up node")), nil
+	}
+	nodeTransports := group_node_db.MQTTNode
+	if pluginName != "" {
+		nodeTransports = group_node_db.PluginNode(pluginName, false)
+	}
+	err = confirmNodeAssociation(rmngCtx, requestID, requestBody.NodeID, storedEntry.GroupID, nodeTransports,
+		hooks.Association{GroupID: storedEntry.GroupID, UserID: storedEntry.UserID, Challenge: storedEntry.Challenge})
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Send()
 		return confirmFailureResponse(err), nil
@@ -310,13 +311,13 @@ func handleVerify(ctx context.Context, request events.APIGatewayProxyRequest) (e
 }
 
 // loadAssocRequest fetches the request and rejects one owned by another user or group. A non-nil response is the rejection to return.
-func loadAssocRequest(rmngCtx *rmngctx.RmngContext, assocDB *assoc_request_db.AssocRequestDB, requestID, pathGroupID string) (*assoc_request_db.AssocRequestEntry, *events.APIGatewayProxyResponse) {
-	reject := func(status int, msg string) (*assoc_request_db.AssocRequestEntry, *events.APIGatewayProxyResponse) {
+func loadAssocRequest(rmngCtx *rmngctx.RmngContext, requestID, pathGroupID string) (*node.AssocRequest, *events.APIGatewayProxyResponse) {
+	reject := func(status int, msg string) (*node.AssocRequest, *events.APIGatewayProxyResponse) {
 		resp := utils.APIGwRespJSON(status, utils.NewAPIStatus(msg))
 		return nil, &resp
 	}
 
-	storedEntry, err := assocDB.GetAssocRequestByID(requestID)
+	storedEntry, err := node.GetAssocRequest(rmngCtx, requestID)
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Send()
 		return reject(http.StatusInternalServerError, "Failed to fetch association request")
@@ -333,28 +334,29 @@ func loadAssocRequest(rmngCtx *rmngctx.RmngContext, assocDB *assoc_request_db.As
 	return storedEntry, nil
 }
 
-// assocRequestUsable rejects replayed and stale association requests. A missing expiry is treated as expired, not eternal: every write path sets it, so its absence means the row is not one we produced.
-func assocRequestUsable(entry *assoc_request_db.AssocRequestEntry, wantStatus string) error {
-	if entry.Status != wantStatus {
-		return fmt.Errorf("assoc request status is %q, want %q", entry.Status, wantStatus)
-	}
-	if entry.ExpirationTime <= 0 || time.Now().Unix() > entry.ExpirationTime {
-		return fmt.Errorf("assoc request expired at %d", entry.ExpirationTime)
-	}
-	return nil
-}
+// errHookNotTold keeps the request, so repeating it places the node and invokes the node-associated hook again.
+var errHookNotTold = errors.New("the node's node-associated hook was not invoked")
 
-// confirmFailureResponse maps a caller who may not add nodes to the target group (non-member or secondary access) to 403; any other failure is a 500.
+// confirmFailureResponse maps a caller who may not add nodes to the group (non-member or secondary access) to 403, a plugin that could not be told to 503 with the request kept, a failure that set its own client status, such as a refused plugin claim, to that status, and anything else to 500.
 func confirmFailureResponse(err error) events.APIGatewayProxyResponse {
-	if errors.Is(err, group.ErrGroupAccessDenied) || errors.Is(err, group.ErrNodeAddForbidden) {
+	switch {
+	case errors.Is(err, group.ErrGroupAccessDenied) || errors.Is(err, group.ErrNodeAddForbidden):
 		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("Insufficient permissions for this group"))
+	case errors.Is(err, errHookNotTold):
+		return utils.APIGwRespJSON(http.StatusServiceUnavailable, utils.NewAPIStatus("The node is in the group but its plugin transport could not be told; repeat the request"))
+	}
+	var rmErr *rmerror.RMError
+	if errors.As(err, &rmErr) {
+		if status, _ := rmErr.ClientError(); status != http.StatusInternalServerError {
+			return utils.APIErrorRespJSON(err)
+		}
 	}
 	return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to confirm node association"))
 }
 
 // burnAssocRequest deletes the request so its challenge cannot be replayed. A failed delete leaves the challenge reusable, so it is surfaced as a warning rather than swallowed.
-func burnAssocRequest(rmngCtx *rmngctx.RmngContext, assocDB *assoc_request_db.AssocRequestDB, requestID string) {
-	if err := assocDB.DeleteAssocRequest(requestID); err != nil {
+func burnAssocRequest(rmngCtx *rmngctx.RmngContext, requestID string) {
+	if err := node.DeleteAssocRequest(rmngCtx, requestID); err != nil {
 		rlog.Warn(rmngCtx).Err(err).Str("request_id", requestID).Msg("failed to burn assoc request")
 	}
 }
@@ -463,7 +465,7 @@ func verifyMatterAttestation(ctx context.Context, input *MatterAttestationInput)
 
 // handleMatterVerifyWithCSR handles the Matter verification flow with a PEM-encoded CSR.
 // This is a helper function that generates the NOC and updates the request status.
-func handleMatterVerifyWithCSR(ctx context.Context, rmngCtx *rmngctx.RmngContext, assocDB *assoc_request_db.AssocRequestDB,
+func handleMatterVerifyWithCSR(ctx context.Context, rmngCtx *rmngctx.RmngContext,
 	requestID, nodeID, csrPEM, groupID string) (events.APIGatewayProxyResponse, error) {
 
 	// Load first: this both rejects sub-group-level access and populates the caller's
@@ -493,7 +495,7 @@ func handleMatterVerifyWithCSR(ctx context.Context, rmngCtx *rmngctx.RmngContext
 	}
 
 	// Update the assoc request status to "verified" (don't delete yet, wait for confirm)
-	err = assocDB.UpdateAssocRequestStatus(requestID, assoc_request_db.AssocStatusVerified, nodeID, nocResult.MatterNodeID)
+	err = node.MarkAssocRequestVerified(rmngCtx, requestID, nodeID, nocResult.MatterNodeID)
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Send()
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to update request status")), nil
@@ -535,31 +537,65 @@ func base64Encode(data []byte) string {
 	return result.String()
 }
 
-func confirmNodeAssociation(rmngCtx *rmngctx.RmngContext, assocDB *assoc_request_db.AssocRequestDB, requestID, nodeID, groupID string, capabilities []string) error {
-	// Delete the assoc request
-	if err := assocDB.DeleteAssocRequest(requestID); err != nil {
-		return rmerror.NewRMError(err, "failed to delete assoc request")
+func confirmNodeAssociation(rmngCtx *rmngctx.RmngContext, requestID, nodeID, groupID string, nodeTransports group_node_db.NodeTransports, assoc hooks.Association) error {
+	// A node typed here, pure Matter or on a plugin transport, is typed on its record before the request is burned, so a failed write is retried with the same request.
+	alias, err := node.RecordCloudTransport(rmngCtx, nodeID, nodeTransports)
+	if err != nil {
+		return err
 	}
+	nodeTransports.Alias = alias
 
 	// Since the node is verified and confirmed, this user has full access to the node
-	err := rmngCtx.SetAllow(utils.NodeAll, nodeID)
+	err = rmngCtx.SetAllow(utils.NodeAll, nodeID)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to set allow")
 	}
 
-	// Add node to group, tagging its base capabilities (rmng / matter) on the group-node
-	// row in the same write. Feature capabilities are appended later by their
-	// capability lambdas.
-	err = node.ShadowNodeAddToGroup(rmngCtx, nodeID, groupID, capabilities)
+	// Add node to group with its transports in the same write.
+	err = node.ShadowNodeAddToGroup(rmngCtx, nodeID, groupID, nodeTransports)
 	if err != nil {
+		// A refused add still uses up the request.
+		burnAssocRequest(rmngCtx, requestID)
 		return rmerror.NewRMError(err, "failed to add node to group")
 	}
 
+	// The node's plugin is told so it can pair. The request is burned only after, so a failed invoke fails the confirm and the same request confirms again: both the row write and the hook are idempotent.
+	if err := hooks.OnNodeAssociated(rmngCtx, hooks.Node{NodeID: nodeID, CloudTransport: nodeTransports.CloudTransport}, assoc); err != nil {
+		return rmerror.NewRMError(errors.Join(errHookNotTold, err), "failed to tell the node's plugin about the association")
+	}
+
+	if err := node.DeleteAssocRequest(rmngCtx, requestID); err != nil {
+		return rmerror.NewRMError(err, "failed to delete assoc request")
+	}
 	return nil
 }
 
 type ConfirmRequestBody struct {
-	Capabilities []string `json:"capabilities"`
+	// CloudTransport names the plugin transport that reaches the node; empty for a node on its own session or none.
+	CloudTransport string `json:"cloud_transport,omitempty"`
+}
+
+var (
+	// ErrUnknownCloudTransport: cloud_transport names no plugin transport deployed here.
+	ErrUnknownCloudTransport = errors.New("cloud_transport is not available on this deployment")
+)
+
+// confirmTransport accepts a plugin name only once its node-associated hook is deployed, as core does not link an add-on's plugin: "custom" -> "custom" once rmng-custom-node-associated-hook exists, "light" -> ErrUnknownCloudTransport.
+func confirmTransport(ctx *rmngctx.RmngContext, name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	if name == transport.TransportMatter || !transport.IsPluginName(name) {
+		return "", ErrUnknownCloudTransport
+	}
+	deployed, err := hooks.NodeAssociatedDeployed(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if !deployed {
+		return "", ErrUnknownCloudTransport
+	}
+	return name, nil
 }
 
 // handleConfirm handles the final confirmation step for Matter groups
@@ -573,13 +609,12 @@ func handleConfirm(ctx context.Context, request events.APIGatewayProxyRequest) (
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Missing requestId or groupId")), nil
 	}
 
-	assocDB := assoc_request_db.NewAssocRequestDB(rmngCtx)
-	storedEntry, errResp := loadAssocRequest(rmngCtx, assocDB, requestID, pathGroupID)
+	storedEntry, errResp := loadAssocRequest(rmngCtx, requestID, pathGroupID)
 	if errResp != nil {
 		return *errResp, nil
 	}
 
-	if err := assocRequestUsable(storedEntry, assoc_request_db.AssocStatusVerified); err != nil {
+	if err := node.CheckAssocRequestForConfirm(storedEntry); err != nil {
 		rlog.Warn(rmngCtx).Err(err).Str("request_id", requestID).Msg("rejecting association request")
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Request not in verified status")), nil
 	}
@@ -589,53 +624,43 @@ func handleConfirm(ctx context.Context, request events.APIGatewayProxyRequest) (
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Node ID not found in request")), nil
 	}
 
-	// Parse request body for capabilities
 	var requestBody ConfirmRequestBody
 	if request.Body != "" {
 		if err := json.Unmarshal([]byte(request.Body), &requestBody); err != nil {
-			rlog.Warn(rmngCtx).Err(err).Msg("Failed to parse request body, continuing without capabilities")
+			return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Invalid request body")), nil
 		}
 	}
 
 	// This path always issued a device NOC, so the node is a Matter (fabric) node. A pure
-	// Matter node was stored under its generated Matter node id (node_id == matter_node_id);
-	// a registered RainMaker device that joined the fabric keeps its thing-name node_id and
-	// is additionally tagged "rmng".
-	nodeCapabilities := []string{group.MatterCapabilityName}
+	// Matter node was stored under its generated Matter node id (node_id == matter_node_id)
+	// and has no session of its own; a registered RainMaker device that joined the fabric
+	// keeps its thing-name node_id and its own session.
+	nodeTransports := group_node_db.PureMatterNode
 	if storedEntry.MatterNodeID != "" && storedEntry.NodeID != storedEntry.MatterNodeID {
-		nodeCapabilities = append([]string{group.NodeCapabilityRMNG}, nodeCapabilities...)
+		nodeTransports = group_node_db.MQTTMatterNode
+	}
+	// A device with no RainMaker certificate can be typed only here, by its plugin's name.
+	transportName, err := confirmTransport(rmngCtx, requestBody.CloudTransport)
+	if errors.Is(err, ErrUnknownCloudTransport) {
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(err.Error())), nil
+	}
+	if err != nil {
+		rlog.Error(rmngCtx).Err(err).Msg("Failed to check the node's plugin transport")
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to confirm node association")), nil
+	}
+	if transportName != "" {
+		nodeTransports = group_node_db.PluginNode(transportName, true)
 	}
 
 	// Confirm the node association
-	err := confirmNodeAssociation(rmngCtx, assocDB, requestID, storedEntry.NodeID, storedEntry.GroupID, nodeCapabilities)
+	err = confirmNodeAssociation(rmngCtx, requestID, storedEntry.NodeID, storedEntry.GroupID, nodeTransports,
+		hooks.Association{GroupID: storedEntry.GroupID, UserID: storedEntry.UserID, Challenge: storedEntry.Challenge, MatterNodeID: storedEntry.MatterNodeID})
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Msg("Failed to confirm node association")
 		return confirmFailureResponse(err), nil
 	}
 
-	// TODO: We could also model this as a generic event stream via SNS/SQS, so any downstream stacks could process this event for taking any stack specific actions.
-	// Invoke capability lambdas for each requested capability
-	if len(requestBody.Capabilities) > 0 {
-		invokeCapabilityLambda(ctx, requestBody.Capabilities, storedEntry, rmngCtx.Accessor.GetPermissions())
-	}
-
 	return utils.APIGwRespJSON(http.StatusOK, utils.NewAPIStatus("success")), nil
-}
-
-// invokeCapabilityLambda async-invokes each capability's Lambda by convention: capability "<cap>" maps to the deployed Lambda "rmng-<cap>-capability". The invoke no-ops if that Lambda isn't deployed.
-func invokeCapabilityLambda(ctx context.Context, capabilities []string, dbStoredEntry *assoc_request_db.AssocRequestEntry, permissions *rbac.EntityPermissions) {
-	payload := map[string]interface{}{
-		"assoc_request_db": dbStoredEntry,
-		"permissions":      permissions,
-	}
-
-	for _, capability := range capabilities {
-		fn := fmt.Sprintf("rmng-%s-capability", capability)
-		if err := lambdautil.InvokeAsync(ctx, fn, payload); err != nil {
-			rlog.Warn(ctx).Err(err).Str("capability", capability).Msg("failed to invoke capability lambda")
-			continue
-		}
-	}
 }
 
 func main() {

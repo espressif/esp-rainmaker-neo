@@ -296,16 +296,6 @@ func (m *DynamoDBMock) ForEachRow(table string, fn func(map[string]types.Attribu
 	return nil
 }
 
-func PrintAttributeValueMap(av map[string]types.AttributeValue) {
-	result := map[string]interface{}{}
-	err := attributevalue.UnmarshalMap(av, &result)
-	if err != nil {
-		fmt.Println("Error unmarshalling:", err)
-		return
-	}
-	PrintMap(result, "")
-}
-
 // Recursive function to print a map[string]interface{}
 func PrintMap(data map[string]interface{}, indent string) {
 	var keys []string
@@ -1117,7 +1107,9 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 		}
 	}
 
-	// A missing item is checked above, before its key is filled in: attribute_not_exists(<key>) must hold for it.
+	// AWS judges the condition against the item as it was. An absent item was
+	// judged above; judging again after the key is filled in would fail
+	// attribute_not_exists on the key, which AWS accepts.
 	valid := true
 	if item == nil {
 		// If the item doesn't exist, we need to create it
@@ -1127,12 +1119,86 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 			item[m.tables[tableName].SortKey] = input.Key[m.tables[tableName].SortKey]
 		}
 	} else {
-		valid, err = condition.Evaluate(item)
-		if err != nil {
+		condition := NewMexpression(input.ConditionExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues)
+		if valid, err = condition.Evaluate(item); err != nil {
 			return nil, err
 		}
 	}
 	if valid {
+		// Operands read the item as it was before the update, as the service evaluates them.
+		before := copyItem(item)
+		var applyErr error
+		apply := func(op UpdateOp, name string, value types.AttributeValue) {
+			if applyErr != nil {
+				return
+			}
+			nested := strings.Contains(name, PathSep)
+			switch op {
+			case Set:
+				applyErr = SetAt(item, name, value)
+			case SetIfNotExists:
+				if GetAt(item, name) == nil {
+					applyErr = SetAt(item, name, value)
+				}
+			case SetDone:
+			case Delete:
+				applyErr = DeleteAt(item, name)
+			case Add:
+				if nested {
+					applyErr = fmt.Errorf("mock: ADD on a nested attribute is not supported")
+					return
+				}
+				switch added := value.(type) {
+				case *types.AttributeValueMemberN:
+					if added.Value != "" {
+						existValInt := 0
+						if item[name] != nil && item[name].(*types.AttributeValueMemberN).Value != "" {
+							existValInt, _ = strconv.Atoi(item[name].(*types.AttributeValueMemberN).Value)
+						}
+						addValInt, _ := strconv.Atoi(added.Value)
+						item[name] = &types.AttributeValueMemberN{Value: strconv.Itoa(existValInt + addValInt)}
+					}
+				case *types.AttributeValueMemberSS:
+					// ADD onto a string set is set-union: keep existing members, append new ones absent.
+					seen := map[string]bool{}
+					var merged []string
+					if existing, ok := item[name].(*types.AttributeValueMemberSS); ok {
+						for _, member := range existing.Value {
+							seen[member] = true
+							merged = append(merged, member)
+						}
+					}
+					for _, member := range added.Value {
+						if !seen[member] {
+							seen[member] = true
+							merged = append(merged, member)
+						}
+					}
+					item[name] = &types.AttributeValueMemberSS{Value: merged}
+				}
+			case ListAppend:
+				if nested {
+					applyErr = fmt.Errorf("mock: list_append on a nested attribute is not supported")
+					return
+				}
+				if existingList, ok := item[name].(*types.AttributeValueMemberL); ok {
+					newValue := value.(*types.AttributeValueMemberL)
+					existingList.Value = append(existingList.Value, newValue.Value...)
+				} else {
+					item[name] = &types.AttributeValueMemberL{
+						Value: value.(*types.AttributeValueMemberL).Value,
+					}
+				}
+			case ListRemove:
+				if existingList, ok := item[name].(*types.AttributeValueMemberL); ok {
+					index, _ := strconv.Atoi(value.(*types.AttributeValueMemberN).Value)
+					if index >= 0 && index < len(existingList.Value) {
+						existingList.Value = append(existingList.Value[:index], existingList.Value[index+1:]...)
+					}
+				}
+			}
+		}
+
 		// Split the update expression into REMOVE and SET parts
 		updateExpr := *input.UpdateExpression
 		parts := strings.Split(updateExpr, " SET ")
@@ -1141,102 +1207,25 @@ func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateIte
 			removePart := strings.TrimPrefix(parts[0], "REMOVE ")
 			setPart := "SET " + parts[1]
 
-			// Process REMOVE operation
 			removeExpr := NewMexpression(aws.String("REMOVE "+removePart), input.ExpressionAttributeNames, input.ExpressionAttributeValues)
-			err := removeExpr.ProcessUpdate(func(op UpdateOp, name string, value types.AttributeValue) {
-				if op == Delete {
-					delete(item, name)
-				}
-			})
-			if err != nil {
+			removeExpr.Item = before
+			if err := removeExpr.ProcessUpdate(apply); err != nil {
 				return nil, err
 			}
-
-			// Process SET operation
 			setExpr := NewMexpression(aws.String(setPart), input.ExpressionAttributeNames, input.ExpressionAttributeValues)
-			err = setExpr.ProcessUpdate(func(op UpdateOp, name string, value types.AttributeValue) {
-				switch op {
-				case Set:
-					item[name] = value
-				case SetIfNotExists:
-					if _, ok := item[name]; !ok {
-						item[name] = value
-					}
-				}
-			})
-			if err != nil {
+			setExpr.Item = before
+			if err := setExpr.ProcessUpdate(apply); err != nil {
 				return nil, err
 			}
 		} else {
-			// Handle single operation (either REMOVE or SET)
 			update := NewMexpression(input.UpdateExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues)
-			err := update.ProcessUpdate(func(op UpdateOp, name string, value types.AttributeValue) {
-				switch op {
-				case Set:
-					// Overwrite specific values and maintain it in item
-					item[name] = value
-				case SetIfNotExists:
-					if _, ok := item[name]; !ok {
-						item[name] = value
-					}
-				case SetDone:
-				case Delete:
-					delete(item, name)
-				case Add:
-					switch v := value.(type) {
-					case *types.AttributeValueMemberN:
-						if v.Value != "" {
-							existValInt := 0
-							if item[name] != nil && item[name].(*types.AttributeValueMemberN).Value != "" {
-								existValInt, _ = strconv.Atoi(item[name].(*types.AttributeValueMemberN).Value)
-							}
-							addValInt, _ := strconv.Atoi(v.Value)
-							item[name] = &types.AttributeValueMemberN{Value: strconv.Itoa(existValInt + addValInt)}
-						}
-					case *types.AttributeValueMemberSS:
-						// ADD onto a string set is set-union: keep existing members, append new ones absent.
-						seen := map[string]bool{}
-						var merged []string
-						if existing, ok := item[name].(*types.AttributeValueMemberSS); ok {
-							for _, s := range existing.Value {
-								seen[s] = true
-								merged = append(merged, s)
-							}
-						}
-						for _, s := range v.Value {
-							if !seen[s] {
-								seen[s] = true
-								merged = append(merged, s)
-							}
-						}
-						item[name] = &types.AttributeValueMemberSS{Value: merged}
-					}
-				case ListAppend:
-					// Handle list append
-					if existingList, ok := item[name].(*types.AttributeValueMemberL); ok {
-						// Append new value to existing list
-						newValue := value.(*types.AttributeValueMemberL)
-						existingList.Value = append(existingList.Value, newValue.Value...)
-					} else {
-						// Create new list if it doesn't exist
-						item[name] = &types.AttributeValueMemberL{
-							Value: value.(*types.AttributeValueMemberL).Value,
-						}
-					}
-				case ListRemove:
-					// Handle list item removal
-					if existingList, ok := item[name].(*types.AttributeValueMemberL); ok {
-						index, _ := strconv.Atoi(value.(*types.AttributeValueMemberN).Value)
-						if index >= 0 && index < len(existingList.Value) {
-							// Remove item at index
-							existingList.Value = append(existingList.Value[:index], existingList.Value[index+1:]...)
-						}
-					}
-				}
-			})
-			if err != nil {
+			update.Item = before
+			if err := update.ProcessUpdate(apply); err != nil {
 				return nil, err
 			}
+		}
+		if applyErr != nil {
+			return nil, applyErr
 		}
 
 	} else {

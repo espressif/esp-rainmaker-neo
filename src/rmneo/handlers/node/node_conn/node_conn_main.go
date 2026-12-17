@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"time"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
 
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/metrics"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 )
@@ -47,7 +49,7 @@ func handle(ctx context.Context, raw json.RawMessage) (interface{}, error) {
 		return handleSQSBatch(ctx, sqsEvent)
 	}
 
-	var event node.PresenceEvent
+	var event transport.PresenceEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal presence event: %w", err)
 	}

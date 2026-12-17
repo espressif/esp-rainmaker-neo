@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/espressif/esp-rainmaker-neo/src/bridge/db/bridge_children_db"
+	bridgetransport "github.com/espressif/esp-rainmaker-neo/src/bridge/transport"
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/iotutil"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
@@ -43,6 +44,8 @@ var validSuffixRe = regexp.MustCompile(`^[a-zA-Z0-9_]{1,32}$`)
 // envelope's `bridgeAck` is a single object, not an array).
 func handleBridgeEvent(ctx context.Context, event node.PublishInputEvent) error {
 	bridgeNode := node.NewNode(event.ThingName)
+	// The bridge published on its own session, so the ack goes back there without reading its row.
+	bridgeNode.SetCloudTransport(event.CloudTransport)
 	rmngCtx := rmngctx.NewRmngContextWithNode(ctx, bridgeNode, event.ThingName)
 	response := node.NewDataToDevice(bridgeNode)
 
@@ -188,7 +191,7 @@ func handleAddChild(rmngCtx *rmngctx.RmngContext, event node.PublishInputEvent, 
 
 	// GetMyGroup (above) and AddChild (just now) granted
 	// the in-memory authority that ShadowNodeAddToGroupAuthorized requires.
-	if _, err := node.ShadowNodeAddToGroupAuthorized(rmngCtx, childNodeID, bridgeGroup.Group, nil); err != nil {
+	if _, err := node.ShadowNodeAddToGroupAuthorized(rmngCtx, childNodeID, bridgeGroup.Group, bridgetransport.Child); err != nil {
 		rlog.Error(rmngCtx).Err(err).Msg("addChild: ShadowNodeAddToGroupAuthorized failed; rolling back DDB + Thing")
 		_ = bcDB.DeleteChild(parent, childNodeID)
 		_ = iotutil.DeleteThing(rmngCtx.Context, childNodeID)
@@ -257,7 +260,7 @@ func handleRemoveChild(rmngCtx *rmngctx.RmngContext, event node.PublishInputEven
 		return
 	}
 	if bridgeGroup.Group != "" {
-		if err := node.ShadowNodeRemoveFromGroupAuthorized(rmngCtx, childNodeID, bridgeGroup.Group); err != nil {
+		if _, err := node.ShadowNodeRemoveFromGroupAuthorized(rmngCtx, childNodeID, bridgeGroup.Group); err != nil {
 			rlog.Error(rmngCtx).Err(err).Msg("removeChild: ShadowNodeRemoveFromGroupAuthorized failed")
 			bridgeAckError(response, requestID, "group_disassoc_failed")
 			return

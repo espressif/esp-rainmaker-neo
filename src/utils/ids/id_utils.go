@@ -6,6 +6,7 @@ package ids
 
 import (
 	crand "crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -107,4 +108,15 @@ func GenerateSubGroupID() string {
 		b[i] = cryptoRandChar(subGroupIDCharset)
 	}
 	return string(b)
+}
+
+const matterNodeIDHexLength = 16
+
+// IsMatterNodeIDFormat reports whether nodeID is a generated pure-Matter node id, a 16-character hex string: "0123456789abcdef" -> true, a UUID -> false.
+func IsMatterNodeIDFormat(nodeID string) bool {
+	if len(nodeID) != matterNodeIDHexLength {
+		return false
+	}
+	_, err := hex.DecodeString(nodeID)
+	return err == nil
 }

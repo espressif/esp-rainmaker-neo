@@ -140,6 +140,14 @@ var _ = Describe("Publish Input Event Handler for a group-less node", func() {
 		return published
 	}
 
+	It("answers on the plugin's from_cloud topic when the event names a transport that takes it", func() {
+		DeferCleanup(test_utils.UseTransports(test_utils.FakeTransport{}))
+		event := node.PublishInputEvent{ThingName: thingName, CloudTransport: "fake", Data: map[string]interface{}{"event": []interface{}{"getTimeSync"}}}
+		Expect(handlePublishInputEvent(ctx, event)).To(BeNil())
+		Expect(iotMock.PublishCalls).To(HaveLen(1))
+		Expect(*iotMock.PublishCalls[0].Topic).To(Equal("rainmaker_fake/nodes/" + thingName + "/from_cloud"))
+	})
+
 	It("answers getGroupInfo with an empty group rather than an error", func() {
 		published := send("getGroupInfo")
 		Expect(published).To(HaveKey("getGroupInfo"))
@@ -207,7 +215,7 @@ var _ = Describe("Publish Input Event Handler", func() {
 
 		testUser = user.NewUser("test-user-id")
 		rmngContext := rmngctx.NewRmngContext(testUser)
-		grp, err := group.CreateGroupForUser(rmngContext, "Test Group")
+		grp, err := group.CreateGroupForUserWithOptions(rmngContext, "Test Group", nil)
 		Expect(err).To(BeNil())
 		groupID = grp.GroupID
 
@@ -228,7 +236,7 @@ var _ = Describe("Publish Input Event Handler", func() {
 				scheduleData := map[string]interface{}{
 					"key1": "value1",
 				}
-				err = nodeDetailsDB.UpdateServiceDataWithVersion(thingName, "schedule", scheduleData)
+				_, err = nodeDetailsDB.UpdateServiceDataWithVersion(thingName, "schedule", scheduleData)
 				Expect(err).To(BeNil())
 			}
 
@@ -451,7 +459,7 @@ var _ = Describe("Publish Input Event Handler", func() {
 		scheduleData := map[string]interface{}{
 			"key1": "value1",
 		}
-		err := nodeDetailsDB.UpdateServiceDataWithVersion(thingName, "schedule", scheduleData)
+		_, err := nodeDetailsDB.UpdateServiceDataWithVersion(thingName, "schedule", scheduleData)
 		Expect(err).To(BeNil())
 
 		// Now test getSchedDetails event
@@ -487,7 +495,7 @@ var _ = Describe("Publish Input Event Handler", func() {
 		n := node.NewNode(thingName)
 		rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, n)
 		nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-		err := nodeDetailsDB.DeleteNodeConfig()
+		err := nodeDetailsDB.DeleteServiceData(thingName, "config")
 		Expect(err).To(BeNil())
 
 		event := node.PublishInputEvent{
@@ -571,7 +579,7 @@ var _ = Describe("Publish Input Event Handler", func() {
 			p := dbMock.ProfileGet()
 			profile = &p
 			readCount, writeCount := profile.TotalCounts()
-			Expect(readCount).To(Equal(0))
+			Expect(readCount).To(Equal(0), "the write returns the previous config for the device-list diff")
 			Expect(writeCount).To(Equal(1))
 
 			// Verify that the configuration was stored in the database
@@ -681,7 +689,7 @@ var _ = Describe("Publish Input Event Handler", func() {
 		scheduleData := map[string]interface{}{
 			"key1": "value1",
 		}
-		err := nodeDetailsDB.UpdateServiceDataWithVersion(thingName, "schedule", scheduleData)
+		_, err := nodeDetailsDB.UpdateServiceDataWithVersion(thingName, "schedule", scheduleData)
 		Expect(err).To(BeNil())
 
 		event := node.PublishInputEvent{
@@ -1028,7 +1036,7 @@ var _ = Describe("node_to_cloud when the node_details read fails", func() {
 		schedule.Register()
 
 		testUser := user.NewUser("test-user-id")
-		grp, err := group.CreateGroupForUser(rmngctx.NewRmngContext(testUser), "Test Group")
+		grp, err := group.CreateGroupForUserWithOptions(rmngctx.NewRmngContext(testUser), "Test Group", nil)
 		Expect(err).To(BeNil())
 
 		thingName = "test-thing"
@@ -1039,7 +1047,7 @@ var _ = Describe("node_to_cloud when the node_details read fails", func() {
 		n := node.NewNode(thingName)
 		detailsDB := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContextWithCtx(ctx, n))
 		Expect(detailsDB.UpdateServiceDataWithVersion(thingName, "schedule",
-			map[string]interface{}{"Schedules": []interface{}{map[string]interface{}{"id": "1"}}})).To(Succeed())
+			map[string]interface{}{"Schedules": []interface{}{map[string]interface{}{"id": "1"}}})).Error().To(Succeed())
 	})
 
 	It("leaves the details-dependent events unanswered instead of reporting an empty config", func() {

@@ -1,0 +1,52 @@
+{
+  "devices": [
+    {
+      "id": "Light",
+      "type": "esp.device.lightbulb",
+      "params": [
+        {
+          "id": "Name",
+          "type": "esp.param.name",
+          "data_type": "string",
+          "properties": ["read", "write"],
+          "code": "1"
+        },
+        {
+          "id": "Power",
+          "type": "esp.param.power",
+          "data_type": "bool",
+          "properties": ["read", "write", "indexed"],
+          "code": "2"
+        },
+        {
+          "id": "Brightness",
+          "type": "esp.param.brightness",
+          "data_type": "int",
+          "properties": ["read", "write"],
+          "code": "3"
+        }
+      ]
+    }
+  ],
+  "services": [
+    {
+      "id": "Time",
+      "type": "esp.service.time",
+      "params": [
+        {
+          "id": "TZ",
+          "type": "esp.param.tz",
+          "data_type": "string",
+          "properties": ["read", "write"],
+          "code": "4"
+        }
+      ]
+    }
+  ],
+  "info": {
+    "name": "sidewalk-sim",
+    "fw_version": "1.0.0",
+    "type": "esp.device.lightbulb",
+    "model": "sim"
+  }
+}

@@ -6,11 +6,11 @@
 
 Verifies that a bridge subscribed to the two group-control filters from
 spec §3.3.1 / group-control-feature.md §3.1 actually receives both
-group-level broadcasts and subgroup commands from the cloud.
+group-level broadcasts and subgroup control messages from the cloud.
 
 The dispatch-to-children logic itself is exercised in unit form
 inside bridge_sim.BridgeSim._dispatch_targets; here we only confirm
-that the production stack delivers the right messages to the bridge.
+that the production stack sends the right messages to the bridge.
 """
 
 import json
@@ -73,8 +73,8 @@ def iot_data():
 
 
 def test_bridge_receives_group_broadcast(gc_subs, iot_data):
-    """Cloud publish to `rainmaker/nodes/groups/<g>/control` is delivered
-    to the bridge via subscription #3 from spec §3.3.1."""
+    """Cloud publish to `rainmaker/nodes/groups/<g>/control` reaches
+    the bridge via subscription #3 from spec §3.3.1."""
     group_id = gc_subs["group_id"]
     topic = f"rainmaker/nodes/groups/{group_id}/control"
 
@@ -92,7 +92,7 @@ def test_bridge_receives_group_broadcast(gc_subs, iot_data):
 
 def test_bridge_receives_subgroup_broadcast(gc_subs, iot_data):
     """Cloud publish to `rainmaker/nodes/groups/<g>/subgroups/<sg>/control`
-    is delivered via the bridge's subgroup-wildcard subscription #4 even
+    reaches the bridge via its subgroup-wildcard subscription #4 even
     though no such subgroup actually exists in DDB. The bridge's policy
     permits subscription to any subgroup under its own group; the broker
     fans out by topic match, not by DDB membership."""
@@ -108,7 +108,7 @@ def test_bridge_receives_subgroup_broadcast(gc_subs, iot_data):
         gc_subs["gc_messages"],
         lambda m: m["topic"] == topic and m["payload"].get("_probe") == "gc-subgroup-itest",
     )
-    assert msg is not None, f"no subgroup command within {RX_TIMEOUT_S}s on {topic}"
+    assert msg is not None, f"no subgroup control message within {RX_TIMEOUT_S}s on {topic}"
     assert msg["payload"]["esp.device.fan"]["params"]["esp.param.power"] is False
 
 

@@ -43,7 +43,7 @@ class NodeDataResetLambda(Construct):
         # IoT Publish for trigger/schedule device notifications
         role.add_to_policy(iam.PolicyStatement(
             actions=["iot:Publish"],
-            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region)]
+            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region), get_topic_arn('rainmaker_*/nodes/*/from_cloud', region)]
         ))
 
         self.function = create_lambda_function(

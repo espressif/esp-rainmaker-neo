@@ -33,7 +33,7 @@ from test.itest.conftest import (
     REGION,
     connect_device_with_retry,
     node_registrar_identity,
-    stored_node_type,
+    stored_roles,
 )
 
 # ---------------------------------------------------------------------------
@@ -237,8 +237,8 @@ def test_update_node_metadata(admin_user, node_csv_uploader):
         _delete_s3_object(update_s3_path)
 
 
-def test_bulk_cert_update_keeps_the_bridge_node_type(_bridge_stack_deployed, admin_user):
-    """A bulk update supplies no capabilities, so replacing a bridge's cert must not touch its node_type."""
+def test_bulk_cert_update_keeps_the_bridge_role(_bridge_stack_deployed, admin_user):
+    """A bulk update supplies no roles, so replacing a bridge's cert must not touch its roles."""
     node_id = f"bridgeupd_{os.urandom(6).hex()}"
 
     key_a_pem, cert_a_pem = generate_key_and_cert(thing_name=node_id, key_type="ec")
@@ -246,11 +246,11 @@ def test_bulk_cert_update_keeps_the_bridge_node_type(_bridge_stack_deployed, adm
     cert_b_only, _ = split_combined_cert_pem(cert_b_pem)
 
     device_a = Device(node_id, key_a_pem, cert_a_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
-    device_a.register_test_node(capabilities=["bridge"], caller_identity=node_registrar_identity())
+    device_a.register_test_node(roles=["bridge"], caller_identity=node_registrar_identity())
     device_b = Device(node_id, key_b_pem, cert_b_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
     update_s3_path = None
     try:
-        assert stored_node_type(node_id) == "bridge"
+        assert stored_roles(node_id) == ["bridge"]
 
         update_csv = _build_update_csv_bytes(
             rows=[{"node_id": node_id, "certs": cert_b_only}],
@@ -267,7 +267,7 @@ def test_bulk_cert_update_keeps_the_bridge_node_type(_bridge_stack_deployed, adm
         assert terminal.get("success_count") == 1
         assert terminal.get("failed_count") == 0
 
-        assert stored_node_type(node_id) == "bridge"
+        assert stored_roles(node_id) == ["bridge"]
     finally:
         if update_s3_path:
             _delete_s3_object(update_s3_path)
@@ -282,7 +282,7 @@ def test_update_node_cert(admin_user):
     same node, then verify:
       - cert B is ACTIVE and attached to the Thing
       - cert B carries every IoT policy cert A had (#266: the update job passes
-        no capabilities, so the policies must come from cert A itself)
+        no services or roles, so the policies must come from cert A itself)
       - cert A is INACTIVE (deactivated) and detached from the Thing
       - a Device built with cert B can actually connect to MQTT
 
@@ -305,7 +305,7 @@ def test_update_node_cert(admin_user):
     # Pre-register via the single-node Lambda path so we can keep cert A's
     # private key around for connectivity assertions.
     device_a = Device(node_id, key_a_pem, cert_a_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
-    assert admin_user.register_node(device_a, capabilities=["s3"]), \
+    assert admin_user.register_node(device_a, services=["s3"]), \
         f"Pre-registration of {node_id} with cert A failed"
     assert connect_device_with_retry(device_a), \
         f"Pre-registered device {node_id} could not connect with cert A"
@@ -337,7 +337,7 @@ def test_update_node_cert(admin_user):
     policies_a = sorted(p["policyName"] for p in
                         iot_client.list_attached_policies(target=cert_a_arn)["policies"])
     assert len(policies_a) >= 2, \
-        f"Expected the base policy plus the s3 capability policy on cert A, got {policies_a}"
+        f"Expected the base policy plus the s3 service policy on cert A, got {policies_a}"
 
     update_csv = _build_update_csv_bytes(
         rows=[{"node_id": node_id, "certs": cert_b_only}],

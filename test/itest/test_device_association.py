@@ -23,6 +23,7 @@ from test.itest.conftest import (
     IOT_ENDPOINT,
     REGION,
     accept_sharing_request_for,
+    assert_node_listed,
     reported_state,
     wait_for_shadow_absent,
 )
@@ -35,17 +36,17 @@ def _test_user_node_assoc_valid_device(test_user1, device):
     group_id_2 = user1_group_api.create_group("Test Group 2")
 
     # Shadow content must not be carried across a group change: the device is the
-    # authority for reported state and re-reports after getGroupInfo, so copying
-    # would fabricate a report it never made and reset its metadata timestamps.
+    # authority for reported state and publishes it again after getGroupInfo, so copying
+    # would fabricate a from-node message it never sent and reset its metadata timestamps.
     # Only meaningful when the node starts group-less, i.e. its old shadow is the
     # bare "params-".
     started_ungrouped = not describe_thing_attributes(device.node_thing_name, REGION).get("group_id")
     if started_ungrouped:
         assert device.shadow_connect(["params-"]), "Failed to connect device shadow client"
-        # Boot reports state into both shadows; only the group-derived one moves.
+        # Boot publishes state into both shadows; only the group-derived one moves.
         for shadow_name in ("params-", "iparams"):
             assert device.update_named_shadow(shadow_name, {"params": {"Light": {"power": True}}}), \
-                f"Device failed to report into the {shadow_name} shadow"
+                f"Device failed to publish into the {shadow_name} shadow"
         for shadow_name in ("params-", "iparams"):
             wait_until(lambda name=shadow_name: reported_state(device.node_thing_name, name).get("params", {}),
                        f"{shadow_name} shadow to appear")
@@ -68,9 +69,9 @@ def _test_user_node_assoc_valid_device(test_user1, device):
     # The device is what refills the new shadow, once it knows its group.
     assert device.shadow_connect([shadow_1]), "Failed to connect group-1 shadow client"
     assert device.update_named_shadow(shadow_1, {"params": {"Fan": {"speed": 3}}}), \
-        "Device failed to report into the first group's shadow"
+        "Device failed to publish into the first group's shadow"
     wait_until(lambda: reported_state(device.node_thing_name, shadow_1).get("params", {}),
-               f"device report to land in {shadow_1}")
+               f"device's from-node message to land in {shadow_1}")
 
     # Verify that the node is in the first group
     list_groups_data = user1_group_api.list_groups()
@@ -78,8 +79,7 @@ def _test_user_node_assoc_valid_device(test_user1, device):
     assert group_1 is not None, f"Created group {group_id_1} not found in the list of groups"
     assert device.node_thing_name in group_1["node_ids"], f"Node {device.node_thing_name} not found in the group's node_ids"
     # A RainMaker (challenge-response) node is tagged "rmng".
-    node_detail_1 = group_1.get("node_details", {}).get(device.node_thing_name, {})
-    assert node_detail_1.get("capabilities") == ["rmng"], f"Expected ['rmng'], got {node_detail_1.get('capabilities')}"
+    assert_node_listed(user1_group_api, group_id_1, device.node_thing_name, "mqtt", ["mqtt"])
 
     # Now associate the same node with the second group
     result = test_user1.do_user_node_assoc(device, group_id_2)
@@ -98,8 +98,7 @@ def _test_user_node_assoc_valid_device(test_user1, device):
     group_2 = next((group for group in list_groups_data["groups"] if group["group_id"] == group_id_2), None)
     assert group_2 is not None, f"Created group {group_id_2} not found in the list of groups"
     assert device.node_thing_name in group_2["node_ids"], f"Node {device.node_thing_name} not found in the group's node_ids"
-    node_detail_2 = group_2.get("node_details", {}).get(device.node_thing_name, {})
-    assert node_detail_2.get("capabilities") == ["rmng"], f"Expected ['rmng'], got {node_detail_2.get('capabilities')}"
+    assert_node_listed(user1_group_api, group_id_2, device.node_thing_name, "mqtt", ["mqtt"])
 
     # Verify that the node is no longer in the first group
     group_1 = next((group for group in list_groups_data["groups"] if group["group_id"] == group_id_1), None)
@@ -610,7 +609,7 @@ def test_ncfg_ver_drives_app_config_cache(associated_device):
         ncfg_ver must refetch to observe the difference. Retried for the same
         reason as the conftest fixtures: the ack window is sometimes missed on a
         cold node-config lambda, and the call is idempotent. Returns the config's
-        SHA-256 hex checksum, which is what firmware reports as ncfg_ver."""
+        SHA-256 hex checksum, which is what firmware sends as ncfg_ver."""
         config = {
             "node_id": "ncfg-ver-itest",
             "config_version": "2020-03-20",
@@ -646,7 +645,7 @@ def test_ncfg_ver_drives_app_config_cache(associated_device):
         version = reported.get("ncfg_ver")
         assert version is not None, f"ncfg_ver missing from app shadow read: {reported}"
 
-        # Cache hit only when the cached version matches what the node reports.
+        # Cache hit only when the cached version matches what the node sends.
         if cache.get("ncfg_ver") == version and "config" in cache:
             return cache["config"], False
 

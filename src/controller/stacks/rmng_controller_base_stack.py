@@ -7,8 +7,8 @@
 Owns the durable, name-addressed resources a controller's certificate needs:
   - rmng-controller-role + its IoT role alias, which turn a device certificate into SigV4
     credentials through the IoT Credential Provider
-  - rmng-controller-policy, attached alongside the base node policy on controller certs by the
-    node-register hook in src/controller/hooks
+  - rmng-controller-policy, which core attaches beside the base node policy on a cert registering
+    with the controller role (node.RolePolicyName)
 
 This stack references rmng-base purely by name and through SSM, never a CFN cross-stack dependency,
 mirroring the bridge split. There is no reverse dependency: rmng-base and rmng-core are unaware of

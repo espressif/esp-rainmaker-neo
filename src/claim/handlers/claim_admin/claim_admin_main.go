@@ -83,8 +83,8 @@ func route(ctx context.Context, request events.APIGatewayProxyRequest) (int, int
 	if rctx == nil || rctx.GetAccessor() == nil {
 		return http.StatusForbidden, utils.NewAPIStatus("Forbidden"), nil
 	}
-	acc, ok := rctx.GetAccessor().(*user.User)
-	if !ok || !acc.IsAdmin(rctx) {
+	admin, ok := rctx.GetAccessor().(*user.User)
+	if !ok || !admin.IsAdmin(rctx) {
 		return http.StatusForbidden, utils.NewAPIStatus("Forbidden"), nil
 	}
 
@@ -175,7 +175,7 @@ func handleCA(ctx context.Context, request events.APIGatewayProxyRequest) (int, 
 		}, nil
 
 	case http.MethodGet:
-		pem, err := ssmutil.GetParameterWithCaching(ctx, ca_bootstrap.ParamCertPem, false, false)
+		pem, err := ssmutil.GetParameterEnvCached(ctx, ca_bootstrap.ParamCertPem, false, false)
 		if err != nil || pem == "" {
 			return http.StatusNotFound, utils.NewAPIStatus("the claiming CA has not been minted"), nil
 		}
@@ -190,7 +190,7 @@ func handleCA(ctx context.Context, request events.APIGatewayProxyRequest) (int, 
 // status response. A read error is treated as "not minted" — the status is
 // advisory, not a gate.
 func caMinted(ctx context.Context) bool {
-	pem, err := ssmutil.GetParameterWithCaching(ctx, ca_bootstrap.ParamCertPem, false, false)
+	pem, err := ssmutil.GetParameterEnvCached(ctx, ca_bootstrap.ParamCertPem, false, false)
 	return err == nil && pem != ""
 }
 

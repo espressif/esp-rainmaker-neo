@@ -176,7 +176,7 @@ func handleOnOffCommand(ctx context.Context, userCtx *rmngctx.RmngContext, node 
 		},
 	}
 
-	err := node.PublishToDeviceDesired(userCtx, publishData)
+	err := node.SendParams(userCtx, publishData)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish command")
 	}
@@ -217,7 +217,7 @@ func handleBrightnessCommand(ctx context.Context, userCtx *rmngctx.RmngContext, 
 		},
 	}
 
-	err := node.PublishToDeviceDesired(userCtx, publishData)
+	err := node.SendParams(userCtx, publishData)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish command")
 	}
@@ -267,7 +267,7 @@ func handleColorCommand(ctx context.Context, userCtx *rmngctx.RmngContext, node 
 			deviceParams[brightnessParam] = int(value)
 		}
 
-		err := node.PublishToDeviceDesired(userCtx, map[string]interface{}{deviceName: deviceParams})
+		err := node.SendParams(userCtx, map[string]interface{}{deviceName: deviceParams})
 		if err != nil {
 			return nil, rmerror.NewRMError(err, "failed to publish command")
 		}
@@ -291,7 +291,7 @@ func handleColorCommand(ctx context.Context, userCtx *rmngctx.RmngContext, node 
 			deviceParams[brightnessParam] = int(math.Round(val * 100))
 		}
 
-		err := node.PublishToDeviceDesired(userCtx, map[string]interface{}{deviceName: deviceParams})
+		err := node.SendParams(userCtx, map[string]interface{}{deviceName: deviceParams})
 		if err != nil {
 			return nil, rmerror.NewRMError(err, "failed to publish command")
 		}
@@ -305,7 +305,7 @@ func handleColorCommand(ctx context.Context, userCtx *rmngctx.RmngContext, node 
 			return nil, rmerror.NewRMError(fmt.Errorf("missing CCT parameter mapping"), "configuration error")
 		}
 
-		err := node.PublishToDeviceDesired(userCtx, map[string]interface{}{
+		err := node.SendParams(userCtx, map[string]interface{}{
 			deviceName: map[string]interface{}{
 				cctParam: int(temperature),
 			},
@@ -360,7 +360,7 @@ func handleFanSpeedCommand(ctx context.Context, userCtx *rmngctx.RmngContext, no
 		},
 	}
 
-	err := node.PublishToDeviceDesired(userCtx, publishData)
+	err := node.SendParams(userCtx, publishData)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish command")
 	}
@@ -392,7 +392,7 @@ func handleTemperatureCommand(ctx context.Context, userCtx *rmngctx.RmngContext,
 		},
 	}
 
-	err := node.PublishToDeviceDesired(userCtx, publishData)
+	err := node.SendParams(userCtx, publishData)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish command")
 	}
@@ -436,7 +436,7 @@ func handleSetModesCommand(ctx context.Context, userCtx *rmngctx.RmngContext, no
 		},
 	}
 
-	err := node.PublishToDeviceDesired(userCtx, publishData)
+	err := node.SendParams(userCtx, publishData)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish command")
 	}
@@ -467,7 +467,7 @@ func handleSetTogglesCommand(ctx context.Context, userCtx *rmngctx.RmngContext, 
 		},
 	}
 
-	if err := node.PublishToDeviceDesired(userCtx, publishData); err != nil {
+	if err := node.SendParams(userCtx, publishData); err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish command")
 	}
 

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from aws_cdk import (
+    Aws,
     Duration,
     Stack,
     aws_iam as iam,
@@ -24,8 +25,11 @@ from arn_utils import (
     get_table_arn,
     get_table_index_arn,
 )
-from src.bridge.stacks.base_res_constants import BRIDGE_RESOURCES
-from src.rmneo.stacks.base_res_constants import TABLE_NAMES
+from src.rmneo.stacks.base_res_constants import (
+    NODE_LIFECYCLE_HOOK_EVENTS,
+    TABLE_NAMES,
+    node_lifecycle_hook_pattern,
+)
 
 
 class PresenceEventHandlerAPI(Construct):
@@ -52,16 +56,14 @@ class PresenceEventHandlerAPI(Construct):
             ]
         ))
 
-        # The bridge presence cascade runs in this handler (src/bridge/hooks):
-        # node_details tells it whether the disconnecting node is a bridge, and
-        # bridge-children lists the children to mark offline. Shadow writes reuse
-        # the iot:UpdateThingShadow grant below, which is already thing/*.
+        # The node's record names its roles and plugin transport; their node-disconnected hook is invoked by name and absent when nobody deploys one.
         presence_event_lambda_role.add_to_policy(iam.PolicyStatement(
-            actions=["dynamodb:GetItem", "dynamodb:Query"],
-            resources=[
-                get_table_arn(TABLE_NAMES['NODE_DETAILS'], region),
-                get_table_arn(BRIDGE_RESOURCES['BRIDGE_CHILDREN_TABLE'], region),
-            ]
+            actions=["dynamodb:GetItem"],
+            resources=[get_table_arn(TABLE_NAMES['NODE_DETAILS'], region)]
+        ))
+        presence_event_lambda_role.add_to_policy(iam.PolicyStatement(
+            actions=["lambda:InvokeFunction"],
+            resources=[f"arn:aws:lambda:{region}:{Aws.ACCOUNT_ID}:function:{node_lifecycle_hook_pattern(NODE_LIFECYCLE_HOOK_EVENTS['NODE_DISCONNECTED'])}"]
         ))
 
         # Add permissions for IoT publishing

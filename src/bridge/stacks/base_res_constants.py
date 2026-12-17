@@ -4,8 +4,11 @@
 
 # Physical resource names owned by rmng-bridge. Keep BRIDGE_CHILDREN_TABLE and the event names in sync with the Go side (bridge_children_db.go, add_remove_child/handler.go).
 
-# cascade_delete and demote_cascade MUST deploy under core's node-left-group and node-type-changed hook names, or core's async invoke hits a non-existent function and the cascade silently no-ops. Imported from core so there's one source of truth.
-from src.rmneo.stacks.base_res_constants import NODE_LIFECYCLE_HOOKS
+# cascade_delete and demote_cascade MUST deploy under core's node-left-group and node-roles-changed hook names, or core's async invoke hits a non-existent function and the cascade silently no-ops. Imported from core so there's one source of truth.
+from src.rmneo.stacks.base_res_constants import (
+    NODE_LIFECYCLE_HOOK_EVENTS,
+    node_lifecycle_hook_name,
+)
 
 BRIDGE_RESOURCES = {
     # DynamoDB
@@ -20,13 +23,13 @@ BRIDGE_RESOURCES = {
     # firmware-facing topic rename — the Lambda dispatches on event name.
     "RULE_TO_CLOUD": "bridge_to_cloud_rule",
     # Function names. add_remove_child is IoT-rule-invoked. cascade_delete and
-    # demote_cascade are the node-left-group and node-type-changed hook targets
+    # demote_cascade are the node-left-group and node-roles-changed hooks of the bridge role
     # core invokes (EventBridge migration deferred).
-    # Node registration and presence carry no entry here: both run in-process in
-    # the core binaries that already hold those events (src/bridge/hooks).
     "ADD_REMOVE_CHILD_FUNCTION_NAME": "rmng-bridge-add-remove-child",
-    "CASCADE_DELETE_FUNCTION_NAME": NODE_LIFECYCLE_HOOKS["NODE_LEFT_GROUP"],
-    "DEMOTE_CASCADE_FUNCTION_NAME": NODE_LIFECYCLE_HOOKS["NODE_TYPE_CHANGED"],
+    "CASCADE_DELETE_FUNCTION_NAME": node_lifecycle_hook_name("bridge", NODE_LIFECYCLE_HOOK_EVENTS["NODE_LEFT_GROUP"]),
+    "DEMOTE_CASCADE_FUNCTION_NAME": node_lifecycle_hook_name("bridge", NODE_LIFECYCLE_HOOK_EVENTS["NODE_ROLES_CHANGED"]),
+    # Core invokes node-disconnected when a bridge's session ends.
+    "NODE_DISCONNECTED_HOOK_FUNCTION_NAME": node_lifecycle_hook_name("bridge", NODE_LIFECYCLE_HOOK_EVENTS["NODE_DISCONNECTED"]),
 }
 
 # Functions outside the bridge package that bridge code needs to invoke

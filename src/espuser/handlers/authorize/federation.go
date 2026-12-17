@@ -35,7 +35,7 @@ const (
 )
 
 func newRegistry(ctx context.Context) (*idp.Registry, error) {
-	secret, err := ssmutil.GetParameterWithCaching(ctx, os.Getenv("ESPUSER_REFRESH_SECRET_PARAM"), true)
+	secret, err := ssmutil.GetParameterEnvCached(ctx, os.Getenv("ESPUSER_REFRESH_SECRET_PARAM"), true)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to load state hmac secret")
 	}

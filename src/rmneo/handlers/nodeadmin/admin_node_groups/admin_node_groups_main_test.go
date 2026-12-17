@@ -49,7 +49,7 @@ var _ = Describe("Admin Node Groups Main", func() {
 		testUser, _ = test_utils.SetupTestUser(ctx, "test-user-id", "test-user@example.com")
 
 		var err error
-		testGroup, err = group.CreateGroupForUser(adminContext, "Test Group")
+		testGroup, err = group.CreateGroupForUserWithOptions(adminContext, "Test Group", nil)
 		Expect(err).To(BeNil())
 		Expect(testGroup).ToNot(BeNil())
 	})
@@ -72,7 +72,7 @@ var _ = Describe("Admin Node Groups Main", func() {
 
 		It("should return group info for a node in a group the admin does not belong to", func() {
 			_, ownerContext := test_utils.SetupTestUser(ctx, "owner-user-id", "owner-user@example.com")
-			ownerGroup, err := group.CreateGroupForUser(ownerContext, "Owner Group")
+			ownerGroup, err := group.CreateGroupForUserWithOptions(ownerContext, "Owner Group", nil)
 			Expect(err).To(BeNil())
 			nodeID := "owner-node-1"
 			test_utils.ManuallyAddNodeToGroup(ctx, ownerGroup.GroupID, nodeID)

@@ -113,7 +113,7 @@ var _ = Describe("Alexa Skill", func() {
 
 		// Create a testGroup
 		var err error
-		testGroup, err = group.CreateGroupForUser(rmngUserContext, "Living Room")
+		testGroup, err = group.CreateGroupForUserWithOptions(rmngUserContext, "Living Room", nil)
 		Expect(err).To(BeNil())
 
 		// Create two nodes with different configurations
@@ -347,10 +347,9 @@ var _ = Describe("Alexa Skill", func() {
 			Expect(publishData["getAlexaEn"]).To(HaveKeyWithValue("enabled", true))
 
 			// Verify the database update
-			alexaEn, err := testNode1.GetAlexaEnStatus(ctx)
+			alexaEn, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContextWithCtx(ctx, testNode1)).GetServiceData(testNodeID1, "alexa_en")
 			Expect(err).To(BeNil())
-			Expect(alexaEn).To(Not(BeNil()))
-			Expect(*alexaEn).To(BeTrue())
+			Expect(alexaEn).To(Equal(true))
 		})
 
 		// The per-node work fans out, so these two cover what that changes: every node
@@ -617,7 +616,7 @@ var _ = Describe("Alexa Skill", func() {
 		It("should handle Discover directive for nodes in multiple groups", func() {
 			rmngUserContext := rmngctx.NewRmngContext(testUser)
 			// Create another testGroup
-			testGroup2, err := group.CreateGroupForUser(rmngUserContext, "Dining Room")
+			testGroup2, err := group.CreateGroupForUserWithOptions(rmngUserContext, "Dining Room", nil)
 			Expect(err).To(BeNil())
 			test_utils.ManuallyAddNodeToGroup(ctx, testGroup2.GroupID, testNodeID2)
 
@@ -789,10 +788,9 @@ var _ = Describe("Alexa Skill", func() {
 			Expect(len(payload.Endpoints)).To(Equal(1))
 
 			// Verify that Alexa enabled status was set to true
-			alexaEn, err := testNode1.GetAlexaEnStatus(ctx)
+			alexaEn, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContextWithCtx(ctx, testNode1)).GetServiceData(testNodeID1, "alexa_en")
 			Expect(err).To(BeNil())
-			Expect(alexaEn).To(Not(BeNil()))
-			Expect(*alexaEn).To(BeTrue())
+			Expect(alexaEn).To(Equal(true))
 		})
 	})
 

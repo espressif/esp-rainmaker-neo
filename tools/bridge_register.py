@@ -7,7 +7,7 @@
 
 Generates a key+cert locally, authenticates as an admin user from
 esp-morpheus's test_config.json, and POSTs to /v1/admin/nodes with
-`capabilities: ["bridge"]`. Saves the cert + key under
+`roles: ["bridge"]`. Saves the cert + key under
 <repo root>/.bridges/<thing_name>/ so test/bridge_sim.py can drive the new bridge
 immediately (bridges_config.json is updated with the new entry).
 
@@ -157,13 +157,13 @@ def main() -> None:
     node_cert, node_ca_cert = split_combined_cert_pem(combined_cert_pem)
     device = SimpleNamespace(node_thing_name=thing_name, node_cert=node_cert, node_ca_cert=node_ca_cert)
 
-    print(f"  [register] POST /v1/admin/nodes  capabilities=['bridge']  "
+    print(f"  [register] POST /v1/admin/nodes  roles=['bridge']  "
           f"tags={tags}  admin_group={args.admin_group_name!r}")
     ok = user.register_node(
         device,
         tags=tags or None,
         admin_parent_group_name=args.admin_group_name,
-        capabilities=["bridge"],
+        roles=["bridge"],
     )
     if not ok:
         sys.exit("ERROR: registration failed (see preceding log lines)")

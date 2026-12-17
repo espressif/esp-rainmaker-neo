@@ -61,8 +61,14 @@ type IoTClientMock struct {
 	ForceCertificateError          bool
 	ForceCertAttachmentError       bool
 	ForceListAttachedPoliciesError bool
+	ForceListPrincipalsError       bool
+	ForceDescribeCertificateError  bool
+	ForceUpdateCertificateError    bool
+	ForceDetachPrincipalError      bool
 	// Page size for ListAttachedPolicies; 0 returns every policy in one page.
 	PolicyPageSize int
+	// Page size for ListThingPrincipals; 0 returns every principal in one page.
+	PrincipalPageSize int
 	// Policy names AttachPolicy reports as ResourceNotFoundException, as for an undeployed optional stack.
 	MissingPolicies map[string]bool
 }
@@ -212,20 +218,37 @@ func (m *IoTClientMock) VerifyThingInGroups(thingName string, groupNames []strin
 }
 
 func (m *IoTClientMock) ListThingPrincipals(ctx context.Context, params *iot.ListThingPrincipalsInput, optFns ...func(*iot.Options)) (*iot.ListThingPrincipalsOutput, error) {
+	if m.ForceListPrincipalsError {
+		return nil, &smithy.GenericAPIError{Code: "InternalFailure", Message: "Forced list principals error"}
+	}
+
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
 	thing, exists := m.Things[*params.ThingName]
 	if !exists {
-		return &iot.ListThingPrincipalsOutput{Principals: []string{}}, nil
+		return nil, &smithy.GenericAPIError{Code: "ResourceNotFoundException", Message: fmt.Sprintf("Thing %s not found", *params.ThingName)}
 	}
 	arns := make([]string, 0, len(thing.CertificateIds))
 	for _, certID := range thing.CertificateIds {
 		arns = append(arns, m.Certificates[certID].Arn)
 	}
-	return &iot.ListThingPrincipalsOutput{
-		Principals: arns,
-	}, nil
+	if m.PrincipalPageSize <= 0 {
+		return &iot.ListThingPrincipalsOutput{Principals: arns}, nil
+	}
+	start := 0
+	if params.NextToken != nil {
+		var err error
+		if start, err = strconv.Atoi(*params.NextToken); err != nil {
+			return nil, &smithy.GenericAPIError{Code: "InvalidRequestException", Message: "bad next token"}
+		}
+	}
+	end := min(start+m.PrincipalPageSize, len(arns))
+	out := &iot.ListThingPrincipalsOutput{Principals: arns[start:end]}
+	if end < len(arns) {
+		out.NextToken = aws.String(strconv.Itoa(end))
+	}
+	return out, nil
 }
 
 func (m *IoTClientMock) ListPrincipalThings(ctx context.Context, params *iot.ListPrincipalThingsInput, optFns ...func(*iot.Options)) (*iot.ListPrincipalThingsOutput, error) {
@@ -267,13 +290,17 @@ func (m *IoTClientMock) AttachTestCertificate(thingName, certID string) {
 }
 
 func (m *IoTClientMock) DescribeCertificate(ctx context.Context, params *iot.DescribeCertificateInput, optFns ...func(*iot.Options)) (*iot.DescribeCertificateOutput, error) {
+	if m.ForceDescribeCertificateError {
+		return nil, &smithy.GenericAPIError{Code: "InternalFailure", Message: "Forced describe certificate error"}
+	}
+
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 
 	certID := *params.CertificateId
 	cert, exists := m.Certificates[certID]
 	if !exists {
-		return nil, rmerror.NewRMError(fmt.Errorf("certificate not found: %s", certID), "")
+		return nil, &smithy.GenericAPIError{Code: "ResourceNotFoundException", Message: fmt.Sprintf("Certificate %s not found", certID)}
 	}
 	return &iot.DescribeCertificateOutput{
 		CertificateDescription: &types.CertificateDescription{
@@ -675,6 +702,9 @@ func (m *IoTClientMock) DeleteThing(ctx context.Context, params *iot.DeleteThing
 }
 
 func (m *IoTClientMock) DetachThingPrincipal(ctx context.Context, params *iot.DetachThingPrincipalInput, optFns ...func(*iot.Options)) (*iot.DetachThingPrincipalOutput, error) {
+	if m.ForceDetachPrincipalError {
+		return nil, &smithy.GenericAPIError{Code: "InternalFailure", Message: "Forced detach principal error"}
+	}
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
@@ -706,6 +736,10 @@ func (m *IoTClientMock) DetachThingPrincipal(ctx context.Context, params *iot.De
 }
 
 func (m *IoTClientMock) UpdateCertificate(ctx context.Context, params *iot.UpdateCertificateInput, optFns ...func(*iot.Options)) (*iot.UpdateCertificateOutput, error) {
+	if m.ForceUpdateCertificateError {
+		return nil, &smithy.GenericAPIError{Code: "InternalFailure", Message: "Forced update certificate error"}
+	}
+
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 

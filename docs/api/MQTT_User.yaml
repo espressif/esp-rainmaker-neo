@@ -18,7 +18,7 @@ info:
 
     1. **Login** — Authenticate with Cognito User Pool → receive ID Token
     2. **Get Identity** — `POST /v1/user/credentials` with ID Token → receive Cognito Identity ID + temporary AWS credentials
-    3. **Assume IoT Role** — `POST /v1/user/assume_role` → receive scoped temporary credentials restricted to the user's groups/subgroups. To request S3/KVS credentials instead, call `POST /v1/groups/{group_id}/nodes/{node_id}/assumed-roles` with `{ "services": ["s3"|"kvs"] }` — the response scopes to that single node and contains no IoT/MQTT permissions.
+    3. **Assume IoT Role** — `POST /v1/user/assume_role` → receive scoped temporary credentials restricted to the user's groups/subgroups. To request credentials for one node instead, call `POST /v1/groups/{group_id}/nodes/{node_id}/assumed-roles` with `{ "services": ["s3"|"kvs"|"params"] }`. `s3` and `kvs` contain no IoT/MQTT permissions; `params` lets the group's primary user write and read the params shadow of a node that cannot report its own params, such as a Sidewalk device.
     4. **Connect** — WebSocket MQTT to `wss://<iot-endpoint>:443/mqtt` using a SigV4-signed request with the scoped credentials, and an MQTT client id of `user:<email|phone>:<session>` (see *Client ID* below)
 
     ## Client ID
@@ -70,7 +70,13 @@ operations:
     action: send
     channel:
       $ref: "#/channels/deviceControl"
-    summary: User sends parameter control commands to a specific device
+    summary: User sends parameter control messages to a specific device
+
+  publishSidewalkControl:
+    action: send
+    channel:
+      $ref: "#/channels/sidewalkControl"
+    summary: User sends parameter control messages to an Amazon Sidewalk device
 
   # ── Group / subgroup control (addressed by device type) ────────────────────
   publishGroupControlBroadcast:
@@ -78,7 +84,7 @@ operations:
     channel:
       $ref: "#/channels/groupControlBroadcast"
     summary:
-      User sends device-type-addressed control commands to all devices in a
+      User sends device-type-addressed control messages to all devices in a
       group
 
   publishSubgroupControlBroadcast:
@@ -86,7 +92,7 @@ operations:
     channel:
       $ref: "#/channels/subgroupControlBroadcast"
     summary:
-      User sends device-type-addressed control commands to all devices in a
+      User sends device-type-addressed control messages to all devices in a
       subgroup
 
   # ── Shadow state subscriptions ─────────────────────────────────────────────
@@ -139,21 +145,54 @@ channels:
   deviceControl:
     address: "rainmaker/nodes/{nodeId}/user/{shadowName}/params"
     description: |
-      **[User → Device]** Send parameter control commands to a specific device.
+      **[User → Device]** Send parameter control messages to a specific device.
+      For a node whose `GET /v1/groups` `node_details` `cloud_transport` is
+      `sidewalk`, use `sidewalkControl` instead. A `matter_bridge` node (pure
+      Matter) has no cloud topic yet.
     parameters:
       nodeId:
         $ref: "#/components/parameters/nodeId"
       shadowName:
         $ref: "#/components/parameters/shadowName"
     messages:
-      controlCommand:
+      controlMessage:
         $ref: "#/components/messages/paramControlMessage"
 
-  # ── Group / subgroup control (addressed by device type) ────────────────────
+  sidewalkControl:
+    address: "rainmaker_sidewalk/nodes/{nodeId}/user/{shadowName}/params"
+    description: |
+      **[User → Cloud → Device]** Send parameter control messages to an Amazon
+      Sidewalk device, which has no connection of its own. The cloud sends
+      them over the radio.
+
+      Use this instead of `deviceControl` when the node's `cloud_transport` in
+      `GET /v1/groups` `node_details` is `sidewalk`. `deviceControl` never
+      reaches such a device.
+
+      - `{shadowName}` must be the node's current shadow name; a write naming
+        any other is dropped.
+      - Same payload as `deviceControl`. A write the node's config does not
+        allow (an undeclared or read-only param, or a value outside its
+        bounds), or one the radio cannot send, is dropped whole, with no reply.
+      - State still arrives on the node's shadow topics below. Beside the
+        params, the reported state carries `sidewalk.sent_at`, when the device
+        sent the message (Unix ms), and `sidewalk.link`, the radio link that
+        brought it. From-node messages are written as they arrive, so `sent_at` is how to
+        tell a late one.
+      - A group or subgroup control message reaches such a device through the cloud, as one write per member, so not at the same moment as the direct nodes.
+    parameters:
+      nodeId:
+        $ref: "#/components/parameters/nodeId"
+      shadowName:
+        $ref: "#/components/parameters/shadowName"
+    messages:
+      controlMessage:
+        $ref: "#/components/messages/paramControlMessage"
+
   groupControlBroadcast:
     address: "rainmaker/nodes/groups/{groupId}/control"
     description: |
-      **[User → All devices in group]** Device-type-addressed control commands.
+      **[User → All devices in group]** Device-type-addressed control messages.
       Each receiving node applies the payload only to its own devices whose type
       matches a top-level key.
     parameters:
@@ -166,7 +205,7 @@ channels:
   subgroupControlBroadcast:
     address: "rainmaker/nodes/groups/{groupId}/subgroups/{subgroupId}/control"
     description: |
-      **[User → All devices in subgroup]** Device-type-addressed control commands
+      **[User → All devices in subgroup]** Device-type-addressed control messages
       for one specific subgroup. Same payload shape as the group-level
       `groupControlBroadcast` channel.
     parameters:
@@ -198,7 +237,7 @@ channels:
     address: "$aws/things/{nodeId}/shadow/name/{shadowName}/update/delta"
     description: |
       **[Shadow → User]** Shadow delta — contains only the difference between
-      desired and reported state. Useful for tracking pending commands.
+      desired and reported state. Useful for tracking pending to-node writes.
     parameters:
       nodeId:
         $ref: "#/components/parameters/nodeId"
@@ -276,7 +315,7 @@ components:
     paramControlMessage:
       name: ParamControl
       summary:
-        Parameter update command sent by user to device(s) — device-name
+        Parameter update sent by user to device(s) — device-name
         addressed
       description: |
         Same format for unicast and group params broadcast.
@@ -308,7 +347,7 @@ components:
     # ── Group / subgroup control (device-type addressed) ────────────────────
     groupControlMessage:
       name: GroupControl
-      summary: Control command broadcast to all nodes in a group or subgroup
+      summary: Control message broadcast to all nodes in a group or subgroup
       description: |
         Control payload broadcast on `rainmaker/nodes/groups/{groupId}/control` (group)
         or `rainmaker/nodes/groups/{groupId}/subgroups/{subgroupId}/control` (subgroup).
@@ -392,7 +431,7 @@ components:
       summary: Difference between desired and reported state
       description: |
         Contains only the fields where desired differs from reported.
-        Useful for tracking commands that haven't been applied yet.
+        Useful for tracking to-node writes that haven't been applied yet.
       payload:
         type: object
         properties:
@@ -493,18 +532,34 @@ components:
                   type: boolean
                   description:
                     Whether device has completed initialization and is ready for
-                    commands
+                    to-node messages
                   example: true
                 ncfg_ver:
                   type: string
                   description: >-
                     Node configuration version: lowercase hex SHA-256 of the node config.
                     Compare for equality only; when it differs from the version your cached
-                    config was fetched at, re-fetch the node config. 
+                    config was fetched at, re-fetch the node config.
                   example: "9f2c6e1a4b7d3f08c5e2a91b6d4f7c3e0a8b5d2f1e6c9a7b4d3e0f8a2c5b1d6e"
+                sidewalk:
+                  type: object
+                  description: >-
+                    Present only on Amazon Sidewalk nodes. Describes the radio
+                    message behind the reported params. From-node messages are written as
+                    they arrive, so compare `sent_at` to tell a late one.
+                  properties:
+                    sent_at:
+                      type: integer
+                      format: int64
+                      description: When the device sent the message, Unix milliseconds
+                      example: 1743656583123
+                    link:
+                      type: string
+                      description: The radio link that brought the message
+                      example: "LoRa"
             desired:
               type: object
-              description: State desired by user/cloud (pending commands)
+              description: State desired by user/cloud (pending to-node writes)
               additionalProperties: true
         metadata:
           type: object

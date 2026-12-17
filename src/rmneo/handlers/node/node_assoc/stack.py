@@ -23,8 +23,9 @@ from app_common import (
 from arn_utils import get_index_arn, get_iot_thing_arn, get_table_arn, get_topic_arn
 from src.rmneo.stacks.base_res_constants import (
     FUNCTION_NAMES,
-    NODE_LIFECYCLE_HOOKS,
+    NODE_LIFECYCLE_HOOK_EVENTS,
     TABLE_NAMES,
+    node_lifecycle_hook_pattern,
 )
 
 
@@ -49,10 +50,9 @@ class AssociateNodeAPI(Construct):
             actions=["iot:ListThingPrincipals", "iot:DescribeCertificate", "iot:UpdateThing", "iot:DescribeThing"],
             resources=["*"]
         ))
-        # node_details table — GetItem to read node_type (via GetNodeType,
-        # not DescribeThing) for node-lifecycle hook dispatch.
+        # node_details table: GetItem reads the node's roles for hook dispatch; UpdateItem records a pure Matter or plugin node's transport at confirm.
         associate_lambda_role.add_to_policy(iam.PolicyStatement(
-            actions=["dynamodb:GetItem"],
+            actions=["dynamodb:GetItem", "dynamodb:UpdateItem"],
             resources=[get_table_arn(TABLE_NAMES['NODE_DETAILS'], region)]
         ))
         associate_lambda_role.add_to_policy(iam.PolicyStatement(
@@ -61,23 +61,16 @@ class AssociateNodeAPI(Construct):
         ))
         associate_lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["iot:Publish"],
-            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region)]
+            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region), get_topic_arn('rainmaker_*/nodes/*/from_cloud', region)]
         ))
-        # Capability lambdas follow the convention rmng-<capability>-capability (see invokeCapabilityLambda); grant invoke on any of them, no-op if absent.
-        associate_lambda_role.add_to_policy(iam.PolicyStatement(
-            actions=["lambda:InvokeFunction"],
-            resources=[f"arn:aws:lambda:{Aws.REGION}:{Aws.ACCOUNT_ID}:function:rmng-*-capability"]
-        ))
-        # Node-left-group lifecycle hook: fires when a node is moved to a new
-        # group via this associate flow. Core invokes the hook Lambda by its
-        # conventional name (a core-owned constant — no CFN cross-stack ref and
-        # no dependency on any downstream module). The Lambda is created by a
-        # separately-deployed downstream stack; if absent, the invoke no-ops.
+        # Lifecycle hooks fired by this flow: node-left-group when a node moves group, node-associated at confirm. Invoked by conventional name; no-op if no plugin deployed one.
         associate_lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["lambda:InvokeFunction"],
             resources=[
                 f"arn:aws:lambda:{Aws.REGION}:{Aws.ACCOUNT_ID}:function:"
-                f"{NODE_LIFECYCLE_HOOKS['NODE_LEFT_GROUP']}",
+                f"{node_lifecycle_hook_pattern(NODE_LIFECYCLE_HOOK_EVENTS['NODE_LEFT_GROUP'])}",
+                f"arn:aws:lambda:{Aws.REGION}:{Aws.ACCOUNT_ID}:function:"
+                f"{node_lifecycle_hook_pattern(NODE_LIFECYCLE_HOOK_EVENTS['NODE_ASSOCIATED'])}",
             ],
         ))
         # Group-membership percolation: confirming a node association adds it to a
@@ -95,7 +88,6 @@ class AssociateNodeAPI(Construct):
         # Lambda Function
         environment = {}
         environment["NODE_DATA_RESET_FUNCTION_NAME"] = node_data_reset_function.function_name
-        environment["NODE_LEFT_GROUP_HOOK_FUNCTION_NAME"] = NODE_LIFECYCLE_HOOKS["NODE_LEFT_GROUP"]
         environment["NOTIFICATIONS_FUNCTION_NAME"] = FUNCTION_NAMES["NOTIFICATIONS"]
 
         self.associate_function = create_lambda_function(

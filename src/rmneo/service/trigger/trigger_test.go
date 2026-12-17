@@ -6,6 +6,7 @@ package trigger_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
@@ -52,7 +53,7 @@ func (m *MockTriggerService) GetVersion(ctx *rmngctx.RmngContext, nodeId string)
 
 // Override Put to track versions
 func (m *MockTriggerService) Put(ctx *rmngctx.RmngContext, nodeId string, payload interface{}) error {
-	err := m.TriggerService.Put(ctx, nodeId, payload)
+	err := m.TriggerService.Put(ctx, nodeId, payload, nil)
 	if err != nil {
 		return err
 	}
@@ -188,6 +189,10 @@ var _ = Describe("TriggerService", func() {
 			err := service.Put(rmngCtx, "test-node", invalidPayload)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("duplicate trigger id found: trigger1"))
+
+			response := utils.APIErrorRespJSON(err)
+			Expect(response.StatusCode).To(Equal(http.StatusBadRequest))
+			Expect(response.Body).To(ContainSubstring("duplicate trigger id found: trigger1"))
 		})
 	})
 
@@ -447,7 +452,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 		ownerUser.Permissions.SetAllow(utils.GroupCreate.String(), "*")
 		ownerCtx = rmngctx.NewRmngContext(ownerUser)
 
-		createdGroup, err := group.CreateGroupForUser(ownerCtx, "Test Group")
+		createdGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Test Group", nil)
 		Expect(err).To(BeNil())
 		Expect(createdGroup).ToNot(BeNil())
 		groupID = createdGroup.GroupID
@@ -460,7 +465,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 	})
 
 	It("primary access: owner can get/put/delete trigger via group ownership", func() {
-		err := triggerService.Put(ownerCtx, testNodeID, triggerPayload())
+		err := triggerService.Put(ownerCtx, testNodeID, triggerPayload(), nil)
 		Expect(err).To(BeNil())
 
 		retrieved, err := triggerService.Get(ownerCtx, testNodeID)
@@ -481,7 +486,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unauthorized access to node trigger"))
 
-		_, err = group.ShareGroup(ownerCtx, groupID, "shared-user", utils.GroupSecondaryAccess, auth.UserInfo{})
+		_, err = group.ShareGroupWithTarget(ownerCtx, groupID, group.ShareTarget{UserID: "shared-user"}, utils.GroupSecondaryAccess, auth.UserInfo{})
 		Expect(err).To(BeNil())
 
 		sharingRequests, err := group.GetMySharingRequests(sharedCtx)
@@ -493,7 +498,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 		err = user.LoadNodePermissions(sharedCtx, groupID, testNodeID)
 		Expect(err).To(BeNil())
 
-		err = triggerService.Put(sharedCtx, testNodeID, triggerPayload())
+		err = triggerService.Put(sharedCtx, testNodeID, triggerPayload(), nil)
 		Expect(err).To(BeNil())
 
 		retrieved, err := triggerService.Get(sharedCtx, testNodeID)
@@ -515,7 +520,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unauthorized access to node trigger"))
 
-		err = triggerService.Put(sharedCtx, testNodeID, triggerPayload())
+		err = triggerService.Put(sharedCtx, testNodeID, triggerPayload(), nil)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unauthorized access to update node trigger"))
 
@@ -540,7 +545,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unauthorized access to node trigger"))
 
-		_, err = group.ShareSubGroup(ownerCtx, groupID, subgroupID, "shared-user", auth.UserInfo{})
+		_, err = group.ShareSubGroupWithTarget(ownerCtx, groupID, subgroupID, group.ShareTarget{UserID: "shared-user"}, auth.UserInfo{})
 		Expect(err).To(BeNil())
 
 		sharingRequests, err := group.GetMySharingRequests(sharedCtx)
@@ -552,7 +557,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 		err = user.LoadNodePermissions(sharedCtx, groupID, testNodeID)
 		Expect(err).To(BeNil())
 
-		err = triggerService.Put(sharedCtx, testNodeID, triggerPayload())
+		err = triggerService.Put(sharedCtx, testNodeID, triggerPayload(), nil)
 		Expect(err).To(BeNil())
 
 		retrieved, err := triggerService.Get(sharedCtx, testNodeID)
@@ -574,7 +579,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unauthorized access to node trigger"))
 
-		err = triggerService.Put(sharedCtx, testNodeID, triggerPayload())
+		err = triggerService.Put(sharedCtx, testNodeID, triggerPayload(), nil)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unauthorized access to update node trigger"))
 

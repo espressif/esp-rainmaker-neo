@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
@@ -54,6 +55,21 @@ func putNodeInGroup(ctx context.Context, groupID, nodeID string, subgroups ...st
 	Expect(err).To(BeNil())
 }
 
+// setRowTransport sets the transport on the node's group row, which decides whether the params service grants a shadow write.
+func setRowTransport(ctx context.Context, groupID, nodeID, transportName string) {
+	ddb := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+	key := map[string]dynamodb_types.AttributeValue{
+		"group_id": &dynamodb_types.AttributeValueMemberS{Value: groupID},
+		"node_id":  &dynamodb_types.AttributeValueMemberS{Value: nodeID},
+	}
+	got, err := ddb.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(group_node_db.GroupDeviceMappingTable), Key: key})
+	Expect(err).To(BeNil())
+	Expect(got.Item).ToNot(BeNil())
+	got.Item["cloud_transport"] = &dynamodb_types.AttributeValueMemberS{Value: transportName}
+	_, err = ddb.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(group_node_db.GroupDeviceMappingTable), Item: got.Item})
+	Expect(err).To(BeNil())
+}
+
 // putEmptySubEntityGrant writes a subentity user-group row with no shared subgroups, a state the sharing APIs never leave behind but the policy builders must still deny.
 func putEmptySubEntityGrant(ctx context.Context, userID, groupID string) {
 	_, err := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock).PutItem(ctx, &dynamodb.PutItemInput{
@@ -80,11 +96,11 @@ type ActionResourcePair struct {
 	Resource []string
 }
 
-// supportedGroupsPerSession is the largest number of full-access groups whose ARNs still fit maxSessionPolicyChars on the unscoped route: ~343 chars per group on ~503 of fixed overhead.
-const supportedGroupsPerSession = 4
+// supportedGroupsPerSession is the largest number of full-access groups whose ARNs still fit maxSessionPolicyChars on the unscoped route: ~273 chars per group on ~650 of fixed overhead.
+const supportedGroupsPerSession = 5
 
-// supportedSharedSubgroupsPerSession is the same budget for a caller holding only shared subgroups: ~271 chars per subgroup (shadow filter, unicast and subgroup control ARNs).
-const supportedSharedSubgroupsPerSession = 5
+// supportedSharedSubgroupsPerSession is the same budget for a caller holding only shared subgroups: ~298 chars per subgroup (shadow filter, unicast and subgroup control ARNs).
+const supportedSharedSubgroupsPerSession = 4
 
 func TestAssumeRoleMain(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -113,7 +129,7 @@ var _ = Describe("Assume Role Main", func() {
 
 		testUser, rmng_context = test_utils.SetupTestUser(ctx, "test-user-id", "test-user@example.com")
 		var err error
-		testGroup, err = group.CreateGroupForUser(rmng_context, "Test Group")
+		testGroup, err = group.CreateGroupForUserWithOptions(rmng_context, "Test Group", nil)
 		Expect(err).To(BeNil())
 		Expect(testGroup).ToNot(BeNil())
 		topicPrefix = "arn:aws:iot:us-east-1:00112233445566778899:"
@@ -135,9 +151,8 @@ var _ = Describe("Assume Role Main", func() {
 				{
 					Action: "iot:Publish",
 					Resource: []string{
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + testGroup.GroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/control",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/*/control",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + testGroup.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/*control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + testGroup.GroupID + "*/*",
 					},
 				},
@@ -161,8 +176,20 @@ var _ = Describe("Assume Role Main", func() {
 			}
 		})
 
+		It("should let a user request only its own groups' params shadows and never write or delete one", func() {
+			CallAssumeRoleHandler(ctx, testUser.GetID())
+			policy := *stsMock.GetLastAssumeRoleInput().Policy
+
+			for _, resource := range GetResourceForAction(policy, "iot:Publish") {
+				if strings.Contains(resource, "$aws/") {
+					Expect(resource).To(Equal(topicPrefix+"*/$aws/things/*/shadow/name/params-"+testGroup.GroupID+"*/*"), "no publish resource reaches jobs, the classic shadow or another group's shadow")
+				}
+			}
+			Expect(resourcesFor(policy, "Deny", "iot:Publish")).To(ConsistOf("arn:aws:iot:*:*:topic/$aws/*/update*", "arn:aws:iot:*:*:topic/$aws/*/delete*"))
+		})
+
 		It("should set correct policy if user is part of multiple groups", func() {
-			group2, err := group.CreateGroupForUser(rmng_context, "Test Group 2")
+			group2, err := group.CreateGroupForUserWithOptions(rmng_context, "Test Group 2", nil)
 			Expect(err).To(BeNil())
 			Expect(group2).ToNot(BeNil())
 
@@ -172,13 +199,11 @@ var _ = Describe("Assume Role Main", func() {
 				{
 					Action: "iot:Publish",
 					Resource: []string{
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + testGroup.GroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/control",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/*/control",
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + group2.GroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + group2.GroupID + "/control",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + group2.GroupID + "/subgroups/*/control",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + testGroup.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/*control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + testGroup.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + group2.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + group2.GroupID + "/*control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + group2.GroupID + "*/*",
 					},
 				},
@@ -199,11 +224,11 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should set correct policy for a user with owned groups and those shared with them", func() {
-			group3, err := group.CreateGroupForUser(rmng_context2, "Test Group 3")
+			group3, err := group.CreateGroupForUserWithOptions(rmng_context2, "Test Group 3", nil)
 			Expect(err).To(BeNil())
 			Expect(group3).ToNot(BeNil())
 
-			_, err = group.ShareGroup(rmng_context, testGroup.GroupID, testUser2.GetID(), utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err = group.ShareGroupWithTarget(rmng_context, testGroup.GroupID, group.ShareTarget{UserID: testUser2.GetID()}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			sharingRequests, err := group.GetMySharingRequests(rmng_context2)
 			Expect(err).To(BeNil())
@@ -229,13 +254,11 @@ var _ = Describe("Assume Role Main", func() {
 				{
 					Action: "iot:Publish",
 					Resource: []string{
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + group3.GroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + group3.GroupID + "/control",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + group3.GroupID + "/subgroups/*/control",
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + testGroup.GroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/control",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/*/control",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + group3.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + group3.GroupID + "/*control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + group3.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + testGroup.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/*control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + testGroup.GroupID + "*/*",
 					},
 				},
@@ -255,7 +278,7 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should set correct policy for a user with multiple subgroups", func() {
-			group3, err := group.CreateGroupForUser(rmng_context2, "Test Group 3")
+			group3, err := group.CreateGroupForUserWithOptions(rmng_context2, "Test Group 3", nil)
 			Expect(err).To(BeNil())
 			Expect(group3).ToNot(BeNil())
 
@@ -263,7 +286,7 @@ var _ = Describe("Assume Role Main", func() {
 			Expect(err).To(BeNil())
 			Expect(subGroup).ToNot(BeNil())
 
-			_, err = group.ShareSubGroup(rmng_context, testGroup.GroupID, subGroup.SubGroupID, testUser2.GetID(), auth.UserInfo{})
+			_, err = group.ShareSubGroupWithTarget(rmng_context, testGroup.GroupID, subGroup.SubGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			sharingRequests, err := group.GetMySharingRequests(rmng_context2)
 			Expect(err).To(BeNil())
@@ -278,12 +301,11 @@ var _ = Describe("Assume Role Main", func() {
 				{
 					Action: "iot:Publish",
 					Resource: []string{
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + group3.GroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + group3.GroupID + "/control",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + group3.GroupID + "/subgroups/*/control",
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + testGroup.GroupID + "*" + subGroup.SubGroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/" + subGroup.SubGroupID + "/control",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + group3.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + group3.GroupID + "/*control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + group3.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + testGroup.GroupID + "*" + subGroup.SubGroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/" + subGroup.SubGroupID + "/control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + testGroup.GroupID + "*" + subGroup.SubGroupID + "*/*",
 					},
 				},
@@ -305,7 +327,7 @@ var _ = Describe("Assume Role Main", func() {
 
 			for _, pair := range expectedPairs {
 				resources := GetResourceForAction(policy, pair.Action)
-				Expect(pair.Resource).To(Equal(resources), "For action: "+pair.Action)
+				Expect(resources).To(ConsistOf(pair.Resource), "For action: "+pair.Action)
 			}
 		})
 
@@ -485,7 +507,7 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should return 403 when node does not belong to the supplied group", func() {
-			otherGroup, err := group.CreateGroupForUser(rmng_context, "Other")
+			otherGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "Other", nil)
 			Expect(err).To(BeNil())
 			response := CallAssumeRoleHandlerWithServices(ctx, testUser.GetID(), otherGroup.GroupID, nodeID, []string{"s3"})
 			Expect(response.StatusCode).To(Equal(http.StatusForbidden))
@@ -500,7 +522,7 @@ var _ = Describe("Assume Role Main", func() {
 
 			putNodeInGroup(ctx, testGroup.GroupID, nodeID, subB.SubGroupID)
 
-			_, err = group.ShareSubGroup(rmng_context, testGroup.GroupID, subA.SubGroupID, testUser2.GetID(), auth.UserInfo{})
+			_, err = group.ShareSubGroupWithTarget(rmng_context, testGroup.GroupID, subA.SubGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			sharingRequests, err := group.GetMySharingRequests(rmng_context2)
 			Expect(err).To(BeNil())
@@ -518,7 +540,7 @@ var _ = Describe("Assume Role Main", func() {
 
 			putNodeInGroup(ctx, testGroup.GroupID, nodeID, subGroup.SubGroupID)
 
-			_, err = group.ShareSubGroup(rmng_context, testGroup.GroupID, subGroup.SubGroupID, testUser2.GetID(), auth.UserInfo{})
+			_, err = group.ShareSubGroupWithTarget(rmng_context, testGroup.GroupID, subGroup.SubGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			sharingRequests, err := group.GetMySharingRequests(rmng_context2)
 			Expect(err).To(BeNil())
@@ -527,6 +549,63 @@ var _ = Describe("Assume Role Main", func() {
 
 			response := CallAssumeRoleHandlerWithServices(ctx, testUser2.GetID(), testGroup.GroupID, nodeID, []string{"kvs"})
 			Expect(response.StatusCode).To(Equal(http.StatusOK))
+		})
+
+		It("should let the primary user write and read back only a Sidewalk node's params shadow in this group", func() {
+			setRowTransport(ctx, testGroup.GroupID, nodeID, "sidewalk")
+			response := CallAssumeRoleHandlerWithServices(ctx, testUser.GetID(), testGroup.GroupID, nodeID, []string{"params"})
+			Expect(response.StatusCode).To(Equal(http.StatusOK))
+
+			policy := *stsMock.GetLastAssumeRoleInput().Policy
+			iotARN := "arn:aws:iot:us-east-1:00112233445566778899:"
+			shadow := "$aws/things/" + nodeID + "/shadow/name/params-" + testGroup.GroupID + "*"
+			Expect(GetResourceForAction(policy, "iot:Publish")).To(ConsistOf(iotARN+"topic/"+shadow+"/update", iotARN+"topic/"+shadow+"/get"))
+			Expect(GetResourceForAction(policy, "iot:Subscribe")).To(ConsistOf(iotARN + "*/" + shadow + "/*"))
+			Expect(GetResourceForAction(policy, "iot:Receive")).To(ConsistOf(iotARN + "*/" + shadow + "/*"))
+			Expect(GetResourceForAction(policy, "iot:Connect")).To(ConsistOf(iotARN + "client/user:test-user@example.com:*"))
+			Expect(GetResourceForAction(policy, "s3:GetObject")).To(BeEmpty())
+		})
+
+		It("should refuse params for a node that reports its own params", func() {
+			setRowTransport(ctx, testGroup.GroupID, nodeID, "mqtt")
+			response := CallAssumeRoleHandlerWithServices(ctx, testUser.GetID(), testGroup.GroupID, nodeID, []string{"params"})
+			Expect(response.StatusCode).To(Equal(http.StatusForbidden))
+			Expect(response.Body).To(ContainSubstring("This node reports its own params"))
+		})
+
+		It("should refuse params to a member with only a shared subgroup", func() {
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Sub")
+			Expect(err).To(BeNil())
+			putNodeInGroup(ctx, testGroup.GroupID, nodeID, subGroup.SubGroupID)
+			setRowTransport(ctx, testGroup.GroupID, nodeID, "sidewalk")
+			_, err = group.ShareSubGroupWithTarget(rmng_context, testGroup.GroupID, subGroup.SubGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
+			Expect(err).To(BeNil())
+			sharingRequests, err := group.GetMySharingRequests(rmng_context2)
+			Expect(err).To(BeNil())
+			Expect(group.ApproveSharingRequest(rmng_context2, sharingRequests[0].SharingRequestID)).To(Succeed())
+
+			response := CallAssumeRoleHandlerWithServices(ctx, testUser2.GetID(), testGroup.GroupID, nodeID, []string{"params"})
+			Expect(response.StatusCode).To(Equal(http.StatusForbidden))
+			Expect(response.Body).To(ContainSubstring("Only the group's primary user can write a node's params"))
+		})
+
+		It("should refuse params to a secondary user of the whole group", func() {
+			setRowTransport(ctx, testGroup.GroupID, nodeID, "sidewalk")
+			_, err := group.ShareGroupWithTarget(rmng_context, testGroup.GroupID, group.ShareTarget{UserID: testUser2.GetID()}, utils.GroupSecondaryAccess, auth.UserInfo{})
+			Expect(err).To(BeNil())
+			sharingRequests, err := group.GetMySharingRequests(rmng_context2)
+			Expect(err).To(BeNil())
+			Expect(group.ApproveSharingRequest(rmng_context2, sharingRequests[0].SharingRequestID)).To(Succeed())
+
+			response := CallAssumeRoleHandlerWithServices(ctx, testUser2.GetID(), testGroup.GroupID, nodeID, []string{"params"})
+			Expect(response.StatusCode).To(Equal(http.StatusForbidden))
+			Expect(response.Body).To(ContainSubstring("Only the group's primary user can write a node's params"))
+		})
+
+		It("should refuse params for a node in another group", func() {
+			response := CallAssumeRoleHandlerWithServices(ctx, testUser.GetID(), testGroup.GroupID, "other-node", []string{"params"})
+			Expect(response.StatusCode).To(Equal(http.StatusForbidden))
+			Expect(response.Body).To(ContainSubstring("User does not have access to this node"))
 		})
 
 		It("should omit S3 statements when FILES_BUCKET_NAME is unset", func() {
@@ -544,7 +623,7 @@ var _ = Describe("Assume Role Main", func() {
 	Describe("Group-scoped routes for regular users", func() {
 		// shareSubGroupWithUser2 shares subGroupID of testGroup with testUser2 and approves it.
 		shareSubGroupWithUser2 := func(subGroupID string) {
-			_, err := group.ShareSubGroup(rmng_context, testGroup.GroupID, subGroupID, testUser2.GetID(), auth.UserInfo{})
+			_, err := group.ShareSubGroupWithTarget(rmng_context, testGroup.GroupID, subGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			sharingRequests, err := group.GetMySharingRequests(rmng_context2)
 			Expect(err).To(BeNil())
@@ -562,9 +641,8 @@ var _ = Describe("Assume Role Main", func() {
 				{
 					Action: "iot:Publish",
 					Resource: []string{
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + testGroup.GroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/control",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/*/control",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + testGroup.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/*control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + testGroup.GroupID + "*/*",
 					},
 				},
@@ -581,7 +659,7 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should encode only the requested group when the caller has several", func() {
-			otherGroup, err := group.CreateGroupForUser(rmng_context, "Other Group")
+			otherGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "Other Group", nil)
 			Expect(err).To(BeNil())
 
 			response := CallAssumeRoleHandlerWithGroup(ctx, testUser.GetID(), testGroup.GroupID, "")
@@ -594,7 +672,7 @@ var _ = Describe("Assume Role Main", func() {
 
 		It("should keep the policy inside the STS budget past the unscoped ceiling", func() {
 			for i := 0; i <= supportedGroupsPerSession; i++ {
-				extra, err := group.CreateGroupForUser(rmng_context, fmt.Sprintf("Scoped Group %d", i))
+				extra, err := group.CreateGroupForUserWithOptions(rmng_context, fmt.Sprintf("Scoped Group %d", i), nil)
 				Expect(err).To(BeNil())
 				Expect(extra).ToNot(BeNil())
 			}
@@ -617,7 +695,7 @@ var _ = Describe("Assume Role Main", func() {
 
 			policy := *stsMock.GetLastAssumeRoleInput().Policy
 			Expect(GetResourceForAction(policy, "iot:Publish")).To(Equal([]string{
-				topicPrefix + "topic/rainmaker/nodes/*/user/params-" + testGroup.GroupID + "*" + subGroup.SubGroupID + "*/*",
+				topicPrefix + "topic/rainmaker*nodes/*/user/params-" + testGroup.GroupID + "*" + subGroup.SubGroupID + "*/*",
 				topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/" + subGroup.SubGroupID + "/control",
 				topicPrefix + "*/$aws/things/*/shadow/name/params-" + testGroup.GroupID + "*" + subGroup.SubGroupID + "*/*",
 			}))
@@ -635,11 +713,11 @@ var _ = Describe("Assume Role Main", func() {
 
 			policy := *stsMock.GetLastAssumeRoleInput().Policy
 			Expect(GetResourceForAction(policy, "iot:Publish")).To(Equal([]string{
-				topicPrefix + "topic/rainmaker/nodes/*/user/params-" + testGroup.GroupID + "*" + subA.SubGroupID + "*/*",
+				topicPrefix + "topic/rainmaker*nodes/*/user/params-" + testGroup.GroupID + "*" + subA.SubGroupID + "*/*",
 				topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/" + subA.SubGroupID + "/control",
 				topicPrefix + "*/$aws/things/*/shadow/name/params-" + testGroup.GroupID + "*" + subA.SubGroupID + "*/*",
 			}))
-			Expect(policy).ToNot(ContainSubstring("/subgroups/*/control"))
+			Expect(policy).ToNot(ContainSubstring("*control"))
 		})
 
 		It("should point a subentity member with too many shared subgroups at the per-subgroup route", func() {
@@ -669,7 +747,7 @@ var _ = Describe("Assume Role Main", func() {
 
 			policy := *stsMock.GetLastAssumeRoleInput().Policy
 			Expect(GetResourceForAction(policy, "iot:Publish")).To(Equal([]string{
-				topicPrefix + "topic/rainmaker/nodes/*/user/params-" + testGroup.GroupID + "*" + subA.SubGroupID + "*/*",
+				topicPrefix + "topic/rainmaker*nodes/*/user/params-" + testGroup.GroupID + "*" + subA.SubGroupID + "*/*",
 				topicPrefix + "topic/rainmaker/nodes/groups/" + testGroup.GroupID + "/subgroups/" + subA.SubGroupID + "/control",
 				topicPrefix + "*/$aws/things/*/shadow/name/params-" + testGroup.GroupID + "*" + subA.SubGroupID + "*/*",
 			}))
@@ -718,7 +796,7 @@ var _ = Describe("Assume Role Main", func() {
 			adminUser, adminContext = test_utils.SetupTestAdminUser(ctx, "admin-user-id", "admin-user@example.com")
 
 			var err error
-			adminGroup, err = group.CreateGroupForUser(adminContext, "Admin Test Group")
+			adminGroup, err = group.CreateGroupForUserWithOptions(adminContext, "Admin Test Group", nil)
 			Expect(err).To(BeNil())
 			Expect(adminGroup).ToNot(BeNil())
 
@@ -737,9 +815,8 @@ var _ = Describe("Assume Role Main", func() {
 				{
 					Action: "iot:Publish",
 					Resource: []string{
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + adminGroup.GroupID + "*/*",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + adminGroup.GroupID + "/control",
-						topicPrefix + "topic/rainmaker/nodes/groups/" + adminGroup.GroupID + "/subgroups/*/control",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + adminGroup.GroupID + "*/*",
+						topicPrefix + "topic/rainmaker/nodes/groups/" + adminGroup.GroupID + "/*control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + adminGroup.GroupID + "*/*",
 					},
 				},
@@ -767,7 +844,7 @@ var _ = Describe("Assume Role Main", func() {
 				{
 					Action: "iot:Publish",
 					Resource: []string{
-						topicPrefix + "topic/rainmaker/nodes/*/user/params-" + adminGroup.GroupID + "*" + adminSubgroup.SubGroupID + "*/*",
+						topicPrefix + "topic/rainmaker*nodes/*/user/params-" + adminGroup.GroupID + "*" + adminSubgroup.SubGroupID + "*/*",
 						topicPrefix + "topic/rainmaker/nodes/groups/" + adminGroup.GroupID + "/subgroups/" + adminSubgroup.SubGroupID + "/control",
 						topicPrefix + "*/$aws/things/*/shadow/name/params-" + adminGroup.GroupID + "*" + adminSubgroup.SubGroupID + "*/*",
 					},
@@ -826,7 +903,7 @@ var _ = Describe("Assume Role Main", func() {
 		// already counts as one) and returns the policy the handler would send.
 		policyForGroupCount := func(n int) string {
 			for i := 1; i < n; i++ {
-				extra, err := group.CreateGroupForUser(rmng_context, fmt.Sprintf("Budget Group %d", i))
+				extra, err := group.CreateGroupForUserWithOptions(rmng_context, fmt.Sprintf("Budget Group %d", i), nil)
 				Expect(err).To(BeNil())
 				Expect(extra).ToNot(BeNil())
 			}
@@ -846,7 +923,7 @@ var _ = Describe("Assume Role Main", func() {
 			for i := 0; i < supportedSharedSubgroupsPerSession; i++ {
 				subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, fmt.Sprintf("Budget Sub Group %d", i))
 				Expect(err).To(BeNil())
-				_, err = group.ShareSubGroup(rmng_context, testGroup.GroupID, subGroup.SubGroupID, testUser2.GetID(), auth.UserInfo{})
+				_, err = group.ShareSubGroupWithTarget(rmng_context, testGroup.GroupID, subGroup.SubGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
 				Expect(err).To(BeNil())
 			}
 			sharingRequests, err := group.GetMySharingRequests(rmng_context2)
@@ -866,7 +943,7 @@ var _ = Describe("Assume Role Main", func() {
 
 		It("should reject with a diagnosable error instead of letting STS fail opaquely", func() {
 			for i := 1; i <= supportedGroupsPerSession; i++ {
-				extra, err := group.CreateGroupForUser(rmng_context, fmt.Sprintf("Overflow Group %d", i))
+				extra, err := group.CreateGroupForUserWithOptions(rmng_context, fmt.Sprintf("Overflow Group %d", i), nil)
 				Expect(err).To(BeNil())
 				Expect(extra).ToNot(BeNil())
 			}
@@ -969,7 +1046,12 @@ func groupPathParams(groupID, subgroupID string) map[string]string {
 	return pathParams
 }
 
+// GetResourceForAction lists the resources the policy allows the action on.
 func GetResourceForAction(policy string, action string) []string {
+	return resourcesFor(policy, "Allow", action)
+}
+
+func resourcesFor(policy, effect, action string) []string {
 	var policyDoc map[string]interface{}
 	err := json.Unmarshal([]byte(policy), &policyDoc)
 	if err != nil {
@@ -984,7 +1066,7 @@ func GetResourceForAction(policy string, action string) []string {
 	var resources []string
 	for _, stmt := range statements {
 		statement, ok := stmt.(map[string]interface{})
-		if !ok {
+		if !ok || statement["Effect"] != effect {
 			continue
 		}
 

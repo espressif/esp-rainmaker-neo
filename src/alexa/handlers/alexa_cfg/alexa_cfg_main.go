@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	alexa_skill "github.com/espressif/esp-rainmaker-neo/src/alexa"
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/clients"
@@ -150,7 +152,7 @@ func handleGetAlexaCfg(ctx context.Context) (events.APIGatewayProxyResponse, err
 	}
 
 	// Get skill ID
-	skillID, err := ssmutil.GetParameterWithCaching(ctx, alexa_skill.AlexaSSMSkillIDParam, true, false)
+	skillID, err := ssmutil.GetParameterEnvCached(ctx, alexa_skill.AlexaSSMSkillIDParam, true, false)
 	if err != nil {
 		rlog.Error(ctx).Err(err).Send()
 		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("Failed to get Alexa skill ID")), nil

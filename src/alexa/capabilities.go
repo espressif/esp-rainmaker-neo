@@ -107,7 +107,7 @@ func setLightModeParam(cookie map[string]interface{}, deviceParams map[string]in
 // confirms the previous command computes from the last report. The certification suite's sub-second
 // pacing can observe this; human pacing does not, as the firmware confirms within its report debounce.
 func publishDeviceParams(n *node.Node, userCtx *rmngctx.RmngContext, deviceName string, deviceParams map[string]interface{}) error {
-	return n.PublishToDeviceDesired(userCtx, map[string]interface{}{deviceName: deviceParams})
+	return n.SendParams(userCtx, map[string]interface{}{deviceName: deviceParams})
 }
 
 // CapabilityHandler defines the interface for handling different Alexa capabilities

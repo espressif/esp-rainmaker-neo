@@ -35,6 +35,7 @@ var nodeDetailsEvents = map[string]bool{
 // This is the core business logic shared between direct invocation and SQS modes
 func handlePublishInputEvent(ctx context.Context, event node.PublishInputEvent) error {
 	n := node.NewNode(event.ThingName)
+	n.SetCloudTransport(event.CloudTransport)
 	rmngCtx := rmngctx.NewRmngContextWithNode(ctx, n, event.ThingName)
 	responseData := node.NewDataToDevice(n)
 
@@ -61,8 +62,7 @@ func handlePublishInputEvent(ctx context.Context, event node.PublishInputEvent) 
 	var nodeDetails *node_details_db.NodeDetails
 	var nodeDetailsErr error
 	if needsNodeDetails {
-		nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-		nodeDetails, nodeDetailsErr = nodeDetailsDB.GetNodeDetails(event.ThingName)
+		nodeDetails, nodeDetailsErr = node.GetRecord(rmngCtx, event.ThingName)
 	}
 
 	// Process each event

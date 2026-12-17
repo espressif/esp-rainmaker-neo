@@ -7,7 +7,7 @@
 Owns the bridge's compute plane:
   - rmng-bridge-add-remove-child Lambda + IAM role + IoT invoke permission
   - cascade_delete and demote_cascade Lambdas (deployed under the NODE_LEFT_GROUP
-    and NODE_TYPE_CHANGED hook names)
+    and NODE_ROLES_CHANGED hook names)
   - Three IoT rules:
       bridge_from_cloud_rewrite_rule   (Rule A — children's from_cloud rewrite)
       bridge_unicast_rewrite_rule      (Rule B — children's unicast rewrite, topic(5) fix)
@@ -100,12 +100,21 @@ class RMNGBridgeCoreStack(Stack):
                     "dynamodb:PutItem",
                     "dynamodb:GetItem",
                     "dynamodb:Query",
+                    "dynamodb:UpdateItem",
                     "dynamodb:DeleteItem",
                 ],
                 resources=[
                     get_table_arn(TABLE_NAMES["GROUP_DEVICE_MAPPING"], region),
                     get_index_arn("GROUP_DEVICE_MAPPING_NODE_ID", region),
                 ],
+            )
+        )
+
+        # A group row written before rows carried roles gets them from the node record.
+        lambda_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:GetItem"],
+                resources=[get_table_arn(TABLE_NAMES["NODE_DETAILS"], region)],
             )
         )
 
@@ -313,7 +322,7 @@ class RMNGBridgeCoreStack(Stack):
         # cascade_delete: async-invoked by node.shadow_node when a bridge is
         # removed from its group or moved to a new group.
         # demote_cascade: async-invoked by the claim handler when a re-claim
-        # changes or clears a node's non-empty node_type; only a demoted
+        # drops a node's bridge role; only a demoted
         # bridge has children to delete.
         # ---------------------------------------------------------------
         cascade_delete_fn = self._create_cascade_lambda(
@@ -325,9 +334,7 @@ class RMNGBridgeCoreStack(Stack):
             common_resources, node_data_reset_fn_arn,
         )
 
-        # The node-register hook and the presence cascade run in-process, inside
-        # the callers that already hold the registration and disconnect events
-        # (src/bridge/hooks), so this stack deploys no Lambda for either.
+        disconnected_hook_fn = self._create_disconnected_hook_lambda(common_resources)
 
         # ---------------------------------------------------------------
         # CfnOutputs
@@ -335,11 +342,39 @@ class RMNGBridgeCoreStack(Stack):
         CfnOutput(self, "AddRemoveChildLambdaName", value=add_remove_child_fn.function_name)
         CfnOutput(self, "CascadeDeleteLambdaName", value=cascade_delete_fn.function_name)
         CfnOutput(self, "DemoteCascadeLambdaName", value=demote_cascade_fn.function_name)
+        CfnOutput(self, "NodeDisconnectedHookLambdaName", value=disconnected_hook_fn.function_name)
         CfnOutput(self, "RuleAName", value=BRIDGE_RESOURCES["RULE_FROM_CLOUD_REWRITE"])
         CfnOutput(self, "RuleBName", value=BRIDGE_RESOURCES["RULE_UNICAST_REWRITE"])
         CfnOutput(
             self, "BridgeToCloudRuleName",
             value=BRIDGE_RESOURCES["RULE_TO_CLOUD"],
+        )
+
+    def _create_disconnected_hook_lambda(self, common_resources):
+        """Marks a bridge's children offline: their rows name each child's shadow."""
+        region = self.region
+        role = create_base_lambda_role(self, "bridge_node_disconnected_hook", common_resources)
+        role.add_to_policy(iam.PolicyStatement(
+            actions=["dynamodb:Query"],
+            resources=[
+                get_table_arn(BRIDGE_RESOURCES["BRIDGE_CHILDREN_TABLE"], region),
+                get_table_arn(TABLE_NAMES["GROUP_DEVICE_MAPPING"], region),
+                get_index_arn("GROUP_DEVICE_MAPPING_NODE_ID", region),
+            ],
+        ))
+        # The bridge's current session, so a retry after it reconnected leaves the children alone.
+        role.add_to_policy(iam.PolicyStatement(
+            actions=["dynamodb:GetItem"],
+            resources=[get_table_arn(TABLE_NAMES["NODES_ONLINE"], region)],
+        ))
+        role.add_to_policy(iam.PolicyStatement(
+            actions=["iot:UpdateThingShadow"],
+            resources=[f"arn:aws:iot:{region}:{self.account}:thing/*"],
+        ))
+        return create_lambda_function(
+            self, "bridge_node_disconnected_hook", common_resources,
+            lambda_role=role,
+            aws_function_name=BRIDGE_RESOURCES["NODE_DISCONNECTED_HOOK_FUNCTION_NAME"],
         )
 
     def _create_cascade_lambda(self, fn_name, aws_function_name, common_resources, node_data_reset_fn_arn):
@@ -376,6 +411,13 @@ class RMNGBridgeCoreStack(Stack):
                     get_table_arn(TABLE_NAMES["GROUP_DEVICE_MAPPING"], region),
                     get_index_arn("GROUP_DEVICE_MAPPING_NODE_ID", region),
                 ],
+            )
+        )
+        # Legacy handling: removing a child row main wrote first reads the child's roles from its node record.
+        cascade_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:GetItem"],
+                resources=[get_table_arn(TABLE_NAMES["NODE_DETAILS"], region)],
             )
         )
         cascade_role.add_to_policy(

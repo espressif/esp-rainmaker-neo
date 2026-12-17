@@ -17,8 +17,8 @@
 ### `groups` (Index Overloading Pattern)
 | Field               | Type          | Purpose                                                                   |
 | ------------------- | ------------- | ------------------------------------------------------------------------- |
-| `cap_<name>`        | String (JSON) | Capability data (e.g. `cap_matter` with fabric_id, root_ca, ipk, CAT IDs) |
-| `capabilities`      | List          | e.g. `["matter"]` — main group only                                       |
+| `cap_<name>`        | String (JSON) | A transport's group data (e.g. `cap_matter` with fabric_id, root_ca, ipk, CAT IDs) |
+| `transports`        | List          | e.g. `["matter"]` — main group only: the transports enabled on the group. An entry written before it carries `capabilities`, read as a fallback ([Groups](../group.md#group-create)) |
 | `group_id` (PK)     | String        | Group identifier                                                          |
 | `group_name`        | String        | Display name                                                              |
 | `sub_group_id` (SK) | String        | `"NONE"` for main group, else subgroup ID                                 |
@@ -41,6 +41,9 @@
 | `group_id` (PK)                 | String | Group identifier                      |
 | `node_id` (SK)                  | String | Device identifier                     |
 | `subgrp1`, `subgrp2`, `subgrp3` | String | Optional subgroup memberships (max 3) |
+| `cloud_transport`               | String | How the cloud reaches the node, e.g. `mqtt` ([Node association](../node_assoc.md#group-node-row)) |
+| `transports`                    | List   | Every way the node can be reached, e.g. `["mqtt","matter"]` |
+| `transport_details`             | Map    | Per-transport data a module stored, e.g. `{"custom":{"endpoint_id":"..."}}` |
 
 **GSI:** `node_id` index for reverse lookup
 

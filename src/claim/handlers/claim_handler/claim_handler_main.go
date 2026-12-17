@@ -20,7 +20,8 @@ See docs/en/specs/assisted-claiming.md.
 package main
 
 import (
-	// Blank imports register each capability module's node-register hook from init().
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -29,23 +30,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"sync"
 	"time"
 
-	_ "github.com/espressif/esp-rainmaker-neo/src/bridge/hooks"
-	_ "github.com/espressif/esp-rainmaker-neo/src/controller/hooks"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
-	"github.com/espressif/esp-rainmaker-neo/src/awsutils/kmsutil"
-	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
 	"github.com/espressif/esp-rainmaker-neo/src/claim"
-	"github.com/espressif/esp-rainmaker-neo/src/claim/ca_bootstrap"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_id_reservation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/certissuer"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
@@ -89,27 +80,6 @@ func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 	return utils.APIGwRespJSON(status, body), nil
 }
 
-// resolveCaller returns the request context and the caller's ID. A non-zero
-// status means the request should be rejected with it. Shared by initiate and
-// verify: the caller dimension of the claim key is what keeps one caller's
-// claim from replacing the certificate on another caller's device.
-//
-// Variants that confer nothing still authenticate the caller.
-func resolveCaller(ctx context.Context, request events.APIGatewayProxyRequest, variant claim.Variant) (*rmngctx.RmngContext, string, int) {
-	if !variant.RequiresCaller() {
-		return rmngctx.NewRmngContextWithCtx(ctx, user.NewUser("")), "", 0
-	}
-
-	rctx := principal.FromAPIRequest(ctx, request)
-	if rctx == nil || rctx.GetAccessor() == nil || rctx.GetAccessor().GetID() == "" {
-		return nil, "", http.StatusUnauthorized
-	}
-	if _, ok := rctx.GetAccessor().(*user.User); !ok {
-		return nil, "", http.StatusUnauthorized
-	}
-	return rctx, rctx.GetID(), 0
-}
-
 // ----------------------------------------------------------------------------
 // initiate — assign a node ID to a device MAC address.
 // ----------------------------------------------------------------------------
@@ -124,9 +94,6 @@ type ClaimInitiateRequest struct {
 type ClaimInitiateResponse struct {
 	NodeID string `json:"node_id"`
 }
-
-// errQuotaExceeded is mapped to 403 by the caller.
-var errQuotaExceeded = errors.New("node quota exceeded")
 
 // initiate performs the claim and returns the response status and body. It
 // neither logs nor builds the API Gateway response, so handleRequest keeps a
@@ -146,7 +113,7 @@ func initiate(ctx context.Context, request events.APIGatewayProxyRequest) (int, 
 		return http.StatusMethodNotAllowed, utils.NewAPIStatus("Method not allowed"), nil
 	}
 
-	rctx, callerID, status := resolveCaller(ctx, request, variant)
+	rctx, callerID, status := claim.ResolveCaller(ctx, request, variant)
 	if status != 0 {
 		return status, utils.NewAPIStatus("Unauthorized"), nil
 	}
@@ -166,19 +133,9 @@ func initiate(ctx context.Context, request events.APIGatewayProxyRequest) (int, 
 		return http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err)), nil
 	}
 
-	// Scoped, not "*": initiate reserves and reads this one device's reservation
-	// (keyed by MAC) and counts this caller's quota (keyed by claimant).
-	if err := errors.Join(
-		rctx.SetAllow(utils.NodeAdminReserveID, key.MacAddr),
-		rctx.SetAllow(utils.NodeAdminGetReservation, key.MacAddr),
-		rctx.SetAllow(utils.NodeAdminCountReservations, key.ClaimantID),
-	); err != nil {
-		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to authorize request"), err
-	}
-
-	nodeID, created, err := reserveNodeID(rctx, variant, key)
+	nodeID, created, err := claim.Reserve(rctx, variant, key)
 	if err != nil {
-		if errors.Is(err, errQuotaExceeded) {
+		if errors.Is(err, claim.ErrQuotaExceeded) {
 			max, _ := claim.Quota(ctx, variant)
 			return http.StatusForbidden,
 				utils.NewAPIStatus(fmt.Sprintf("node quota reached (max %d)", max)), nil
@@ -192,55 +149,6 @@ func initiate(ctx context.Context, request events.APIGatewayProxyRequest) (int, 
 	return http.StatusOK, ClaimInitiateResponse{NodeID: nodeID}, nil
 }
 
-// reserveNodeID is a get-or-create against the reservation table. The bool
-// result reports whether a new reservation was created (201) or an existing
-// one returned (200).
-func reserveNodeID(rctx *rmngctx.RmngContext, variant claim.Variant, key claim.Key) (string, bool, error) {
-	db := node_id_reservation_db.NewNodeIDReservationsDB(rctx)
-
-	existing, err := db.GetReservation(key.MacAddr, key.ClaimantID)
-	if err != nil {
-		return "", false, err
-	}
-	if existing != nil {
-		// Idempotent repeat — never counts against quota, so re-provisioning
-		// an already-reserved device keeps working even at the limit.
-		return existing.NodeID, false, nil
-	}
-
-	if max, applies := claim.Quota(rctx, variant); applies {
-		count, err := db.CountReservationsForClaimant(key.ClaimantID)
-		if err != nil {
-			return "", false, err
-		}
-		if count >= max {
-			return "", false, errQuotaExceeded
-		}
-	}
-
-	nodeID, err := claim.GenerateNodeID()
-	if err != nil {
-		return "", false, err
-	}
-
-	entry := node_id_reservation_db.ReservationEntry{
-		MacAddr:    key.MacAddr,
-		ClaimantID: key.ClaimantID,
-		NodeID:     nodeID,
-	}
-	if err := db.CreateReservation(entry); err != nil {
-		// The create is conditional on the item not existing, so a concurrent
-		// request for the same key can win the race. Return that request's
-		// node ID rather than an error: both callers asked the same question
-		// and must get the same answer.
-		if winner, getErr := db.GetReservation(key.MacAddr, key.ClaimantID); getErr == nil && winner != nil {
-			return winner.NodeID, false, nil
-		}
-		return "", false, err
-	}
-	return nodeID, true, nil
-}
-
 // ----------------------------------------------------------------------------
 // verify — exchange a device CSR for a signed certificate and bind it.
 // ----------------------------------------------------------------------------
@@ -249,11 +157,6 @@ func reserveNodeID(rctx *rmngctx.RmngContext, variant claim.Variant, key claim.K
 // PEM form, so this generous cap rejects oversized input before it reaches the
 // parser (Req 3.1).
 const maxCSRPEMBytes = 8 * 1024
-
-// caIDEnv names the issuing-CA identifier recorded on each reservation. It is a
-// value, not an SSM parameter path — the CA material's parameter paths are
-// ca_bootstrap constants (ParamKeyArn / ParamCertPem / ParamConfig).
-const caIDEnv = "CLAIMING_CA_ID"
 
 // errNotClaimed is returned when the caller holds no reservation for the
 // requested device; mapped to 403.
@@ -266,7 +169,10 @@ type ClaimVerifyRequest struct {
 	MacAddr string `json:"mac_addr" validate:"required"`
 	CSR     string `json:"csr" validate:"required,startswith=-----BEGIN"`
 
-	// Unrestricted on purpose: under user_authenticated the claiming user declares capabilities, as an admin does on POST /v1/admin/nodes; a device_attested variant must derive them from the attestation.
+	// Unrestricted on purpose: under user_authenticated the claiming user declares services and roles, as an admin does on POST /v1/admin/nodes; a device_attested variant must derive them from the attestation.
+	Services []string `json:"services,omitempty" validate:"omitempty,dive,required"`
+	Roles    []string `json:"roles,omitempty" validate:"omitempty,dive,required"`
+	// Capabilities is accepted permanently: shipped firmware sends its services and roles under this one name.
 	Capabilities []string `json:"capabilities,omitempty" validate:"omitempty,dive,required"`
 }
 
@@ -288,7 +194,7 @@ func verify(ctx context.Context, request events.APIGatewayProxyRequest) (int, in
 		return http.StatusMethodNotAllowed, utils.NewAPIStatus("Method not allowed"), nil
 	}
 
-	rctx, callerID, status := resolveCaller(ctx, request, variant)
+	rctx, callerID, status := claim.ResolveCaller(ctx, request, variant)
 	if status != 0 {
 		return status, utils.NewAPIStatus("Unauthorized"), nil
 	}
@@ -338,12 +244,12 @@ func verify(ctx context.Context, request events.APIGatewayProxyRequest) (int, in
 		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to authorize request"), err
 	}
 
-	issuer, caID, err := buildIssuer(ctx)
+	issuer, caID, err := claim.BuildIssuer(ctx)
 	if err != nil {
 		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to issue certificate"), err
 	}
 
-	subject, validity, err := leafProfileDefaults(ctx)
+	subject, validity, err := claim.LeafProfileDefaults(ctx)
 	if err != nil {
 		return http.StatusInternalServerError, utils.NewAPIStatus("Claiming is misconfigured"), err
 	}
@@ -362,11 +268,11 @@ func verify(ctx context.Context, request events.APIGatewayProxyRequest) (int, in
 	// claim.ProvenanceTags.
 	tags := claim.ProvenanceTags(variant, callerID)
 
-	if err := bindCertificate(rctx, reservation.NodeID, result.CertPEM, req.Capabilities, tags, callerID); err != nil {
+	if err := bindCertificate(rctx, reservation.NodeID, result.CertPEM, node.RegistrationOf(req.Services, req.Roles, req.Capabilities), tags, callerID); err != nil {
 		// The certificate was signed but never bound, so it is not returned:
 		// handing back key material for an unbound Thing would leave the
 		// caller holding a credential the cloud does not recognize.
-		var unavailable *nodelifecycle.CapabilityUnavailableError
+		var unavailable *node.RoleUnavailableError
 		if errors.As(err, &unavailable) {
 			rlog.Warn(rctx).Err(err).Send()
 			return http.StatusBadRequest, utils.NewAPIStatus(unavailable.Error()), nil
@@ -419,81 +325,20 @@ func parseCSRPublicKey(csrPEM string) (*ecdsa.PublicKey, error) {
 // on a re-claim.
 //
 // Re-claim is the ordinary path here — a factory-erased device comes back and
-// asks again — so the replacement carries the claim's capabilities rather than
+// asks again — so the replacement carries the claim's services and roles rather than
 // silently reverting the node to the base policy, and re-stamps provenance so
 // the tags survive too.
-func bindCertificate(rctx *rmngctx.RmngContext, nodeID, certPEM string, capabilities, tags []string, adminID string) error {
-	err := node.ReplaceNodeInRmng(rctx, nodeID, certPEM, nil, tags, capabilities)
+func bindCertificate(rctx *rmngctx.RmngContext, nodeID, certPEM string, reg node.Registration, tags []string, adminID string) error {
+	err := node.ReplaceNodeInRmng(rctx, nodeID, certPEM, tags, reg)
 	if errors.Is(err, node.ErrNodeNotFound) {
 		// First claim only. Re-stamping on every re-claim would turn
 		// "registered at" into "last claimed at" and lose the date the node
 		// actually entered the fleet; the replacement certificate's own
 		// notBefore already records when it was re-issued.
 		firstTags := append(append([]string{}, tags...), claim.RegisteredAtTag(time.Now()))
-		_, err = node.RegisterNodeInRmng(rctx, certPEM, "", nil, firstTags, adminID, capabilities)
+		_, err = node.RegisterNodeInRmng(rctx, certPEM, "", nil, firstTags, adminID, reg)
 	}
 	return err
-}
-
-// caMaterial is resolved once per execution environment: the CA certificate
-// and key ARN do not change for the life of a deployment.
-var (
-	caOnce     sync.Once
-	caCertPEM  string
-	caKeyARN   string
-	caLoadErr  error
-	caIDCached string
-)
-
-// leafProfileDefaults resolves the operator-configured leaf subject and
-// validity from the certificate configuration (§3.9), set through the admin
-// config API and read from SSM at issuance. Both are optional: an unset subject
-// leaves the leaf with just its CN (the node ID), and a zero validity falls back
-// to certissuer.DeviceCertValidity. The read is cached, so a configuration
-// change takes effect on subsequent issuances without a redeploy.
-func leafProfileDefaults(ctx context.Context) (certissuer.Subject, time.Duration, error) {
-	cc, err := ca_bootstrap.LoadClaimingConfig(ctx, ca_bootstrap.ParamConfig, true)
-	if err != nil {
-		return certissuer.Subject{}, 0, err
-	}
-	var validity time.Duration
-	if cc.LeafValidityYears > 0 {
-		validity = time.Duration(cc.LeafValidityYears) * 365 * 24 * time.Hour
-	}
-	return cc.Subject, validity, nil
-}
-
-// buildIssuer is a package var so tests can supply an issuer without SSM or KMS.
-var buildIssuer = defaultBuildIssuer
-
-func defaultBuildIssuer(ctx context.Context) (certissuer.Issuer, string, error) {
-	caOnce.Do(func() {
-		if caKeyARN, caLoadErr = ssmutil.GetParameterWithCaching(ctx, ca_bootstrap.ParamKeyArn, false); caLoadErr != nil {
-			return
-		}
-		if caCertPEM, caLoadErr = ssmutil.GetParameterWithCaching(ctx, ca_bootstrap.ParamCertPem, false); caLoadErr != nil {
-			return
-		}
-		caIDCached = os.Getenv(caIDEnv)
-		if caIDCached == "" {
-			caIDCached = "claiming-ca"
-		}
-	})
-	if caLoadErr != nil {
-		return nil, "", caLoadErr
-	}
-
-	// The signer is built per request so the KMS calls carry this request's
-	// context; kmsutil caches the public key, so this costs no round trip.
-	signer, err := kmsutil.NewSigner(ctx, caKeyARN)
-	if err != nil {
-		return nil, "", err
-	}
-	issuer, err := certissuer.NewSigningIssuer(caCertPEM, signer)
-	if err != nil {
-		return nil, "", err
-	}
-	return issuer, caIDCached, nil
 }
 
 func main() {

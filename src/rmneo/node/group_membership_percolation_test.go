@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"os"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
@@ -67,13 +69,13 @@ var _ = Describe("Group membership percolation", func() {
 	})
 
 	It("emits an 'added' event to the notifications Lambda when a node joins a group", func() {
-		grp, err := group.CreateGroupForUser(ctx, "percolation-group")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "percolation-group", nil)
 		Expect(err).To(BeNil())
 
 		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
 		lambdaMock.InvokeCalls = nil
 
-		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nil)).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, group_node_db.MQTTNode)).To(BeNil())
 
 		events := membershipInvokes(notificationsFn)
 		Expect(events).To(HaveLen(1))
@@ -86,9 +88,9 @@ var _ = Describe("Group membership percolation", func() {
 	})
 
 	It("emits a 'removed' event to the notifications Lambda when a node leaves a group", func() {
-		grp, err := group.CreateGroupForUser(ctx, "percolation-group")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "percolation-group", nil)
 		Expect(err).To(BeNil())
-		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nil)).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, group_node_db.MQTTNode)).To(BeNil())
 
 		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
 		lambdaMock.InvokeCalls = nil
@@ -103,16 +105,16 @@ var _ = Describe("Group membership percolation", func() {
 	})
 
 	It("emits both removed(old) and added(new) when a node moves groups", func() {
-		oldGrp, err := group.CreateGroupForUser(ctx, "old-group")
+		oldGrp, err := group.CreateGroupForUserWithOptions(ctx, "old-group", nil)
 		Expect(err).To(BeNil())
-		newGrp, err := group.CreateGroupForUser(ctx, "new-group")
+		newGrp, err := group.CreateGroupForUserWithOptions(ctx, "new-group", nil)
 		Expect(err).To(BeNil())
-		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, oldGrp.GroupID, nil)).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, oldGrp.GroupID, group_node_db.MQTTNode)).To(BeNil())
 
 		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
 		lambdaMock.InvokeCalls = nil
 
-		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, newGrp.GroupID, nil)).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, newGrp.GroupID, group_node_db.MQTTNode)).To(BeNil())
 
 		events := membershipInvokes(notificationsFn)
 		Expect(events).To(HaveLen(2))

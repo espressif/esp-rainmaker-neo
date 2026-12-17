@@ -155,7 +155,7 @@ operations:
     action: send
     channel:
       $ref: "#/channels/childIndexedShadowUpdate"
-    summary: Bridge reports a child's online state on the core indexed shadow
+    summary: Bridge publishes a child's online state on the core indexed shadow
     description: |
       A child holds no MQTT connection of its own, so AWS IoT presence events
       never fire for it. Its user-facing online state comes from the bridge
@@ -165,7 +165,7 @@ operations:
       The cloud writes this topic too: when the **bridge** disconnects, every
       one of its children is marked `online: false`. There is no symmetric
       behaviour on connect — after reconnecting, the bridge must reconfirm each
-      child's reachability and re-report `online: true` itself.
+      child's reachability and publish `online: true` again itself.
 
 # ──────────────────────────────────────────────────────────────────────────────
 # CHANNELS
@@ -235,7 +235,7 @@ channels:
     description: |
       **[Cloud → Bridge]** A child's unicast parameter-control traffic,
       rewritten onto the bridge namespace. The bridge picks every child's
-      commands up with one wildcard subscription:
+      to-node messages up with one wildcard subscription:
       `rainmaker/bridges/{self}/children/+/user/+/params`.
 
       The wildcard over the shadow-name segment is deliberate: a child's unicast
@@ -311,8 +311,8 @@ channels:
       is where a child's `online` flag lives, because AWS IoT presence never
       fires for a child.
 
-      After reconnecting, a bridge must reconfirm each child and re-report
-      `online: true` per child; nothing restores it automatically. That is a
+      After reconnecting, a bridge must reconfirm each child and publish
+      `online: true` again per child; nothing restores it automatically. That is a
       burst proportional to the number of children, so spread the publishes
       rather than sending them back to back. Payload schema is the core
       `indexedShadowUpdateMessage` (`MQTT_Node.yaml`).
@@ -563,7 +563,7 @@ components:
         Identical to the core `namedShadowUpdateMessage` (`MQTT_Node.yaml`) —
         refer to it for the `state.reported.params` payload and its examples.
         For a child, the bridge
-        sets `online` from protocol-side reachability, and reports the child's
+        sets `online` from protocol-side reachability, and publishes the child's
         own `ncfg_ver` (the SHA-256 of that child's config, emitted once the
         cloud acknowledges its `setNodeConfig`), never the bridge's.
       payload:
@@ -580,7 +580,7 @@ components:
         $ref: "#/components/schemas/passthroughPayload"
       examples:
         - name: Child online
-          summary: Bridge reports a child reachable on the protocol side
+          summary: Bridge marks a child reachable on the protocol side
           payload:
             state:
               reported:

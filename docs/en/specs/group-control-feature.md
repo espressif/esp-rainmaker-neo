@@ -4,15 +4,15 @@
 
 This document describes the design for simultaneous control of multiple devices
 through a single MQTT publish from the phone app. The feature allows a user to
-define a **control group** (e.g., "first floor lights") and send one command
+define a **control group** (e.g., "first floor lights") and send one control message
 that all devices in that group receive and act on concurrently.
 
 The design maps control groups onto the existing **subgroup** abstraction. No
 new data model is introduced. The primary changes are: a new MQTT topic
-namespace for group commands, a single additional statement in the device IoT
+namespace for group control messages, a single additional statement in the device IoT
 policy, and a lightweight AWS IoT Thing attribute set on group join/leave.
 
-Group control commands are **addressed by device type** rather than by device
+Group control messages are **addressed by device type** rather than by device
 name. A single broadcast carries an envelope keyed by device type
 (e.g., `esp.device.light`); each receiving node applies the payload only to
 its own devices whose type matches one of the top-level keys.
@@ -33,7 +33,7 @@ its own devices whose type matches one of the top-level keys.
 
 ### 2.2 Individual Device Control Topic
 
-The phone app sends commands to a single device on the topic (referred to as
+The phone app sends to-node messages to a single device on the topic (referred to as
 the **unicast topic** throughout this document):
 
 ```
@@ -65,7 +65,7 @@ every device in the group:
 
 ```
 # Unicast — full group access
-arn:aws:iot:<region>:<account>:topic/rainmaker/nodes/*/user/params-<groupID>*/*
+arn:aws:iot:<region>:<account>:topic/rainmaker*nodes/*/user/params-<groupID>*/*
 ```
 
 For users with **subgroup-only access**, the unicast pattern is scoped to
@@ -74,7 +74,7 @@ subgroup:
 
 ```
 # Unicast — subgroup-only access
-arn:aws:iot:<region>:<account>:topic/rainmaker/nodes/*/user/params-<groupID>*<sgID>*/*
+arn:aws:iot:<region>:<account>:topic/rainmaker*nodes/*/user/params-<groupID>*<sgID>*/*
 ```
 
 Group control topics use a separate path namespace under
@@ -83,8 +83,8 @@ their own IAM resource patterns — see Section 3.2.
 
 Because these resources are emitted **per group**, the policy grows with the
 caller's group count and is bounded by STS's 2048-character session-policy
-limit. Each full-access group costs 4 resources and each shared subgroup 3,
-which caps a user at roughly 4 groups per session. Adding a per-group resource
+limit. Each full-access group and each shared subgroup costs 3 resources,
+which caps a user at 5 full-access groups per session. Adding a per-group resource
 pattern here therefore lowers that ceiling for every user — see
 [group.md](group.md#capacity-limits).
 
@@ -137,7 +137,7 @@ from params topics:
 # Group-level broadcast (targets ALL devices in the group)
 rainmaker/nodes/groups/<groupID>/control
 
-# Subgroup-level command (targets all devices in one specific subgroup)
+# Subgroup-level control message (targets all devices in one specific subgroup)
 rainmaker/nodes/groups/<groupID>/subgroups/<sgID>/control
 ```
 
@@ -162,7 +162,7 @@ all of a device's subgroups simultaneously. One subgroup control topic exists
 per subgroup; a device in multiple subgroups subscribes to each one
 independently.
 
-### 3.2 Phone App: Publishing a Group Command
+### 3.2 Phone App: Publishing a Group Control Message
 
 The phone app publishes **once** to the appropriate group control topic. All
 devices subscribed to that topic receive the message simultaneously via AWS IoT
@@ -196,10 +196,10 @@ ignored.
 Examples:
 
 ```
-# Send a command to all devices in the group (broadcast)
+# Send a control message to all devices in the group (broadcast)
 rainmaker/nodes/groups/grp1/control
 
-# Send a command to all devices in subgroup sgX only
+# Send a control message to all devices in subgroup sgX only
 rainmaker/nodes/groups/grp1/subgroups/sgX/control
 ```
 
@@ -210,16 +210,15 @@ session policy cover only the unicast topic and do **not** match the new group
 control namespace. New publish-scope patterns must be added:
 
 ```
-# Full group access — both group-level and any subgroup
-arn:aws:iot:<region>:<account>:topic/rainmaker/nodes/groups/<groupID>/control
-arn:aws:iot:<region>:<account>:topic/rainmaker/nodes/groups/<groupID>/subgroups/*/control
+# Full group access — both group-level and any subgroup, in one resource to spare the session policy's size cap
+arn:aws:iot:<region>:<account>:topic/rainmaker/nodes/groups/<groupID>/*control
 
 # Subgroup-only access
 arn:aws:iot:<region>:<account>:topic/rainmaker/nodes/groups/<groupID>/subgroups/<sgID>/control
 ```
 
-The single-segment wildcard above is the IAM `*` wildcard used in IoT topic
-ARNs — it matches any character sequence including `/`, which is why the
+The `*` above is the IAM wildcard, not an MQTT one: in an IoT topic ARN it
+matches any character sequence including `/`, which is why the
 broadest "full group access" pattern can use one ARN per resource type. For
 subgroup-only access, no wildcard is needed because the exact subgroup ID is
 known.
@@ -281,7 +280,7 @@ carries no size or policy-count concern however many groups exist.
 > **This does not extend to the user side.** The *user* session policy issued by
 > `POST /v1/assumed-roles` is built per caller and enumerates ARNs per accessible
 > group, so it grows with group count and is bounded by STS's 2048-character
-> limit. That bound is a real product limit — roughly 4 groups per user — and is
+> limit. That bound is a real product limit — 5 full-access groups per user — and is
 > specified in [group.md](group.md#capacity-limits) and
 > [user_auth.md](user_auth.md#33-mqtt-mode-session-policy). Any new per-group ARN
 > added to the user policy lowers that ceiling for every user.
@@ -367,6 +366,56 @@ side.
 
 ---
 
+### 3.6 Members on a plugin transport
+
+A node on a [plugin transport](node_params_messaging.md#transports), a Sidewalk
+radio for one, holds no MQTT session of its own, so the broadcast never reaches
+it. A plugin that installs group control rules gets
+`<transport>_group_control_rule` and `<transport>_subgroup_control_rule` on the
+two control topics, projecting `timestamp() as sent_at` and the transport as a
+constant. Their action, core's `rmng-group-control` Lambda, closes the gap:
+
+1. It drops an event whose transport is a built-in or not a valid plugin name.
+2. It lists the group's rows, one query, and keeps the members whose row's `cloud_transport` is
+   the rule's transport; for a subgroup control message, only that subgroup's. A group
+   with no such member costs that one read and nothing else.
+3. Through the transport's `SendGroupControl`, it hands each kept member the
+   control message as published, asynchronously, to the plugin's to-node Lambda
+   `rmng-<transport>-to-node`, on the member's topic
+   `rainmaker_<transport>/nodes/<id>/user/<shadow>/params`, with the member's row
+   and the time the group control message was published. It reads no member
+   record.
+4. The plugin's to-node Lambda takes the carried row instead of reading it, since
+   only core invokes the Lambda directly, and runs the age, cloud transport and
+   shadow checks as for a unicast write. It reads the member's record as for any
+   write, and turns the device-type-addressed
+   message into the member's own parameter write, the same mapping the firmware
+   of a direct node makes for itself: `{"esp.device.light": {"params":
+   {"esp.param.power": true}}}` becomes `{"Light": {"Power": true}}` for a node
+   whose `Light` is an `esp.device.light`. A member with no stored config, or no
+   device of an addressed type, is skipped there.
+
+So a member costs one record read, in the plugin, and a plugin implements
+unicast plus that one derivation (`config.NodeCfg.ParamsForControl`). A
+deployment with no plugin that installs these rules has no rule on the control
+topics.
+
+Direct nodes are untouched: they hear the broadcast at the same moment, as
+before. A plugin member gives up simultaneity, since each write is sent in
+turn, and the per-member write is subject to the plugin's own staleness check.
+A hand-over that fails is tried again for that member only, up to three times in
+the same invocation, and then logged; the control message itself is not retried,
+so members already reached are not sent it twice. A repeated write carries the
+same time sent, which the plugin treats as the same message.
+
+TODO: change this design. Every group or subgroup control message costs, per plugin with group control, a rule action, an `rmng-group-control` invocation and a `Query` page, even in a group with none of that plugin's nodes. A group with no plugin node should cost nothing, for example by the app publishing plugin control on its own topic.
+
+### 3.7 Pure Matter members
+
+A pure Matter node (`cloud_transport` `matter_bridge`) holds no MQTT session of its own, so group control and unicast writes do not reach it yet.
+
+TODO: a device in the group with the `matter_bridge` role hears the group control topics and `rainmaker_matter_bridge/groups/<groupID>/nodes/<nodeID>/user/<shadow>/params`, and sends the command over the local Matter network.
+
 ## 4. Lifecycle
 
 ### 4.1 Device Joins a Group
@@ -449,7 +498,7 @@ first, clearing each device's `group_id` Thing attribute and pushing
 When a membership change occurs while the device is offline:
 
 1. The `getGroupInfo` push publishes to `from_cloud` with QoS 1. AWS IoT Core
-   will queue the message for delivery when the device reconnects (subject to
+   will queue the message until the device reconnects (subject to
    the configured message queue limits).
 2. If the queued message expires before the device reconnects, the device
    recovers via its startup `getGroupInfo` request (step 4 of the startup
@@ -470,7 +519,7 @@ groupID. The policy statement resolves to
 subscribe to another home's group control topics because its `group_id`
 attribute does not contain that home's groupID.
 
-### 5.2 Unicast command isolation (enforced at IoT policy layer)
+### 5.2 Unicast to-node isolation (enforced at IoT policy layer)
 
 Unicast topics have the form `nodes/<nodeID>/user/*`. The second policy
 statement (existing) uses `${iot:Connection.Thing.ThingName}`, which resolves
@@ -506,10 +555,9 @@ The IAM session policy generated at assume-role time restricts which group
 control topics a user can publish to. With the new IAM resource patterns
 (Section 3.2):
 
-- A user with **full group access** to `grp1` gets resources covering both
-  `topic/rainmaker/nodes/groups/grp1/control` and
-  `topic/rainmaker/nodes/groups/grp1/subgroups/*/control`. They can publish to
-  the group broadcast and any subgroup.
+- A user with **full group access** to `grp1` gets
+  `topic/rainmaker/nodes/groups/grp1/*control`. They can publish to the group
+  broadcast and any subgroup.
 - A user with **subgroup-only access** to `sgX` within `grp1` gets only
   `topic/rainmaker/nodes/groups/grp1/subgroups/sgX/control`. They cannot
   publish on the group-level broadcast topic, and they cannot publish on a
@@ -560,14 +608,14 @@ The following components require **no modification**:
 ## 8. Topic Reference Summary
 
 ```
-# Unicast (individual device command — existing, unchanged; device-name keyed payload)
+# Unicast (individual device to-node message — existing, unchanged; device-name keyed payload)
 rainmaker/nodes/<nodeID>/user/params-<groupID>[-<sg1>-<sg2>-<sg3>]/params
   └─ subgroups sorted alphabetically, all subgroups combined in one topic
 
 # Group broadcast (all devices in the group; device-type keyed payload)
 rainmaker/nodes/groups/<groupID>/control
 
-# Subgroup command (all devices in one specific subgroup; device-type keyed payload)
+# Subgroup control message (all devices in one specific subgroup; device-type keyed payload)
 rainmaker/nodes/groups/<groupID>/subgroups/<sgID>/control
   └─ one topic per subgroup, NOT a combined topic
 

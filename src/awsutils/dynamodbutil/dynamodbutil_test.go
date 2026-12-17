@@ -9,6 +9,7 @@ import (
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/dynamodbutil"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -58,6 +59,6 @@ func rowsOf(m *mock.DynamoDBMock) *dynamodbutil.Table[row] {
 	})
 }
 
-func singlesOf(m *mock.DynamoDBMock) *dynamodbutil.Table[single] {
+func singlesOf(m awscommon.DynamoDBClientInterface) *dynamodbutil.Table[single] {
 	return dynamodbutil.NewTable[single](m, dynamodbutil.Schema{Name: singleTable, HashKey: "id"})
 }

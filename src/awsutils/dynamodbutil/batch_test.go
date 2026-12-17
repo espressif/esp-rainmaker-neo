@@ -15,6 +15,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -64,6 +65,14 @@ var _ = Describe("Batches", func() {
 		for i, op := range operations {
 			Expect(op.Details).To(Equal(items[i].ID+":"), "write %d out of input order", i)
 		}
+	})
+
+	It("BatchPut with Sequential stops at the first chunk refused, so nothing after it is written", func() {
+		refusing := &refusingBatchWrite{DynamoDBMock: m, refuseCall: 2}
+		items := makeSingles(60)
+		Expect(singlesOf(refusing).BatchPut(ctx, items, dynamodbutil.BatchWriteOpts{Sequential: true})).To(MatchError(errRefused))
+		Expect(refusing.calls).To(Equal(2))
+		Expect(singles.Scan(ctx)).To(HaveField("Items", ConsistOf(items[:25])))
 	})
 
 	It("BatchPut retries items the service returns as unprocessed", func() {
@@ -177,3 +186,19 @@ var _ = Describe("Batches", func() {
 		Expect(got).To(BeEmpty())
 	})
 })
+
+var errRefused = errors.New("refused")
+
+// refusingBatchWrite fails the refuseCall-th batch write, counted from 1.
+type refusingBatchWrite struct {
+	*mock.DynamoDBMock
+	refuseCall, calls int
+}
+
+func (r *refusingBatchWrite) BatchWriteItem(ctx context.Context, in *dynamodb.BatchWriteItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error) {
+	r.calls++
+	if r.calls == r.refuseCall {
+		return nil, errRefused
+	}
+	return r.DynamoDBMock.BatchWriteItem(ctx, in, optFns...)
+}

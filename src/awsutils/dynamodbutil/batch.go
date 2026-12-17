@@ -57,7 +57,7 @@ func (t *Table[T]) BatchGet(ctx context.Context, keys []Key, opts ...ReadOpts) (
 		return nil, t.wrap("batch get", err)
 	}
 	chunks := slices.Collect(slices.Chunk(keys, batchGetLimit))
-	results, err := parallel.ProcessParallelErr(ctx, chunks, func(ctx context.Context, chunk []Key) ([]T, error) {
+	results, _, _, err := parallel.ProcessParallel(ctx, chunks, func(ctx context.Context, chunk []Key) ([]T, error) {
 		rows, err := t.getChunk(ctx, req, chunk)
 		if err != nil {
 			return nil, err
@@ -107,14 +107,18 @@ func (t *Table[T]) BatchDelete(ctx context.Context, keys []Key, opts ...BatchWri
 }
 
 func (t *Table[T]) writeAll(ctx context.Context, reqs []types.WriteRequest, o BatchWriteOpts) error {
-	var limit uint = batchConcurrency
-	if o.Sequential {
-		limit = 1
-	}
 	chunks := slices.Collect(slices.Chunk(reqs, batchWriteLimit))
-	_, err := parallel.ProcessParallelErr(ctx, chunks, func(ctx context.Context, chunk []types.WriteRequest) (struct{}, error) {
+	if o.Sequential {
+		for _, chunk := range chunks {
+			if err := t.writeChunk(ctx, chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, _, _, err := parallel.ProcessParallel(ctx, chunks, func(ctx context.Context, chunk []types.WriteRequest) (struct{}, error) {
 		return struct{}{}, t.writeChunk(ctx, chunk)
-	}, parallel.ParallelOptions{MaxRoutines: limit})
+	}, parallel.ParallelOptions{MaxRoutines: batchConcurrency})
 	return err
 }
 

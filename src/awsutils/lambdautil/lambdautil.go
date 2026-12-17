@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
@@ -33,35 +32,20 @@ func InvokeAsync(ctx context.Context, functionName string, payload interface{}) 
 	return err
 }
 
-// InvokeSync invokes the named Lambda synchronously (RequestResponse) and returns
-// an error if the invocation or the function itself failed. A
-// ResourceNotFoundException — the function is not deployed — is treated as a no-op
-// and returns nil, so callers can invoke optional hooks provided by a
-// separately-deployed stack without knowing whether that stack exists.
-// InvokeSync invokes functionName synchronously and returns its response
-// payload. A not-yet-deployed function is treated as a no-op: (nil, nil). A
-// function error is surfaced as an error.
-func InvokeSync(ctx context.Context, functionName string, payload interface{}) ([]byte, error) {
-	payloadBytes, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
+// IsNotDeployed reports an invoke of a function that does not exist, which a caller of an optional hook treats as a no-op.
+func IsNotDeployed(err error) bool {
+	var notFound *types.ResourceNotFoundException
+	return errors.As(err, &notFound)
+}
 
-	lambdaClient := awscommon.GetLambdaClient()
-	out, err := lambdaClient.Invoke(ctx, &lambda.InvokeInput{
+// IsDeployed reports whether functionName exists, by a DryRun invoke that runs nothing, so it needs only the caller's lambda:InvokeFunction grant.
+func IsDeployed(ctx context.Context, functionName string) (bool, error) {
+	_, err := awscommon.GetLambdaClient().Invoke(ctx, &lambda.InvokeInput{
 		FunctionName:   aws.String(functionName),
-		InvocationType: types.InvocationTypeRequestResponse,
-		Payload:        payloadBytes,
+		InvocationType: types.InvocationTypeDryRun,
 	})
-	if err != nil {
-		var notFound *types.ResourceNotFoundException
-		if errors.As(err, &notFound) {
-			return nil, nil
-		}
-		return nil, err
+	if IsNotDeployed(err) {
+		return false, nil
 	}
-	if out.FunctionError != nil {
-		return nil, fmt.Errorf("lambda %q returned a function error: %s", functionName, string(out.Payload))
-	}
-	return out.Payload, nil
+	return err == nil, err
 }

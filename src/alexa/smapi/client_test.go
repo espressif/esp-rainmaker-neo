@@ -183,7 +183,7 @@ var _ = Describe("SMAPI client", func() {
 		const mockBase = "https://mock.example.com/prod"
 
 		BeforeEach(func() {
-			Expect(ssmutil.StoreParameter(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"mock-key","lwa_client_id":"itest-cid"}`)).To(Succeed())
+			Expect(ssmutil.StoreParameterSecure(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"mock-key","lwa_client_id":"itest-cid"}`)).To(Succeed())
 			testmock.Reset()
 		})
 

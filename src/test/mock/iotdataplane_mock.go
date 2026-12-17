@@ -44,6 +44,8 @@ type IoTDataPlaneMock struct {
 	PublishCalls []iotdataplane.PublishInput
 	// GetThingShadowCalls stores the thing name of every GetThingShadow call, found or not
 	GetThingShadowCalls []string
+	// UpdateThingShadowCalls stores the parameters of UpdateThingShadow calls
+	UpdateThingShadowCalls []iotdataplane.UpdateThingShadowInput
 }
 
 // NewIoTDataPlaneMock creates a new IoTDataPlaneMock
@@ -82,6 +84,7 @@ func (m *IoTDataPlaneMock) GetNamedShadowNames(thingName string) []string {
 func (m *IoTDataPlaneMock) UpdateThingShadow(ctx context.Context, params *iotdataplane.UpdateThingShadowInput, optFns ...func(*iotdataplane.Options)) (*iotdataplane.UpdateThingShadowOutput, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.UpdateThingShadowCalls = append(m.UpdateThingShadowCalls, *params)
 
 	thingName := *params.ThingName
 	shadowName := *params.ShadowName

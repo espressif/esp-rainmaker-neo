@@ -9,19 +9,24 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
-
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	dynamodb_types "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/auth"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
+	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -152,7 +157,7 @@ var _ = Describe("ConfigService", func() {
 			ownerUser.Permissions.SetAllow(utils.GroupCreate.String(), "*")
 			ownerCtx := rmngctx.NewRmngContext(ownerUser)
 
-			createdGroup, err := group.CreateGroupForUser(ownerCtx, "Test Group")
+			createdGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Test Group", nil)
 			Expect(err).To(BeNil())
 			groupID := createdGroup.GroupID
 
@@ -193,7 +198,7 @@ var _ = Describe("ConfigService", func() {
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to node config"))
 
 			// Create a group first
-			createdGroup, err := group.CreateGroupForUser(ownerCtx, "Test Group")
+			createdGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Test Group", nil)
 			Expect(err).To(BeNil())
 			Expect(createdGroup).ToNot(BeNil())
 			groupID := createdGroup.GroupID
@@ -203,7 +208,7 @@ var _ = Describe("ConfigService", func() {
 
 			// Share group with shared user
 			ownerUser.Permissions.SetAllow(utils.GroupShare.String(), groupID)
-			_, err = group.ShareGroup(ownerCtx, groupID, "shared-user", utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err = group.ShareGroupWithTarget(ownerCtx, groupID, group.ShareTarget{UserID: "shared-user"}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			// Accept sharing request
@@ -263,7 +268,7 @@ var _ = Describe("ConfigService", func() {
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to node config"))
 
 			// Create a group first
-			createdGroup, err := group.CreateGroupForUser(ownerCtx, "Test Group")
+			createdGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Test Group", nil)
 			Expect(err).To(BeNil())
 			Expect(createdGroup).ToNot(BeNil())
 			groupID := createdGroup.GroupID
@@ -281,7 +286,7 @@ var _ = Describe("ConfigService", func() {
 
 			// Share subgroup with shared user
 			ownerUser.Permissions.SetAllow(utils.GroupShare.String(), groupID)
-			_, err = group.ShareSubGroup(ownerCtx, groupID, subgroupID, "shared-user", auth.UserInfo{})
+			_, err = group.ShareSubGroupWithTarget(ownerCtx, groupID, subgroupID, group.ShareTarget{UserID: "shared-user"}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			// Accept sharing request
@@ -434,10 +439,10 @@ var _ = Describe("ConfigService", func() {
 		}
 
 		It("should write config for a pure Matter node and read it back", func() {
-			test_utils.ManuallyAddNodeToGroupWithCapabilities(rmngCtx.Context, testGroupID, testNodeID, group.MatterCapabilityName)
+			test_utils.ManuallyAddLegacyNodeToGroup(rmngCtx.Context, testGroupID, testNodeID, transport.TransportMatter)
 
 			cfg := validMatterConfig()
-			err := configService.Put(rmngCtx, testNodeID, cfg)
+			err := configService.Put(rmngCtx, testNodeID, cfg, onRow(rmngCtx, testGroupID, testNodeID))
 			Expect(err).To(BeNil())
 
 			data, err := configService.Get(rmngCtx, testNodeID)
@@ -445,35 +450,28 @@ var _ = Describe("ConfigService", func() {
 			Expect(data).To(Equal(cfg))
 		})
 
-		It("should reject a RainMaker node (rmng capability)", func() {
-			test_utils.ManuallyAddNodeToGroupWithCapabilities(rmngCtx.Context, testGroupID, testNodeID, group.NodeCapabilityRMNG)
+		It("should reject a hybrid rmng+matter node", func() {
+			test_utils.ManuallyAddLegacyNodeToGroup(rmngCtx.Context, testGroupID, testNodeID, transport.TransportMatter, "rmng")
 
-			err := configService.Put(rmngCtx, testNodeID, validMatterConfig())
+			err := configService.Put(rmngCtx, testNodeID, validMatterConfig(), onRow(rmngCtx, testGroupID, testNodeID))
 			Expect(err).To(HaveOccurred())
-			Expect(errors.Is(err, config.ErrNotPureMatter)).To(BeTrue())
+			Expect(errors.Is(err, config.ErrConfigNotWritable)).To(BeTrue())
 		})
 
-		It("should reject a hybrid rmng+matter node", func() {
-			test_utils.ManuallyAddNodeToGroupWithCapabilities(rmngCtx.Context, testGroupID, testNodeID, group.MatterCapabilityName, group.NodeCapabilityRMNG)
+		It("should write config for an untagged row whose id looks like a Matter node id, as GET groups reads it", func() {
+			const untagged = "0123456789abcdef"
+			test_utils.ManuallyAddLegacyNodeToGroup(rmngCtx.Context, testGroupID, untagged)
+			rmngCtx.SetAllow(utils.NodeAll, untagged)
 
-			err := configService.Put(rmngCtx, testNodeID, validMatterConfig())
-			Expect(err).To(HaveOccurred())
-			Expect(errors.Is(err, config.ErrNotPureMatter)).To(BeTrue())
+			Expect(configService.Put(rmngCtx, untagged, validMatterConfig(), onRow(rmngCtx, testGroupID, untagged))).To(Succeed())
 		})
 
 		It("should reject a node that is not in any group", func() {
-			err := configService.Put(rmngCtx, testNodeID, validMatterConfig())
-			Expect(err).To(HaveOccurred())
-			Expect(errors.Is(err, config.ErrNotPureMatter)).To(BeTrue())
-		})
-
-		It("should reject a user without node access", func() {
-			test_utils.ManuallyAddNodeToGroupWithCapabilities(rmngCtx.Context, testGroupID, testNodeID, group.MatterCapabilityName)
-
-			unauthorizedCtx := rmngctx.NewRmngContext(user.NewUser("other-user-id"))
-			err := configService.Put(unauthorizedCtx, testNodeID, validMatterConfig())
+			Expect(configService.Put(rmngCtx, testNodeID, validMatterConfig(), onRow(rmngCtx, testGroupID, testNodeID))).To(HaveOccurred())
+			_, err := configService.Get(rmngCtx, testNodeID)
 			Expect(err).To(HaveOccurred())
 		})
+
 	})
 
 	Describe("Delete", func() {
@@ -518,44 +516,6 @@ var _ = Describe("ConfigService", func() {
 
 			_, err := configService.SetNodeConfig(userCtx, testConfig)
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("only nodes can set their own config"))
-		})
-	})
-
-	Describe("DeleteNodeConfig", func() {
-		It("should allow node to delete its own config", func() {
-			nodeCtx := rmngctx.NewRmngContext(node.NewNode(testNodeID))
-			configService := config.NewConfigService()
-
-			// First set some config
-			testConfig := map[string]interface{}{
-				"device": map[string]interface{}{
-					"name": "Test Device",
-					"type": "switch",
-				},
-			}
-
-			_, err := configService.SetNodeConfig(nodeCtx, testConfig)
-			Expect(err).To(BeNil())
-
-			// Now delete the config
-			err = configService.DeleteNodeConfig(nodeCtx)
-			Expect(err).To(BeNil())
-
-			// Verify the config was deleted
-			data, err := configService.Get(rmngCtx, testNodeID)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("Node has no config"))
-			Expect(data).To(BeNil())
-		})
-
-		It("should not allow user to delete node config", func() {
-			userCtx := rmngctx.NewRmngContext(user.NewUser("test-user"))
-			configService := config.NewConfigService()
-
-			err := configService.DeleteNodeConfig(userCtx)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("only nodes can delete their own config"))
 		})
 	})
 
@@ -633,7 +593,8 @@ var _ = Describe("ConfigService", func() {
 			nodeCtx := rmngctx.NewRmngContext(node.NewNode(testNodeID))
 			configService := config.NewConfigService()
 
-			Expect(configService.SetNodeConfig(nodeCtx, cfgDoc())).To(BeNil())
+			_, err := configService.SetNodeConfig(nodeCtx, cfgDoc())
+			Expect(err).To(BeNil())
 
 			data, err := configService.Get(rmngCtx, testNodeID)
 			Expect(err).To(BeNil())
@@ -641,3 +602,144 @@ var _ = Describe("ConfigService", func() {
 		})
 	})
 })
+
+var _ = Describe("ConfigService.Put on the request's group", func() {
+	const (
+		testGroupID  = "test-group-id"
+		testNodeID   = "test-node-id"
+		pluginNodeID = "plugin-node-c3d4e5"
+	)
+	var (
+		configService *config.ConfigService
+		testUser      *user.User
+		rmngCtx       *rmngctx.RmngContext
+		lambdaMock    *mock.LambdaMock
+	)
+	doc := func() map[string]interface{} {
+		return map[string]interface{}{"devices": []interface{}{}, "info": map[string]interface{}{"fw_version": "1.0"}}
+	}
+	// swapDynamoDB routes DynamoDB calls through wrap until the spec ends.
+	swapDynamoDB := func(wrap func(awscommon.DynamoDBClientInterface) awscommon.DynamoDBClientInterface) {
+		original := awscommon.GetDynamoDBClient()
+		awscommon.SetDynamoDBClient(wrap(original))
+		DeferCleanup(func() { awscommon.SetDynamoDBClient(original) })
+	}
+	pluginNode := func(nodeID string) {
+		sys := rmngctx.NewRmngContext(utils.NewSystemActor())
+		Expect(node_details_db.NewNodeDetailsDB(sys).ClaimForCloudTransportAsRead(nodeID, "fake", nil)).To(Succeed())
+		Expect(group_node_db.NewGroupNodeDB(sys).AddNode(testGroupID, nodeID, group_node_db.PluginNode("fake", false), nil)).To(Succeed())
+		testUser.Permissions.SetAllow(utils.NodeGet.String(), nodeID)
+		testUser.Permissions.SetAllow(utils.NodePutConfig.String(), nodeID)
+		testUser.Permissions.SetAllow(utils.GroupWriteNodeConfigParams.String(), testGroupID)
+	}
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		service.Initialize()
+		DeferCleanup(test_utils.UseTransports(test_utils.FakeTransport{NoFromCloud: true, UserWrites: transport.UserDirectWrite{Config: true, Params: true}, Subscribed: []transport.Hook{transport.HookNodeConfigUploaded}}))
+		configService = config.NewConfigService()
+		testUser = user.NewUser("test-user-id")
+		testUser.Permissions.SetAllow(utils.NodeGet.String(), testNodeID)
+		testUser.Permissions.SetAllow(utils.NodePutConfig.String(), testNodeID)
+		testUser.Permissions.SetAllow(utils.GroupGet.String(), testGroupID)
+		rmngCtx = rmngctx.NewRmngContext(testUser)
+		lambdaMock = awscommon.GetLambdaClient().(*mock.LambdaMock)
+		lambdaMock.InvokeCalls = nil
+	})
+
+	It("writes a pure Matter node's config on the attached row, reading nothing", func() {
+		test_utils.ManuallyAddNodeToGroupWithTransports(rmngCtx.Context, testGroupID, testNodeID, transport.TransportMatter)
+		row := onRow(rmngCtx, testGroupID, testNodeID)
+		db := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+		db.ProfileReset()
+
+		Expect(configService.Put(rmngCtx, testNodeID, doc(), row)).To(Succeed())
+
+		profile := db.ProfileGet()
+		reads, writes := profile.TotalCounts()
+		Expect(reads).To(BeZero())
+		Expect(writes).To(Equal(1))
+		data, err := configService.Get(rmngCtx, testNodeID)
+		Expect(err).To(BeNil())
+		Expect(data).To(Equal(doc()))
+		Expect(lambdaMock.InvokeCalls).To(BeEmpty(), "a pure Matter node has no owner to hook")
+	})
+
+	It("writes a plugin node's config and fires its plugin's hook, reading nothing", func() {
+		pluginNode(pluginNodeID)
+		row := onRow(rmngCtx, testGroupID, pluginNodeID)
+		db := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+		db.ProfileReset()
+
+		Expect(configService.Put(rmngCtx, pluginNodeID, doc(), row)).To(Succeed())
+
+		profile := db.ProfileGet()
+		reads, writes := profile.TotalCounts()
+		Expect(reads).To(BeZero())
+		Expect(writes).To(Equal(1))
+		Expect(lambdaMock.InvokeCalls).To(HaveLen(1))
+		Expect(*lambdaMock.InvokeCalls[0].FunctionName).To(Equal("rmng-fake-node-config-uploaded-hook"))
+	})
+
+	It("refuses a RainMaker row, storing nothing", func() {
+		test_utils.ManuallyAddNodeToGroup(rmngCtx.Context, testGroupID, testNodeID)
+
+		err := configService.Put(rmngCtx, testNodeID, doc(), onRow(rmngCtx, testGroupID, testNodeID))
+		Expect(errors.Is(err, config.ErrConfigNotWritable)).To(BeTrue())
+		_, err = configService.Get(rmngCtx, testNodeID)
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("refuses a row attached for another node", func() {
+		test_utils.ManuallyAddNodeToGroupWithTransports(rmngCtx.Context, testGroupID, testNodeID, transport.TransportMatter)
+		pluginNode(pluginNodeID)
+
+		Expect(configService.Put(rmngCtx, testNodeID, doc(), onRow(rmngCtx, testGroupID, pluginNodeID))).To(HaveOccurred())
+		_, err := configService.Get(rmngCtx, testNodeID)
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("fails, rather than refusing, when the config cannot be stored", func() {
+		test_utils.ManuallyAddNodeToGroupWithTransports(rmngCtx.Context, testGroupID, testNodeID, transport.TransportMatter)
+		row := onRow(rmngCtx, testGroupID, testNodeID)
+		swapDynamoDB(func(client awscommon.DynamoDBClientInterface) awscommon.DynamoDBClientInterface {
+			return mock.TableUpdateFailure{DynamoDBClientInterface: client, Table: node_details_db.NodeDetailsTable, Err: errors.New("ProvisionedThroughputExceededException")}
+		})
+
+		err := configService.Put(rmngCtx, testNodeID, doc(), row)
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, config.ErrConfigNotWritable)).To(BeFalse())
+	})
+
+	It("rejects a user without node access", func() {
+		test_utils.ManuallyAddLegacyNodeToGroup(rmngCtx.Context, testGroupID, testNodeID, transport.TransportMatter)
+
+		other := rmngctx.NewRmngContext(user.NewUser("other-user-id"))
+		Expect(configService.Put(other, testNodeID, doc(), onRow(rmngCtx, testGroupID, testNodeID))).To(HaveOccurred())
+		_, err := configService.Get(rmngCtx, testNodeID)
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("fails without a row in the context, storing nothing", func() {
+		test_utils.ManuallyAddNodeToGroupWithTransports(rmngCtx.Context, testGroupID, testNodeID, transport.TransportMatter)
+
+		Expect(configService.Put(rmngctx.NewRmngContext(testUser), testNodeID, doc(), nil)).To(HaveOccurred())
+		_, err := configService.Get(rmngCtx, testNodeID)
+		Expect(err).To(HaveOccurred())
+	})
+})
+
+// onRow makes ctx's user the group's primary user and returns the row the node-service handler would pass to Put.
+func onRow(ctx *rmngctx.RmngContext, groupID, nodeID string) *group_node_db.GroupNode {
+	_, err := awscommon.GetDynamoDBClient().PutItem(ctx.Context, &dynamodb.PutItemInput{
+		TableName: aws.String(user_group_db.UserGroupMappingTable),
+		Item: map[string]dynamodb_types.AttributeValue{
+			"user_id":     &dynamodb_types.AttributeValueMemberS{Value: ctx.GetID()},
+			"group_id":    &dynamodb_types.AttributeValueMemberS{Value: groupID},
+			"access_type": &dynamodb_types.AttributeValueMemberS{Value: string(utils.GroupPrimaryAccess)},
+		},
+	})
+	Expect(err).To(BeNil())
+	row, _ := group.GetUserNodeAccess(ctx, groupID, nodeID)
+	return row
+}

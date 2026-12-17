@@ -28,8 +28,9 @@ const vaDiscoveryFanout = 25
 // nodeRef is a node together with the group it was reached through, which is what the
 // per-node permission load needs.
 type nodeRef struct {
-	nodeID  string
-	groupID string
+	nodeID         string
+	groupID        string
+	cloudTransport string
 }
 
 // discoveryResult carries each node's outcome so one failure stays that node's own. done
@@ -78,22 +79,25 @@ func HandleDiscovery(ctx context.Context, request AlexaRequest) (AlexaResponse, 
 	var refs []nodeRef
 	for _, grp := range groups {
 		rlog.Debug(rmngCtx).Interface("group", grp).Send()
-		for nodeID := range grp.NodeGroupEntries {
-			refs = append(refs, nodeRef{nodeID: nodeID, groupID: grp.GroupID})
+		for nodeID, row := range grp.NodeGroupEntries {
+			refs = append(refs, nodeRef{nodeID: nodeID, groupID: grp.GroupID, cloudTransport: row.CloudTransport})
 		}
 	}
 
 	// The fan-out inherits the caller's deadline, so dispatch stops once the Lambda's
 	// budget is gone rather than building endpoints nobody will read.
-	results, _, err := parallel.ProcessParallel(ctx, refs,
-		func(ref nodeRef) discoveryResult {
-			endpoints, err := createEndpointFromNode(rmngCtx, ref.nodeID, ref.groupID)
-			return discoveryResult{endpoints: endpoints, err: err, done: true}
+	results, _, _, err := parallel.ProcessParallel(ctx, refs,
+		func(_ context.Context, ref nodeRef) (discoveryResult, error) {
+			endpoints, err := createEndpointFromNode(rmngCtx, ref)
+			return discoveryResult{endpoints: endpoints, err: err, done: true}, nil
 		},
-		parallel.ParallelOptions{MaxRoutines: vaDiscoveryFanout, CollectResults: true},
+		parallel.ParallelOptions{MaxRoutines: vaDiscoveryFanout},
 	)
-	if err != nil {
+	if ctx.Err() != nil {
 		return AlexaResponse{}, rmerror.NewRMError(err, "discovery fan-out did not complete")
+	}
+	if err != nil {
+		rlog.Warn(rmngCtx).Err(err).Msg("skipping nodes whose discovery panicked")
 	}
 
 	// One node must not cost the account its other endpoints: a failure is logged and
@@ -177,7 +181,8 @@ func getDeviceHealthCapability() Capabilities {
 // e.g. a proactive AddOrUpdateReport triggered by a group-membership change —
 // use buildDiscoveryEndpoints instead, so devices that aren't being discovered
 // by an Alexa user are not spuriously notified.
-func createEndpointFromNode(ctx *rmngctx.RmngContext, nodeID string, groupID string) ([]DiscoveryEndpoint, error) {
+func createEndpointFromNode(ctx *rmngctx.RmngContext, ref nodeRef) ([]DiscoveryEndpoint, error) {
+	nodeID, groupID := ref.nodeID, ref.groupID
 	nodeCfg, err := getNodeCfg(ctx, nodeID)
 	if err != nil {
 		return []DiscoveryEndpoint{}, rmerror.NewRMError(err, "failed to get node config")
@@ -187,13 +192,15 @@ func createEndpointFromNode(ctx *rmngctx.RmngContext, nodeID string, groupID str
 
 	if len(nodeCfg.Devices) > 0 {
 		// Mark node as Alexa-enabled since it has discoverable devices
-		if err := node.NewNode(nodeID).UpdateAlexaEnabled(ctx.Context, true); err != nil {
+		n := node.NewNode(nodeID)
+		n.SetCloudTransport(ref.cloudTransport)
+		if err := n.UpdateAlexaEnabled(ctx.Context, true); err != nil {
 			// Continue with discovery even if we fail to update the Alexa enabled status
 			rlog.Warn(ctx).Err(err).Str("nodeID", nodeID).Msg("failed to update Alexa enabled status")
 		}
 
 		// Send proactive notification to the device
-		if err := node.NewNode(nodeID).SendAlexaEnabled(ctx.Context); err != nil {
+		if err := n.SendAlexaEnabled(ctx.Context); err != nil {
 			return []DiscoveryEndpoint{}, rmerror.NewRMError(err, "failed to send Alexa enabled notification")
 		}
 	}

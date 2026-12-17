@@ -6,21 +6,25 @@ package config
 
 import (
 	"errors"
-	"reflect"
+	"net/http"
+	"slices"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/timeseries_db"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
-
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/timeseries_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/hooks"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/builtin/matterbridge"
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/builtin/mqtt"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
 
-var ErrNotPureMatter = errors.New("config write is only allowed for pure Matter nodes")
+var ErrConfigNotWritable = errors.New("config write is only allowed for a node whose transport lets the app write it")
 
 // NodeCfg represents the configuration structure for a node.
 type NodeCfg struct {
@@ -119,7 +123,7 @@ type NodeCfgInfo struct {
 	FWVersion string `json:"fw_version"`
 	Model     string `json:"model,omitempty"`
 	Name      string `json:"name,omitempty"`
-	// Manufacturer is the brand the device reports for itself. Optional, and expected to be
+	// Manufacturer is the brand the device gives for itself. Optional, and expected to be
 	// absent on most firmware; when present it overrides the deployment's configured brand in
 	// voice-assistant integrations, so one image can ship under several brands.
 	Manufacturer string `json:"manufacturer,omitempty"`
@@ -193,19 +197,54 @@ func (s *ConfigService) Get(rmngCtx *rmngctx.RmngContext, nodeID string) (interf
 	return config, nil
 }
 
-// Put writes config for a pure Matter node, which has no firmware to publish its own. It is
-// refused for any node that is not pure Matter so an app cannot overwrite a real device's config.
-func (s *ConfigService) Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}) error {
-	groupNode, err := group_node_db.NewGroupNodeDB(rmngCtx).GetGroupNodeByNodeID(nodeID)
-	if err != nil {
-		return rmerror.NewRMError(err, "failed to look up node for config write")
+// SetNodeConfig stores the config a node uploads for itself and returns its record as it was before, which names what changed and whose hooks to invoke without a read.
+func (s *ConfigService) SetNodeConfig(rmngCtx *rmngctx.RmngContext, data interface{}) (*node_details_db.NodeDetails, error) {
+	if !principal.IsNode(rmngCtx) {
+		return nil, rmerror.NewRMError(nil, "only nodes can upload their own config")
 	}
-	if groupNode == nil || !group.IsPureMatterNode(groupNode.Capabilities) {
-		return ErrNotPureMatter
+	prior, err := node_details_db.NewNodeDetailsDB(rmngCtx).SetServiceDataForNode(rmngCtx.GetID(), s.GetName(), data)
+	if err != nil {
+		return nil, rmerror.NewRMError(err, "failed to store node config")
+	}
+	return prior, nil
+}
+
+// Put stores a node's config for a user and fires its node-config-uploaded hook; row is the one group.GetUserNodeAccess returned.
+func (s *ConfigService) Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}, row *group_node_db.GroupNode) error {
+	nodeTransport, err := authorizeAppWrite(rmngCtx, nodeID, row)
+	if err != nil {
+		return err
+	}
+	if _, err := node_details_db.NewNodeDetailsDB(rmngCtx).SetServiceDataForNode(nodeID, s.GetName(), data); err != nil {
+		return rmerror.NewRMError(err, "failed to store node config")
+	}
+	return hooks.OnNodeConfigUploaded(rmngCtx, hooks.Node{NodeID: nodeID, CloudTransport: nodeTransport})
+}
+
+func authorizeAppWrite(rmngCtx *rmngctx.RmngContext, nodeID string, row *group_node_db.GroupNode) (string, error) {
+	if err := rmngCtx.IsAuthorized(utils.NodePutConfig, nodeID); err != nil {
+		return "", rmerror.NewRMError(err, "caller cannot write the node's config").WithClientStatus(http.StatusForbidden, "You don't have access to this node")
+	}
+	if row == nil || row.NodeID != nodeID {
+		return "", rmerror.NewRMError(nil, "no group row for the node's config write")
 	}
 
-	nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-	return nodeDetailsDB.SetServiceDataForNode(nodeID, s.GetName(), data)
+	nodeTransport := row.CloudTransport
+	cloudTransport, err := transport.Get(nodeTransport)
+	if err != nil {
+		return "", rmerror.NewRMError(err, "failed to describe the node's transport")
+	}
+	if !cloudTransport.UserDirectWrite().Config {
+		return "", notWritable()
+	}
+	if !transport.IsBuiltIn(nodeTransport) && rmngCtx.IsAuthorized(utils.GroupWriteNodeConfigParams, row.GroupID) != nil {
+		return "", rmerror.NewRMError(nil, "plugin node config from a non-primary user").WithClientStatus(http.StatusForbidden, "Only the group's primary user can write this node's config")
+	}
+	return nodeTransport, nil
+}
+
+func notWritable() error {
+	return rmerror.NewRMError(ErrConfigNotWritable, "config not writable").WithClientStatus(http.StatusForbidden, ErrConfigNotWritable.Error())
 }
 
 // Delete is not allowed for config service
@@ -213,35 +252,20 @@ func (s *ConfigService) Delete(rmngCtx *rmngctx.RmngContext, nodeID string) erro
 	return rmerror.NewRMError(nil, "DELETE operation not allowed for config service")
 }
 
-// SetNodeConfig sets the node configuration and returns the one it replaced, nil on a first write. This can only be called by a node.
-func (s *ConfigService) SetNodeConfig(rmngCtx *rmngctx.RmngContext, data interface{}) (interface{}, error) {
-	// Only nodes can set their own config
-	if reflect.TypeOf(rmngCtx.GetAccessor()).String() != "*node.Node" {
-		return nil, rmerror.NewRMError(nil, "only nodes can set their own config")
-	}
-
-	nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-	return nodeDetailsDB.ReplaceServiceData(s.GetName(), data)
-}
-
-// DeleteNodeConfig deletes the node configuration. This can only be called by a node.
-func (s *ConfigService) DeleteNodeConfig(rmngCtx *rmngctx.RmngContext) error {
-	// Only nodes can delete their own config
-	if reflect.TypeOf(rmngCtx.GetAccessor()).String() != "*node.Node" {
-		return rmerror.NewRMError(nil, "only nodes can delete their own config")
-	}
-
-	nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-	nodeID := rmngCtx.GetID()
-	return nodeDetailsDB.DeleteServiceData(nodeID, "config")
-}
-
 // Register registers the ConfigService with the global service registry
 func Register() {
 	service.Registry().RegisterNodeService(NewConfigService())
 }
 
-const propertyTimeSeries = "time_series"
+const (
+	propertyTimeSeries = "time_series"
+	propertyIndexed    = "indexed"
+)
+
+// IsIndexed reports whether the param's reported value is mirrored to the indexed (iparams) shadow.
+func (p NodeCfgDeviceParam) IsIndexed() bool {
+	return slices.Contains(p.Properties, propertyIndexed)
+}
 
 func (nc NodeCfg) GetTimeSeriesParams() []timeseries_db.ParamKey {
 	var params []timeseries_db.ParamKey

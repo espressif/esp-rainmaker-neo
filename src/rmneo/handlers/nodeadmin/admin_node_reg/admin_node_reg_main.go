@@ -5,7 +5,8 @@
 package main
 
 import (
-	// Blank imports register each capability module's node-register hook from init().
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"context"
 	"errors"
 	"fmt"
@@ -13,14 +14,10 @@ import (
 	"os"
 	"strings"
 
-	_ "github.com/espressif/esp-rainmaker-neo/src/bridge/hooks"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
-
-	_ "github.com/espressif/esp-rainmaker-neo/src/controller/hooks"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_reg_req_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/nodeadmin/bulk_job"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/nodeadmin/jobs_api"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
@@ -49,7 +46,10 @@ type RegisterSingleNodeRequest struct {
 	AdminGroupNames      []string `json:"admin_group_names,omitempty" validate:"omitempty,dive,required"`
 	AdminParentGroupName string   `json:"admin_parent_group_name,omitempty"`
 	Tags                 []string `json:"tags,omitempty"             validate:"omitempty,dive,required,std_tag_format"`
-	Capabilities         []string `json:"capabilities,omitempty"     validate:"omitempty,dive,required"`
+	Services             []string `json:"services,omitempty"         validate:"omitempty,dive,required"`
+	Roles                []string `json:"roles,omitempty"            validate:"omitempty,dive,required"`
+	// Legacy handling: the services and roles list of a client that predates them.
+	Capabilities []string `json:"capabilities,omitempty" validate:"omitempty,dive,required"`
 }
 
 type RegisterSingleNodeResponse struct {
@@ -62,7 +62,10 @@ type RegisterBulkNodesRequest struct {
 	AdminGroupNames      []string `json:"admin_group_names,omitempty" validate:"omitempty,dive,required"`
 	AdminParentGroupName string   `json:"admin_parent_group_name,omitempty"`
 	Tags                 []string `json:"tags,omitempty"             validate:"omitempty,dive,required,std_tag_format"`
-	Capabilities         []string `json:"capabilities,omitempty"     validate:"omitempty,dive,required"`
+	Services             []string `json:"services,omitempty"         validate:"omitempty,dive,required"`
+	Roles                []string `json:"roles,omitempty"            validate:"omitempty,dive,required"`
+	// Legacy handling: the services and roles list of a client that predates them.
+	Capabilities []string `json:"capabilities,omitempty" validate:"omitempty,dive,required"`
 }
 
 type RegisterBulkNodesResponse struct {
@@ -99,7 +102,7 @@ func handleRegisterSingleNode(rctx *rmngctx.RmngContext, request events.APIGatew
 		}
 	}
 
-	nodeId, err = node.RegisterNodeInRmng(rctx, req.Cert, req.CACert, req.AdminGroupNames, req.Tags, rctx.GetID(), req.Capabilities)
+	nodeId, err = node.RegisterNodeInRmng(rctx, req.Cert, req.CACert, req.AdminGroupNames, req.Tags, rctx.GetID(), node.RegistrationOf(req.Services, req.Roles, req.Capabilities))
 	if err != nil {
 		if errors.Is(err, node.ErrNodeAlreadyRegistered) {
 			return RegisterSingleNodeResponse{}, rmerror.NewRMError(err, fmt.Sprintf("node %s is already registered", nodeId))
@@ -132,8 +135,8 @@ func handleRegisterBulkNodes(rctx *rmngctx.RmngContext, request events.APIGatewa
 		}
 	}
 
-	// Capability-gated policy names + the capabilities list itself are
-	// register-only; ExtraEnv keeps them out of the shared launcher.
+	// Service policy names and the services and roles themselves are register-only; ExtraEnv keeps them out of the shared launcher.
+	reg := node.RegistrationOf(req.Services, req.Roles, req.Capabilities)
 	requestID, err := bulk_job.Launch(rctx, bulk_job.LaunchParams{
 		JobType:              node_reg_req_db.NODE_REG_JOB_TYPE_REGISTER,
 		CertFileS3Path:       req.CertFileS3Path,
@@ -142,7 +145,8 @@ func handleRegisterBulkNodes(rctx *rmngctx.RmngContext, request events.APIGatewa
 		Tags:                 req.Tags,
 		InitialStatusMessage: "Bulk registration request accepted, waiting for container to start",
 		ExtraEnv: map[string]string{
-			"CAPABILITIES":             strings.Join(req.Capabilities, ","),
+			"SERVICES":                 strings.Join(reg.Services, ","),
+			"ROLES":                    strings.Join(reg.Roles, ","),
 			"DEVICE_FILE_POLICY_NAME":  os.Getenv("DEVICE_FILE_POLICY_NAME"),
 			"DEVICE_VIDEO_POLICY_NAME": os.Getenv("DEVICE_VIDEO_POLICY_NAME"),
 		},
@@ -238,11 +242,15 @@ func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 				rlog.Warn(rctx).Err(err).Send()
 				return utils.APIGwRespJSON(http.StatusConflict, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
 			}
+			if errors.Is(err, node.ErrPluginCertificate) {
+				rlog.Warn(rctx).Err(err).Send()
+				return utils.APIErrorRespJSON(err), nil
+			}
 			if errors.Is(err, node.ErrInvalidNodeID) {
 				rlog.Warn(rctx).Err(err).Send()
 				return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
 			}
-			var unavailable *nodelifecycle.CapabilityUnavailableError
+			var unavailable *node.RoleUnavailableError
 			if errors.As(err, &unavailable) {
 				rlog.Warn(rctx).Err(err).Send()
 				return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(unavailable.Error())), nil

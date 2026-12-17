@@ -88,9 +88,9 @@ Device control runs over MQTT, and the credentials for it come from `POST /v1/as
 | Rule | Limit |
 | --- | --- |
 | Groups a user may create | Unbounded |
-| Groups usable in one session | **4** with full access |
-| Shared subgroups usable in one session | **5** |
-| Mixed allowance | `343 × groups + 271 × shared_subgroups ≤ ~1545` characters |
+| Groups usable in one session | **5** with full access |
+| Shared subgroups usable in one session | **4**; 5 where the region name is short, such as `us-east-1` |
+| Mixed allowance | `262 × groups + 283 × shared_subgroups ≤ ~1380` characters, for the longest region name |
 | Subgroups per group | No enforced limit |
 | Session policy size (AWS/STS) | 2048 characters |
 | Sharing request validity | 24 hours from creation |
@@ -100,7 +100,7 @@ See also [AWS Service Limits](limits.md) for the limits this deployment operates
 
 Properties of the allowance that clients and product need to account for:
 
-- It is **per user and pooled.** Groups the user owns and groups shared *to* them draw on the same allowance and cost exactly the same. Four people each sharing one group with a user can exhaust it.
+- It is **per user and pooled.** Groups the user owns and groups shared *to* them draw on the same allowance and cost exactly the same. Three people each sharing one group with a user can exhaust it.
 - Subgroups a user creates inside their **own** group are free: the group-level grant already covers them with a `subgroups/*` wildcard. Only a subgroup shared *to* a user, from a group they do not otherwise have access to, consumes allowance.
 - The number of nodes in a group does not affect the allowance.
 - The `iot:Connect` resource embeds the caller's user name, so a long email address reduces the remaining allowance. A user with both an email and a phone number on record consumes two `iot:Connect` resources.
@@ -123,11 +123,11 @@ POST /v1/groups/{groupId}/assumed-roles
 POST /v1/groups/{groupId}/subgroups/{subGroupId}/assumed-roles
 ```
 
-encode exactly one group, at ~850 characters regardless of how many groups the caller has. They are open to any caller with access to the group, narrowed to that caller's own grant (a `subentity` member never gets the whole group's ARNs; see `user_auth.md` §3.3), so they are the recovery path for a client past the ceiling: request credentials per group, or per subgroup, instead of all at once.
+encode exactly one group, at ~930 characters regardless of how many groups the caller has. They are open to any caller with access to the group, narrowed to that caller's own grant (a `subentity` member never gets the whole group's ARNs; see `user_auth.md` §3.3), so they are the recovery path for a client past the ceiling: request credentials per group, or per subgroup, instead of all at once.
 
 Two further properties are worth knowing:
 
-- Even under a scoped policy, a member holding many shared subgroups **of the same group** still accumulates three ARNs per subgroup, so roughly 5 shared subgroups overruns a single-group policy. `POST /v1/groups/{groupId}/assumed-roles` then returns HTTP 422 `"Unable to issue credentials: too many shared subgroups to encode in a session policy; request per subgroup"`; the per-subgroup route encodes one subgroup and always fits.
+- Even under a scoped policy, a member holding many shared subgroups **of the same group** still accumulates three ARNs per subgroup, so a fifth or sixth shared subgroup overruns a single-group policy. `POST /v1/groups/{groupId}/assumed-roles` then returns HTTP 422 `"Unable to issue credentials: too many shared subgroups to encode in a session policy; request per subgroup"`; the per-subgroup route encodes one subgroup and always fits.
 - On the unscoped route the over-allowance failure surfaces as HTTP 500, which a client cannot distinguish from a transient fault. Clients must treat a repeated `assumed-roles` 500 alongside a non-empty group list as this condition.
 
 ## NOCs and CAT IDs
@@ -375,19 +375,16 @@ sequenceDiagram
      - TableName: `groups`
      - Query by `group_id` (PK) where `sub_group_id = "NONE"` for main group
      - Query by `group_id` (PK) where `sub_group_id != "NONE"` for subgroups
-   - Load nodes with capability data
-     - TableName: `rmng-group-node-assoc`
-       | Column | Type | Notes |
-       | --- | --- | --- |
-       | `capabilities` | List\<String\> | Capability names for this node. `rmng` = RainMaker node; `matter` = Matter (fabric) node; `custom_cap` = feature capability. Node-level, not group-level. |
-       | `alias`        | String         | Optional. Endpoint ID (detail for the `custom_cap` capability). Also GSI partition key. |
+   - Load nodes with their transports
+     - TableName: `rmng-group-node-assoc` ([Group-node row](node_assoc.md#group-node-row))
      - Query by `group_id` (PK) to get all nodes in the group
      - Extract subgroup memberships from `subgrp1`, `subgrp2`, `subgrp3` fields
-     - Build each node's `capabilities` array from the stored list, and its
-       `capability_details` map from per-capability data:
-       - `custom_cap` → `{endpoint_id: alias}`
+     - Take each node's `cloud_transport` and `transports` from its row, and its
+       `transport_details` map from per-transport data:
        - `matter` → `{matter_node_id}`, where `matter_node_id` is **derived from the
          node_id** — not stored
+       - any other transport → what its plugin stored in the row's `transport_details`
+  - Take each node's `roles` from its row. For rows written before roles were copied, read them from `rmng-nodes` in one batch and fill the rows in
    - If group has Matter capability, extract matter details from main group entry (where `sub_group_id = "NONE"`):
        - `fabric_id`: Matter fabric ID
        - `root_ca`: Root CA certificate (PEM format)
@@ -395,8 +392,8 @@ sequenceDiagram
        - `group_cat_id_admin`: CAT ID for admin access
        - `group_cat_id_operate`: CAT ID for operate access
 3. Filter subgroups based on user's access permissions
-4. Populate `node_details` with capability information for nodes that have capabilities
-5. Return groups with their subgroups, nodes, node capability details, and matter details (if matter fabric)
+4. Populate `node_details` with an entry for every node in the group
+5. Return groups with their subgroups, nodes, node details, and matter details (if matter fabric)
 
 **Response**:
 ```json
@@ -409,15 +406,19 @@ sequenceDiagram
       "node_ids": ["node1", "node2"],
       "node_details": {
         "node1": {
-          "capabilities": ["rmng", "matter", "custom_cap"],
-          "capability_details": {
-            "custom_cap": { "endpoint_id": "de152ff2-f070-4d0e-94da-770828b1770f" },
+          "cloud_transport": "custom",
+          "transports": ["custom", "matter"],
+          "roles": [],
+          "transport_details": {
+            "custom": { "endpoint_id": "de152ff2-f070-4d0e-94da-770828b1770f" },
             "matter": { "matter_node_id": "A1B2C3D4E5F60718" }
           }
         },
         "node2": {
-          "capabilities": ["matter"],
-          "capability_details": {
+          "cloud_transport": "matter_bridge",
+          "transports": ["matter_bridge", "matter"],
+          "roles": [],
+          "transport_details": {
             "matter": { "matter_node_id": "B2C3D4E5F6071829" }
           }
         }
@@ -436,11 +437,26 @@ sequenceDiagram
 
 **Notes**:
 - `access_type` indicates the user's access level for the group: `primary`, `secondary`, or `subgroup`
-- `node_details` is optional and only included for nodes that have capability data
-- Per node: `capabilities` is the list of capability names; `capability_details[name]` holds that capability's data (when any)
-- Node capabilities and when they are assigned (at node association time, persisted on the `rmng-group-node-assoc` row):
-  - `rmng`: a RainMaker node — set when a node joins via the RainMaker (challenge-response) association, or via the Matter flow whose `vendor_reserved1` matches a registered RainMaker device
-  - `matter`: a Matter (fabric) node — set when a node joins via the Matter (nocsr_elements) flow and receives a device NOC. Its `matter_node_id` is **derived from the node_id** at response time, not stored. A **pure Matter node** (no `vendor_reserved1` / not a registered device) gets `matter` only, **without** `rmng`
+- `node_details` holds an entry for every node in the group:
+
+  | Field | Meaning | Example |
+  | --- | --- | --- |
+  | `cloud_transport` | how the cloud reaches the node: `mqtt`, `matter_bridge` (pure Matter), `bridge` (a bridge's child) or a module's name | `"mqtt"` |
+  | `transports` | every way the node can be reached: its cloud transport first, then `matter` for a node on the group's fabric. Never empty | `["mqtt", "matter"]` |
+  | `roles` | what the node does for other nodes, read from its record. Always present, possibly `[]` | `["bridge", "controller"]` |
+  | `transport_details` | per-transport data, keyed by transport; absent when no transport has any | `{"matter": {"matter_node_id": "A1B2C3D4E5F60718"}}` |
+
+- When each transport is assigned (at node association time, on the `rmng-group-node-assoc` row; [Node association](node_assoc.md#group-node-row)):
+
+  | Transport | Means | Set when |
+  | --- | --- | --- |
+  | `mqtt` | a node on its own session | the node joins via the RainMaker (challenge-response) association, or via the Matter flow whose `vendor_reserved1` matches a registered RainMaker device |
+  | `matter` | a Matter (fabric) node | the node joins via the Matter (nocsr_elements) flow and receives a device NOC. Its `matter_node_id` is **derived from the node_id** at response time, not stored. A **pure Matter node** (no `vendor_reserved1` / not a registered device) has `cloud_transport` `matter_bridge` and `transports` `["matter_bridge", "matter"]`, **without** `mqtt` |
+  | `matter_bridge` | a pure Matter node, reached through a device in the group with the `matter_bridge` role | a pure Matter node joins via the Matter flow |
+  | a module's name, such as `sidewalk` or `custom` | a node on that [module transport](node_params_messaging.md#transports) | — |
+
+- A client tells a bridge child by `cloud_transport == "bridge"`; the app reaches it through its bridge
+- A row written under the old names is read through them. Each node is also listed, deprecated, under the previous release's names: `capabilities` (its `transports`, with `mqtt` written as `rmng` and `matter_bridge` left out) and `capability_details` (its `transport_details`, keyed as `capabilities`)
 
 If matter fabric, response includes matter details:
 ```json
@@ -453,8 +469,10 @@ If matter fabric, response includes matter details:
       "node_ids": ["node1", "node2"],
       "node_details": {
         "node1": {
-          "capabilities": ["rmng", "matter"],
-          "capability_details": {
+          "cloud_transport": "mqtt",
+          "transports": ["mqtt", "matter"],
+          "roles": [],
+          "transport_details": {
             "matter": { "matter_node_id": "A1B2C3D4E5F60718" }
           }
         }
@@ -479,9 +497,7 @@ If matter fabric, response includes matter details:
 ```
 
 **Notes**:
-- `node_details` is optional and only present for nodes with capabilities
-- Each entry in `node_details` contains a `capabilities` list and a `capability_details` map
-- Capability data structure depends on the capability type
+- The data under `transport_details` depends on the transport
 - When the group is a Matter fabric, its fabric data is returned under a separate top-level `matter` object on the group
 
 **Sequence Diagram**:
@@ -507,8 +523,8 @@ sequenceDiagram
         GroupDB->>ListAPI: Return group entries<br/>{group_id, sub_group_id, group_name,<br/>matter, root_ca, cat_id_admin,<br/>cat_id_operate, ipk, fabric_id}
         
         ListAPI->>GroupNodeDB: Query rmng-group-node-assoc<br/>(group_id)
-        GroupNodeDB->>ListAPI: Return node mappings<br/>{node_id, capabilities, subgrp1, subgrp2, subgrp3}
-        ListAPI->>ListAPI: Populate node_details<br/>with capability data
+        GroupNodeDB->>ListAPI: Return node mappings<br/>{node_id, cloud_transport, transports,<br/>transport_details, subgrp1, subgrp2, subgrp3}
+        ListAPI->>ListAPI: Populate node_details<br/>with transport data
         ListAPI->>ListAPI: Filter subgroups<br/>based on access permissions
         ListAPI->>ListAPI: Extract matter details<br/>(if matter fabric)
     end
@@ -1861,7 +1877,7 @@ sequenceDiagram
     - No Matter-specific membership backfill is required. Controller Node IDs are derived during NOC issuance.
 
 13. **How many groups can a user have?**
-    - There is no limit on how many a user can *create*, but only about **4** can be used at once, because every accessible group is encoded into the 2048-character STS session policy that `POST /v1/assumed-roles` issues. Shared subgroups are cheaper — roughly 5 fit. See [Capacity Limits](#capacity-limits).
+    - There is no limit on how many a user can *create*, but only **5** can be used at once, because every accessible group is encoded into the 2048-character STS session policy that `POST /v1/assumed-roles` issues. Of shared subgroups, 4 fit. See [Capacity Limits](#capacity-limits).
 
 14. **Does a group shared with me count against my own limit?**
     - Yes. The allowance is per user and pooled: a group shared to you costs exactly as much as one you own. This means other users' sharing decisions consume your allowance, and nothing warns either party when that happens.

@@ -106,7 +106,7 @@ type Result struct {
 func BootstrapCA(ctx context.Context, cfg Config) (Result, error) {
 	// Caching off: this is a one-shot operation, and a stale cached value
 	// would be worse than a round trip.
-	keyARN, err := ssmutil.GetParameterWithCaching(ctx, cfg.KeyArnParam, false, false)
+	keyARN, err := ssmutil.GetParameterEnvCached(ctx, cfg.KeyArnParam, false, false)
 	if err != nil {
 		return Result{}, rmerror.NewRMError(err, fmt.Sprintf("could not read the claiming CA key ARN from %s (is the base stack deployed with claiming enabled?)", cfg.KeyArnParam))
 	}
@@ -147,9 +147,9 @@ func BootstrapCA(ctx context.Context, cfg Config) (Result, error) {
 	// The write is the guard. Minting above is pure computation with no side
 	// effects, so producing a certificate we then discard costs nothing and
 	// keeps this a single atomic decision point.
-	err = ssmutil.StoreParameterIfAbsent(ctx, cfg.CertPemParam, caPEM, ssm_types.ParameterTypeString)
+	err = ssmutil.CreateParameterIfAbsent(ctx, cfg.CertPemParam, caPEM, ssm_types.ParameterTypeString)
 	if errors.Is(err, ssmutil.ErrParameterExists) {
-		existing, getErr := ssmutil.GetParameterWithCaching(ctx, cfg.CertPemParam, false, false)
+		existing, getErr := ssmutil.GetParameterEnvCached(ctx, cfg.CertPemParam, false, false)
 		if getErr != nil {
 			return Result{}, rmerror.NewRMError(getErr, "a CA is already present but could not be read back")
 		}

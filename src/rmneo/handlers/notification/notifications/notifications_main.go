@@ -10,6 +10,8 @@ import (
 	"maps"
 	"slices"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
@@ -81,7 +83,7 @@ func initialize() {
 	rlog.Info(context.TODO()).Msg("Registered push notification service")
 
 	// Register node_reset service: disassociates the node and runs data
-	// cleanup when firmware reports a self factory-reset.
+	// cleanup when firmware announces a self factory-reset.
 	notification.Registry().Register(notification.NewNodeResetService())
 	rlog.Info(context.TODO()).Msg("Registered node_reset notification service")
 }

@@ -22,10 +22,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/espressif/esp-rainmaker-neo/src/bridge/db/bridge_children_db"
-	bridgeutil "github.com/espressif/esp-rainmaker-neo/src/bridge/testutil"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
@@ -85,7 +84,7 @@ var _ = Describe("awscommon.IsSQSEvent", func() {
 	})
 
 	It("returns false for a direct PresenceEvent payload", func() {
-		raw, _ := json.Marshal(node.PresenceEvent{
+		raw, _ := json.Marshal(transport.PresenceEvent{
 			ClientID:  "test-node",
 			EventType: "disconnected",
 		})
@@ -125,7 +124,7 @@ var _ = Describe("Presence Event Handler", func() {
 
 	Describe("handlePresenceEvent (direct invocation)", func() {
 		It("should handle a disconnected event", func() {
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:    nodeID,
 				EventType:   "disconnected",
 				IPAddress:   "192.168.1.1",
@@ -142,15 +141,10 @@ var _ = Describe("Presence Event Handler", func() {
 			p := dbMock.ProfileGet()
 			profile = &p
 
-			// 1 GetNodeSessionInfo (after the wait), 1 group lookup for the first
-			// shadow write (cached for the second), and 1 node_details read for the
-			// bridge presence cascade, which asks whether this node is a bridge and
-			// returns immediately when it is not. That third read is the price of
-			// running the cascade here instead of in a Lambda of its own on a second
-			// copy of the same IoT rule.
+			// The fixture's row predates roles, so reading it copies the record's roles onto it: one write, and the record's batch read, which the mock does not count.
 			readCount, writeCount := profile.TotalCounts()
-			Expect(readCount).To(Equal(3))
-			Expect(writeCount).To(Equal(0))
+			Expect(readCount).To(Equal(2))
+			Expect(writeCount).To(Equal(1))
 
 			iotMock := awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
 			shadow, err := iotMock.GetDirect(nodeID, fmt.Sprintf("params-%s", groupID))
@@ -166,7 +160,7 @@ var _ = Describe("Presence Event Handler", func() {
 			// connect IoT-rule's PutItem updates the row to a new session. The
 			// post-wait check detects the change and skips the offline write.
 			// Route through handle() so the direct-path sleep fires.
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:  nodeID,
 				EventType: "disconnected",
 				SessionID: sessionID,
@@ -184,9 +178,25 @@ var _ = Describe("Presence Event Handler", func() {
 			Expect(iotMock.Shadows).To(BeEmpty())
 		})
 
+		DescribeTable("should order a plugin's events, which carry no session, by their time", func(connectedAt int64, dropped bool) {
+			event := transport.PresenceEvent{ClientID: nodeID, EventType: "disconnected", Timestamp: 2000}
+			raw, _ := json.Marshal(event)
+			presenceOfflineSleep = func(time.Duration) {
+				Expect(handlePresenceEvent(ctx, transport.PresenceEvent{ClientID: nodeID, EventType: "connected", Timestamp: connectedAt})).To(Succeed())
+			}
+
+			_, err := handle(ctx, raw)
+			Expect(err).To(BeNil())
+			iotMock := awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
+			Expect(len(iotMock.Shadows) == 0).To(Equal(dropped))
+		},
+			Entry("online again during the delay", int64(3000), true),
+			Entry("last online before it went offline", int64(1000), false),
+		)
+
 		It("should write DisconnectInfo on ungraceful disconnect (KEEPALIVE_TIMEOUT)", func() {
 			disconnectTimestamp := int64(1773234367770)
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:         nodeID,
 				EventType:        "disconnected",
 				SessionID:        sessionID,
@@ -212,7 +222,7 @@ var _ = Describe("Presence Event Handler", func() {
 			coldNodeID := "test-cold-node"
 			test_utils.ManuallyAddNodeToGroup(ctx, groupID, coldNodeID)
 
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:  coldNodeID,
 				EventType: "disconnected",
 				SessionID: "any-session",
@@ -237,7 +247,7 @@ var _ = Describe("Presence Event Handler", func() {
 			persistentSessionID := "persistent-session"
 			AddNodeSessionWithVersionToDB(ctx, nodeID, persistentSessionID, 5)
 
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:      nodeID,
 				EventType:     "disconnected",
 				SessionID:     persistentSessionID,
@@ -256,7 +266,7 @@ var _ = Describe("Presence Event Handler", func() {
 			sessionIDWithoutGroup := "test-session-without-group"
 			AddNodeSessionToDB(ctx, nodeIDWithoutGroup, sessionIDWithoutGroup)
 
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:    nodeIDWithoutGroup,
 				EventType:   "disconnected",
 				IPAddress:   "192.168.1.1",
@@ -272,7 +282,7 @@ var _ = Describe("Presence Event Handler", func() {
 			Expect(iotMock.Shadows).To(HaveLen(1))
 			Expect(iotMock.Shadows).To(HaveKey("test-node-without-group"))
 			// Both names are written: "params-" is the shadow a group-less node
-			// reports into, so its online:true must be corrected there too, and
+			// publishes into, so its online:true must be corrected there too, and
 			// "iparams" is group-independent.
 			Expect(iotMock.Shadows["test-node-without-group"]).To(And(
 				HaveLen(2),
@@ -286,7 +296,7 @@ var _ = Describe("Presence Event Handler", func() {
 		})
 
 		It("should handle a session mismatch", func() {
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:    nodeID,
 				EventType:   "disconnected",
 				IPAddress:   "192.168.1.1",
@@ -301,40 +311,80 @@ var _ = Describe("Presence Event Handler", func() {
 			Expect(iotMock.Shadows).To(BeEmpty())
 		})
 
-		It("should not cascade to a bridge's children on a stale disconnect", func() {
-			// The cascade trusts this handler's staleness guard instead of
-			// re-reading nodes_online itself, so the guard has to stay ahead of
-			// the hook call. Seeding a bridge with a child makes that ordering
-			// observable: a cascade would write the child's shadows.
-			bridgeutil.RegisterTestTables()
-			bridgeCtx := rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())
-			const bridgeID = "test-bridge-id"
-			child := bridgeID + "--c1"
+		It("should not tell a node's roles and plugin transport about a stale disconnect", func() {
+			const hubID = "test-hub-id"
+			Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())).AddNode(node_details_db.NewNodeDetails(hubID, "", []string{"hub"}, nil))).To(Succeed())
+			AddNodeSessionToDB(ctx, hubID, "current-session-id")
+			lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+			lambdaMock.InvokeCalls = nil
 
-			Expect(node_details_db.NewNodeDetailsDB(bridgeCtx).AddNode(node_details_db.NodeDetailsEntry{
-				NodeID:   bridgeID,
-				NodeType: "bridge",
-			})).To(Succeed())
-			Expect(bridge_children_db.NewBridgeChildrenDB(bridgeCtx).AddChild(bridgeID, child, "loc-c1")).To(Succeed())
-			test_utils.ManuallyAddNodeToGroup(ctx, groupID, child)
-			AddNodeSessionToDB(ctx, bridgeID, "current-session-id")
+			Expect(handlePresenceEvent(ctx, transport.PresenceEvent{ClientID: hubID, EventType: "disconnected", SessionID: "stale-session-id"})).To(Succeed())
 
-			event := node.PresenceEvent{
-				ClientID:    bridgeID,
-				EventType:   "disconnected",
-				IPAddress:   "192.168.1.1",
-				PrincipalID: "test-principal-id",
-				SessionID:   "stale-session-id",
-			}
+			Expect(lambdaMock.InvokeCalls).To(BeEmpty())
+		})
 
-			Expect(handlePresenceEvent(ctx, event)).To(BeNil())
+		It("should tell a node's roles and plugin transport about a current disconnect, and not fail when none of them deploys the hook", func() {
+			const hubID = "test-hub-id"
+			Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())).AddNode(node_details_db.NewNodeDetails(hubID, "", []string{"hub"}, nil))).To(Succeed())
+			AddNodeSessionToDB(ctx, hubID, "current-session-id")
+			lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+			lambdaMock.InvokeCalls = nil
 
-			iotMock := awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
-			Expect(iotMock.Shadows).To(BeEmpty())
+			Expect(handlePresenceEvent(ctx, transport.PresenceEvent{ClientID: hubID, EventType: "disconnected", SessionID: "current-session-id"})).To(Succeed())
+
+			Expect(lambdaMock.InvokeCalls).To(HaveLen(1))
+			Expect(*lambdaMock.InvokeCalls[0].FunctionName).To(Equal("rmng-hub-node-disconnected-hook"))
+			var event transport.PresenceEvent
+			Expect(json.Unmarshal(lambdaMock.InvokeCalls[0].Payload, &event)).To(Succeed())
+			Expect(event.ClientID).To(Equal(hubID))
+		})
+
+		It("should take a grouped node's roles and plugin transport from its row, without reading its record", func() {
+			const hubID = "test-grouped-hub-id"
+			sys := rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())
+			Expect(group_node_db.NewGroupNodeDB(sys).AddNode(groupID, hubID, group_node_db.MQTTNode, []string{"hub"})).To(Succeed())
+			AddNodeSessionToDB(ctx, hubID, "current-session-id")
+			lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+			lambdaMock.InvokeCalls = nil
+			dbMock := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+			dbMock.ProfileReset()
+
+			Expect(handlePresenceEvent(ctx, transport.PresenceEvent{ClientID: hubID, EventType: "disconnected", SessionID: "current-session-id"})).To(Succeed())
+
+			profile := dbMock.ProfileGet()
+			Expect(profile.Accesses[node_details_db.NodeDetailsTable].ReadCount).To(BeZero(), "the record is read")
+			Expect(lambdaMock.InvokeCalls).To(HaveLen(1))
+			Expect(*lambdaMock.InvokeCalls[0].FunctionName).To(Equal("rmng-hub-node-disconnected-hook"))
+		})
+
+		It("should invoke no hook for a grouped node whose row copies no roles", func() {
+			const plainID = "test-grouped-plain-id"
+			sys := rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())
+			Expect(group_node_db.NewGroupNodeDB(sys).AddNode(groupID, plainID, group_node_db.MQTTNode, nil)).To(Succeed())
+			AddNodeSessionToDB(ctx, plainID, "current-session-id")
+			lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+			lambdaMock.InvokeCalls = nil
+			dbMock := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+			dbMock.ProfileReset()
+
+			Expect(handlePresenceEvent(ctx, transport.PresenceEvent{ClientID: plainID, EventType: "disconnected", SessionID: "current-session-id"})).To(Succeed())
+
+			profile := dbMock.ProfileGet()
+			Expect(profile.Accesses[node_details_db.NodeDetailsTable].ReadCount).To(BeZero(), "the record is read")
+			Expect(lambdaMock.InvokeCalls).To(BeEmpty())
+		})
+
+		It("should invoke no hook for a node with no role", func() {
+			lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+			lambdaMock.InvokeCalls = nil
+
+			Expect(handlePresenceEvent(ctx, transport.PresenceEvent{ClientID: nodeID, EventType: "disconnected", SessionID: sessionID})).To(Succeed())
+
+			Expect(lambdaMock.InvokeCalls).To(BeEmpty())
 		})
 
 		It("should handle invalid event type", func() {
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:    nodeID,
 				EventType:   "invalid_event",
 				IPAddress:   "192.168.1.1",
@@ -350,7 +400,7 @@ var _ = Describe("Presence Event Handler", func() {
 		})
 
 		It("should handle missing client ID", func() {
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				EventType:   "disconnected",
 				IPAddress:   "192.168.1.1",
 				PrincipalID: "test-principal-id",
@@ -365,7 +415,7 @@ var _ = Describe("Presence Event Handler", func() {
 		})
 
 		It("should handle missing session ID", func() {
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:    nodeID,
 				EventType:   "disconnected",
 				IPAddress:   "192.168.1.1",
@@ -385,7 +435,7 @@ var _ = Describe("Presence Event Handler", func() {
 			testTimestamp := int64(1773234367770)
 			test_utils.ManuallyAddNodeToGroup(ctx, groupID, newNodeID)
 
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:      newNodeID,
 				EventType:     "connected",
 				IPAddress:     "192.168.1.1",
@@ -452,7 +502,7 @@ var _ = Describe("Presence Event Handler", func() {
 			newSessionID := "new-session-id"
 			testTimestamp := int64(1773234367770)
 
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:    nodeID,
 				EventType:   "connected",
 				IPAddress:   "192.168.1.2",
@@ -500,7 +550,7 @@ var _ = Describe("Presence Event Handler", func() {
 			minimalSessionID := "test-session-minimal"
 			test_utils.ManuallyAddNodeToGroup(ctx, groupID, minimalNodeID)
 
-			event := node.PresenceEvent{
+			event := transport.PresenceEvent{
 				ClientID:  minimalNodeID,
 				EventType: "connected",
 				SessionID: minimalSessionID,
@@ -580,7 +630,7 @@ var _ = Describe("Presence Event Handler", func() {
 
 	Describe("handleSQSBatch", func() {
 		It("should process a batch of presence events", func() {
-			body, _ := json.Marshal(node.PresenceEvent{
+			body, _ := json.Marshal(transport.PresenceEvent{
 				ClientID:    nodeID,
 				EventType:   "disconnected",
 				SessionID:   sessionID,
@@ -600,7 +650,7 @@ var _ = Describe("Presence Event Handler", func() {
 		})
 
 		It("should report partial batch failures for invalid messages", func() {
-			validBody, _ := json.Marshal(node.PresenceEvent{
+			validBody, _ := json.Marshal(transport.PresenceEvent{
 				ClientID:    nodeID,
 				EventType:   "disconnected",
 				SessionID:   sessionID,
@@ -633,14 +683,14 @@ var _ = Describe("Presence Event Handler", func() {
 			test_utils.ManuallyAddNodeToGroup(ctx, groupID, nodeID2)
 			AddNodeSessionToDB(ctx, nodeID2, sessionID2)
 
-			body1, _ := json.Marshal(node.PresenceEvent{
+			body1, _ := json.Marshal(transport.PresenceEvent{
 				ClientID:    nodeID,
 				EventType:   "disconnected",
 				SessionID:   sessionID,
 				IPAddress:   "192.168.1.1",
 				PrincipalID: "principal-1",
 			})
-			body2, _ := json.Marshal(node.PresenceEvent{
+			body2, _ := json.Marshal(transport.PresenceEvent{
 				ClientID:    nodeID2,
 				EventType:   "disconnected",
 				SessionID:   sessionID2,
@@ -661,7 +711,7 @@ var _ = Describe("Presence Event Handler", func() {
 		})
 
 		It("should skip user events", func() {
-			body, _ := json.Marshal(node.PresenceEvent{
+			body, _ := json.Marshal(transport.PresenceEvent{
 				ClientID:    "user:test-user-id",
 				EventType:   "disconnected",
 				SessionID:   "user-session",

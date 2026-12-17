@@ -6,6 +6,7 @@ package node_test
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,8 +21,8 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/hooks"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
@@ -31,6 +32,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/iot"
+	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -102,7 +104,7 @@ var _ = Describe("NodeDetailsDB", func() {
 
 	// Deliberately no ManuallyAddNodeToGroup: this node belongs to no group, so
 	// its shadow name is the bare "params-" that GetShadowNameForNodeGroups
-	// renders for an empty group — the name such a device reports into.
+	// renders for an empty group — the name such a device publishes into.
 	Describe("NodeWriteShadow for a group-less node", func() {
 		var data node.ReportedOrDesiredShadow
 
@@ -222,14 +224,15 @@ var _ = Describe("NodeDetailsDB", func() {
 		})
 	})
 
-	Describe("PublishToDevice", func() {
-		It("should successfully publish to the device", func() {
-			err := testNode.PublishToDevice(testUserContext, "rainmaker/nodes/desired", map[string]interface{}{"key1": "value1", "key2": 42})
+	Describe("SendFromCloud", func() {
+		It("should successfully send to the device", func() {
+			testNode.SetCloudTransport("mqtt")
+			err := testNode.SendFromCloud(testUserContext, map[string]interface{}{"key1": "value1", "key2": 42})
 			Expect(err).To(BeNil())
 
 			iotDataClient := awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
 			Expect(iotDataClient.PublishCalls).To(HaveLen(1))
-			Expect(*iotDataClient.PublishCalls[0].Topic).To(Equal("rainmaker/nodes/desired"))
+			Expect(*iotDataClient.PublishCalls[0].Topic).To(Equal("rainmaker/nodes/" + testNodeID + "/from_cloud"))
 			Expect(iotDataClient.PublishCalls[0].Payload).To(Equal([]byte(`{"key1":"value1","key2":42}`)))
 
 			iotDataClient.Shadows[testNodeID] = nil
@@ -237,7 +240,7 @@ var _ = Describe("NodeDetailsDB", func() {
 
 		It("should fail if user does not have publish to device access", func() {
 			invalidUserContext := rmngctx.NewRmngContext(user.NewUser("invalid-user-id"))
-			err := testNode.PublishToDevice(invalidUserContext, "desired", map[string]interface{}{"key1": "value1", "key2": 42})
+			err := testNode.SendFromCloud(invalidUserContext, map[string]interface{}{"key1": "value1", "key2": 42})
 			Expect(err).To(HaveOccurred())
 			Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("user does not have publish to device access"))
 
@@ -265,15 +268,6 @@ var _ = Describe("NodeDetailsDB", func() {
 			})
 		})
 
-		It("should return an error when called by a non-node accessor", func() {
-			nonNodeContext := rmngctx.NewRmngContext(user.NewUser("user-id"))
-			service := config.NewConfigService()
-
-			_, err := service.SetNodeConfig(nonNodeContext, map[string]interface{}{"key": "value"})
-			Expect(err).To(HaveOccurred())
-			Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("only nodes can set their own config"))
-		})
-
 		It("should successfully update Alexa enabled status", func() {
 			// First put some initial config as the node
 			err := nodeDetailsDB.UpdateServiceData("config", map[string]interface{}{"key": "value"})
@@ -285,20 +279,18 @@ var _ = Describe("NodeDetailsDB", func() {
 			Expect(err).To(BeNil())
 
 			// Verify the update
-			alexaEn, err := testNode.GetAlexaEnStatus(testUserContext.Context)
+			alexaEn, err := testUserNodeDetailsDB.GetServiceData(testNodeID, "alexa_en")
 			Expect(err).To(BeNil())
-			Expect(alexaEn).To(Not(BeNil()))
-			Expect(*alexaEn).To(BeTrue())
+			Expect(alexaEn).To(Equal(true))
 
 			// Update Alexa enabled status to false
 			err = testNode.UpdateAlexaEnabled(testUserContext.Context, false)
 			Expect(err).To(BeNil())
 
 			// Verify the update
-			alexaEn, err = testNode.GetAlexaEnStatus(testUserContext.Context)
+			alexaEn, err = testUserNodeDetailsDB.GetServiceData(testNodeID, "alexa_en")
 			Expect(err).To(BeNil())
-			Expect(alexaEn).To(Not(BeNil()))
-			Expect(*alexaEn).To(BeFalse())
+			Expect(alexaEn).To(Equal(false))
 
 			// Verify original config is still preserved
 			nd, err := testUserNodeDetailsDB.GetNodeDetails(testNodeID)
@@ -567,7 +559,7 @@ var _ = Describe("Node", func() {
 		It("should successfully read from desired shadow", func() {
 			test_utils.SetupShadow(testNode.GetID(), shadowState, group_node_db.NodesGroups{Group: "test-group-id"})
 
-			desiredState, err := testNode.ReadFromDesiredShadow(testUserContext)
+			desiredState, err := testNode.ReadFromShadow(testUserContext, "desired")
 			Expect(err).To(BeNil())
 			Expect(desiredState.Params).ToNot(BeNil())
 			Expect(desiredState.Params["status"]).To(Equal("offline"))
@@ -579,7 +571,7 @@ var _ = Describe("Node", func() {
 			Expect(err).To(BeNil())
 			Expect(reportedState).To(Equal(node.ReportedOrDesiredShadow{}))
 
-			desiredState, err := testNode.ReadFromDesiredShadow(testUserContext)
+			desiredState, err := testNode.ReadFromShadow(testUserContext, "desired")
 			Expect(err).To(BeNil())
 			Expect(desiredState).To(Equal(node.ReportedOrDesiredShadow{}))
 		})
@@ -636,12 +628,17 @@ var _ = Describe("Node", func() {
 
 		Context("Basic tests", func() {
 			It("should successfully register a node in IoT Core", func() {
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(BeNil())
 				Expect(nodeIDRegistered).To(Equal(testNode.GetID()))
 
 				// Verify the thing was created
 				Expect(iotClient.VerifyThingExists(testNode.GetID())).To(BeTrue())
+
+				// A registered node is reached over its own MQTT session.
+				details, err := node_details_db.NewNodeDetailsDB(testUserContext).GetNodeDetails(testNode.GetID())
+				Expect(err).To(BeNil())
+				Expect(details.CloudTransport()).To(Equal("mqtt"))
 
 				// Verify certificate registration and activation
 				Expect(iotClient.VerifyCertificateExists(nodeCert)).To(BeTrue())
@@ -655,13 +652,13 @@ var _ = Describe("Node", func() {
 
 			It("should reject a duplicate registration", func() {
 				// First registration
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(BeNil())
 				Expect(nodeIDRegistered).To(Equal(testNode.GetID()))
 
 				// Second registration with same certificate. The node id still
 				// comes back alongside the error so callers can report it.
-				nodeIDRegistered, err = node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err = node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(MatchError(node.ErrNodeAlreadyRegistered))
 				Expect(nodeIDRegistered).To(Equal(testNode.GetID()))
 
@@ -675,7 +672,7 @@ var _ = Describe("Node", func() {
 			})
 
 			It("should reject a duplicate before touching IoT Core", func() {
-				_, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				_, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(BeNil())
 
 				// Drop the Thing so any IoT work in the second attempt is visible:
@@ -684,7 +681,7 @@ var _ = Describe("Node", func() {
 				delete(iotClient.GetThingsDirect(), testNode.GetID())
 				Expect(iotClient.VerifyThingExists(testNode.GetID())).To(BeFalse())
 
-				_, err = node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				_, err = node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(MatchError(node.ErrNodeAlreadyRegistered))
 				Expect(iotClient.VerifyThingExists(testNode.GetID())).To(BeFalse(),
 					"a duplicate must not re-provision the node in IoT Core")
@@ -693,7 +690,7 @@ var _ = Describe("Node", func() {
 			It("rejects a CN containing \"--\" or ending in \"-\" before touching IoT Core", func() {
 				for _, nodeID := range []string{"bridge--device", "bridge-"} {
 					cert := test_utils.SelfSignedCertPEM(nodeID)
-					nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, cert, "", []string{}, []string{}, "test-user-id", nil)
+					nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, cert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 					Expect(err).To(MatchError(node.ErrInvalidNodeID), nodeID)
 					Expect(nodeIDRegistered).To(Equal(nodeID))
 					Expect(iotClient.VerifyThingExists(nodeID)).To(BeFalse(), nodeID)
@@ -703,7 +700,7 @@ var _ = Describe("Node", func() {
 
 			It("should handle invalid certificate format", func() {
 				invalidCert := "invalid-certificate-format"
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, invalidCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, invalidCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(HaveOccurred())
 				Expect(nodeIDRegistered).To(Equal(""))
 
@@ -723,7 +720,7 @@ var _ = Describe("Node", func() {
 
 				// Full registration should now recover the ARN of the existing
 				// cert and complete the rest of the flow rather than failing.
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(BeNil())
 				Expect(nodeIDRegistered).To(Equal(testNode.GetID()))
 
@@ -741,7 +738,7 @@ var _ = Describe("Node", func() {
 				Expect(err).To(BeNil())
 
 				// Full registration should still work
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(BeNil())
 				Expect(nodeIDRegistered).To(Equal(testNode.GetID()))
 
@@ -763,7 +760,7 @@ var _ = Describe("Node", func() {
 				Expect(err).To(BeNil())
 
 				// Full registration should still work
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(BeNil())
 				Expect(nodeIDRegistered).To(Equal(testNode.GetID()))
 
@@ -778,7 +775,7 @@ var _ = Describe("Node", func() {
 				// Make thing creation fail
 				iotClient.ForceThingCreationError = true
 
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(HaveOccurred())
 				Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("failed to create thing"))
 				Expect(nodeIDRegistered).To(Equal("test-node"))
@@ -791,7 +788,7 @@ var _ = Describe("Node", func() {
 				// Make policy attachment fail
 				iotClient.ForcePolicyAttachmentError = true
 
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(HaveOccurred())
 				Expect(nodeIDRegistered).To(Equal("test-node"))
 
@@ -810,7 +807,7 @@ var _ = Describe("Node", func() {
 				iotClient.ForceCertAttachmentError = true
 
 				// Try full registration which should fail at attachment
-				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+				nodeIDRegistered, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 				Expect(err).To(HaveOccurred())
 				Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("failed to attach certificate to thing"))
 				Expect(nodeIDRegistered).To(Equal("test-node"))
@@ -821,36 +818,27 @@ var _ = Describe("Node", func() {
 			})
 		})
 
-		Context("Node-register hook (OnNodeRegister)", func() {
-			It("invokes the node-register hook with the node's capabilities", func() {
-				calls := installHook("", nil)
-
-				_, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", nil, nil, "test-user-id", []string{"camera"})
+		Context("Role policies (AttachRolePolicies)", func() {
+			It("attaches each role's policy to the node's cert", func() {
+				_, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", nil, nil, "test-user-id", node.Registration{Roles: []string{"camera"}})
 				Expect(err).To(BeNil())
-
-				events := *calls
-				Expect(events).To(HaveLen(1))
-				Expect(events[0].NodeID).To(Equal(testNode.GetID()))
-				Expect(events[0].Capabilities).To(Equal([]string{"camera"}))
-				Expect(events[0].CertArn).NotTo(BeEmpty())
+				Expect(iotClient.GetAttachedPolicies(certArnOf(iotClient, nodeCert))).To(ContainElement("rmng-camera-policy"))
 			})
 
-			It("does not invoke the hook when no capabilities are requested", func() {
-				calls := installHook("", nil)
-
-				_, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", nil, nil, "test-user-id", nil)
+			It("attaches no role policy when no roles are requested", func() {
+				_, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", nil, nil, "test-user-id", node.Registration{})
 				Expect(err).To(BeNil())
-				Expect(*calls).To(BeEmpty())
+				Expect(iotClient.GetAttachedPolicies(certArnOf(iotClient, nodeCert))).NotTo(ContainElement(HavePrefix("rmng-camera")))
 			})
 
-			It("fails registration and rolls back when the hook errors", func() {
-				// A hook that cannot complete must abort registration: the node would
-				// otherwise be provisioned without the policies its capability needs.
-				installHook("", rmerror.NewRMError(nil, "hook unavailable"))
+			It("fails registration and rolls back when a role's policy does not exist", func() {
+				// A role whose stack is not deployed aborts registration, or the node would lack the policies its role needs.
+				missingRolePolicy("camera")
 
-				_, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", nil, nil, "test-user-id", []string{"camera"})
+				_, err := node.RegisterNodeInRmng(testUserContext, nodeCert, "", nil, nil, "test-user-id", node.Registration{Roles: []string{"camera"}})
 				Expect(err).To(HaveOccurred())
-				Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("node-register hook failed"))
+				var unavailable *node.RoleUnavailableError
+				Expect(errors.As(err, &unavailable)).To(BeTrue())
 
 				// The deferred rollback removed the half-provisioned thing and cert.
 				Expect(iotClient.VerifyThingExists(testNode.GetID())).To(BeFalse())
@@ -1040,16 +1028,16 @@ var _ = Describe("Node", func() {
 		})
 
 		It("returns ErrNodeNotFound when the node is not registered", func() {
-			err := node.UpdateNodeInRmng(testCtx, "no-such-node", "", []string{"GroupA"}, []string{"env:prod"}, nil)
+			err := node.UpdateNodeInRmng(testCtx, "no-such-node", "", []string{"GroupA"}, []string{"env:prod"}, node.Registration{})
 			Expect(err).To(MatchError(node.ErrNodeNotFound))
 		})
 
 		It("applies tags and admin groups to an already-registered node", func() {
 			// Pre-register the node so node_details exists.
-			nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", []string{}, []string{}, "test-admin", nil)
+			nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", []string{}, []string{}, "test-admin", node.Registration{})
 			Expect(err).To(BeNil())
 
-			err = node.UpdateNodeInRmng(testCtx, nodeID, "", []string{"UpdatedGroup"}, []string{"env:staging"}, nil)
+			err = node.UpdateNodeInRmng(testCtx, nodeID, "", []string{"UpdatedGroup"}, []string{"env:staging"}, node.Registration{})
 			Expect(err).To(BeNil())
 
 			iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
@@ -1060,18 +1048,18 @@ var _ = Describe("Node", func() {
 		})
 
 		It("is idempotent — repeating an update is a no-op", func() {
-			nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", []string{}, []string{}, "test-admin", nil)
+			nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", []string{}, []string{}, "test-admin", node.Registration{})
 			Expect(err).To(BeNil())
 
-			Expect(node.UpdateNodeInRmng(testCtx, nodeID, "", []string{"GroupX"}, []string{"k:v"}, nil)).To(BeNil())
-			Expect(node.UpdateNodeInRmng(testCtx, nodeID, "", []string{"GroupX"}, []string{"k:v"}, nil)).To(BeNil())
+			Expect(node.UpdateNodeInRmng(testCtx, nodeID, "", []string{"GroupX"}, []string{"k:v"}, node.Registration{})).To(BeNil())
+			Expect(node.UpdateNodeInRmng(testCtx, nodeID, "", []string{"GroupX"}, []string{"k:v"}, node.Registration{})).To(BeNil())
 		})
 
 		It("accepts empty inputs (zero-row update is allowed)", func() {
-			nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", []string{}, []string{}, "test-admin", nil)
+			nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", []string{}, []string{}, "test-admin", node.Registration{})
 			Expect(err).To(BeNil())
 
-			Expect(node.UpdateNodeInRmng(testCtx, nodeID, "", nil, nil, nil)).To(BeNil())
+			Expect(node.UpdateNodeInRmng(testCtx, nodeID, "", nil, nil, node.Registration{})).To(BeNil())
 		})
 
 		Context("cert update path", func() {
@@ -1081,14 +1069,14 @@ var _ = Describe("Node", func() {
 			replacementCert := "-----BEGIN CERTIFICATE-----\nMIIDCTCCAfGgAwIBAgIUJxFymgxSNmN/Y1VA1xpjsfyE+P8wDQYJKoZIhvcNAQEL\nBQAwFDESMBAGA1UEAwwJYnVsa25vZGUxMB4XDTI1MDYyMDE3MDA0N1oXDTI2MDYy\nMDE3MDA0N1owFDESMBAGA1UEAwwJYnVsa25vZGUxMIIBIjANBgkqhkiG9w0BAQEF\nAAOCAQ8AMIIBCgKCAQEAxkOoaj9mf4bw7N9SV1zHvgtvszvauaay+k1eSeqbgOde\nfu0qwSZ8BLNtMstibHOwmpS4OPoxbW5KhyoBRdhcO2wUamEk6UdapXcOJiKa+u7I\n3AcpqMe5i3WVSAFttotfSeI0nTqAGPkTZOrDqZCwp2Hg+m6SFH2i1efXRYyMlGBP\nmU8B4HC84HoM19EJw4CIMUIUWR8WEugvHuaf5ano00lGr6QoHsgCWNyj533KgQ4A\nNwdqQ0h1gnv+Bdz/mCZ+FmveUn1jFfRokbceZqxaMmm5BN9cEmv2abpZgC9A5If6\n3rcv59aSLAIn/Sj/x1N9G9d/IyKQbwkKw1zquuyUdQIDAQABo1MwUTAdBgNVHQ4E\nFgQU4aX1iM6cEWbWl+Aua5WxJyaj9YswHwYDVR0jBBgwFoAU4aX1iM6cEWbWl+Au\na5WxJyaj9YswDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAVrsy\n8Fdeds02qFb5A5r2usNfSw3c30qIDtv0HSgfd5lVpvG1p5CE+ziyWtBuwxkzwEdE\n4JPJmXX5bQGyrZKlkD60K3kHq+Ed2hakiLJjB15DqNTk8pKTHjfYA0/mfXZKUtqP\nc03a8DPqjfbncHUOIyUaVr+o8O5dZIouGx9M84/RDbbemPjHAapshDNejLLA/gzT\n7/PGRQ7lGRlHu3NgIaoLAE0Q4Uwj7cycNugfQCnQF8nWSZyR192gh00alLb38p98\nE8tvw9wWDS8RMYV8KTP2nuB59OWxUSoNGtY+dnb88tLIiUE7odMjaBQY8id+Pg/9\n/fz2Ocw6G8/996nJdw==\n-----END CERTIFICATE-----"
 
 			It("replaces the existing cert with a new one and deactivates the old", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
 
 				iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
 				Expect(iotClient.VerifyCertificateExists(nodeCert)).To(BeTrue())
 				Expect(iotClient.VerifyCertificateActive(nodeCert)).To(BeTrue())
 
-				err = node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, nil)
+				err = node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, node.Registration{})
 				Expect(err).To(BeNil())
 
 				// New cert is registered, attached, and active.
@@ -1105,36 +1093,26 @@ var _ = Describe("Node", func() {
 				Expect(iotClient.VerifyCertificateActive(nodeCert)).To(BeFalse())
 			})
 
-			certArnOf := func(iotClient *mock.IoTClientMock, certPEM string) string {
-				certID, err := iotutil.GetCertIDFromPEM(certPEM)
-				Expect(err).To(BeNil())
-				cert, exists := iotClient.GetCertificateDirect(certID)
-				Expect(exists).To(BeTrue())
-				return cert.Arn
-			}
-
 			It("carries every policy of the old cert over to the replacement cert (#266)", func() {
-				installHook("", nil)
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", []string{"s3"})
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{Services: []string{"s3"}})
 				Expect(err).To(BeNil())
 
 				iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
 				oldCertArn := certArnOf(iotClient, nodeCert)
-				// A policy an optional stack's hook attached: core cannot derive it from capabilities or node_type.
+				// A policy an optional stack's hook attached: core cannot derive it from services or roles.
 				_, err = iotClient.AttachPolicy(testCtx.Context, &iot.AttachPolicyInput{PolicyName: aws.String("rmng-bridge-policy"), Target: aws.String(oldCertArn)})
 				Expect(err).To(BeNil())
 				oldPolicies := append([]string{}, iotClient.GetAttachedPolicies(oldCertArn)...)
 				Expect(oldPolicies).To(HaveLen(3))
 
-				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, nil)).To(Succeed())
+				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, node.Registration{})).To(Succeed())
 
 				Expect(iotClient.GetAttachedPolicies(certArnOf(iotClient, replacementCert))).To(ConsistOf(oldPolicies))
 				Expect(iotClient.VerifyCertificateActive(nodeCert)).To(BeFalse())
 			})
 
-			It("unions caller capabilities with the old cert's policies on a cert update", func() {
-				installHook("", nil)
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+			It("unions caller services with the old cert's policies on a cert update", func() {
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
 
 				iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
@@ -1143,19 +1121,19 @@ var _ = Describe("Node", func() {
 				Expect(err).To(BeNil())
 				oldPolicies := append([]string{}, iotClient.GetAttachedPolicies(oldCertArn)...)
 
-				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, []string{"s3"})).To(Succeed())
+				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, node.Registration{Services: []string{"s3"}})).To(Succeed())
 
 				filePolicy := cmp.Or(os.Getenv("DEVICE_FILE_POLICY_NAME"), "rmng-node-file-policy")
 				Expect(iotClient.GetAttachedPolicies(certArnOf(iotClient, replacementCert))).To(ConsistOf(append(oldPolicies, filePolicy)))
 			})
 
 			It("changes nothing when the old cert's policies cannot be read", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
 				iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
 				iotClient.ForceListAttachedPoliciesError = true
 
-				err = node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, nil)
+				err = node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, node.Registration{})
 				Expect(err).To(HaveOccurred())
 				Expect(rmerror.ErrorWithStack(err)).To(ContainSubstring("failed to read policies of old cert"))
 				Expect(iotClient.VerifyCertificateExists(replacementCert)).To(BeFalse())
@@ -1168,11 +1146,11 @@ var _ = Describe("Node", func() {
 			})
 
 			It("is a no-op when the supplied cert is already attached", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
 
 				// Re-submit the same cert as a "replacement".
-				err = node.UpdateNodeInRmng(testCtx, nodeID, nodeCert, nil, nil, nil)
+				err = node.UpdateNodeInRmng(testCtx, nodeID, nodeCert, nil, nil, node.Registration{})
 				Expect(err).To(BeNil())
 
 				iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
@@ -1185,11 +1163,11 @@ var _ = Describe("Node", func() {
 			})
 
 			It("is idempotent across repeated cert-update calls", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
 
-				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, nil)).To(BeNil())
-				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, nil)).To(BeNil())
+				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, node.Registration{})).To(BeNil())
+				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, node.Registration{})).To(BeNil())
 
 				iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
 				Expect(iotClient.VerifyCertificateActive(replacementCert)).To(BeTrue())
@@ -1197,24 +1175,24 @@ var _ = Describe("Node", func() {
 			})
 
 			It("returns ErrNodeNotFound when a cert is supplied but the node is missing", func() {
-				err := node.UpdateNodeInRmng(testCtx, "no-such-node", replacementCert, nil, nil, nil)
+				err := node.UpdateNodeInRmng(testCtx, "no-such-node", replacementCert, nil, nil, node.Registration{})
 				Expect(err).To(MatchError(node.ErrNodeNotFound))
 			})
 
 			It("rejects a malformed cert PEM with a clear reason", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
 
-				err = node.UpdateNodeInRmng(testCtx, nodeID, "not-a-pem", nil, nil, nil)
+				err = node.UpdateNodeInRmng(testCtx, nodeID, "not-a-pem", nil, nil, node.Registration{})
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("update node certificate"))
 			})
 
 			It("combines cert update with metadata updates in one call", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
 
-				err = node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, []string{"NewGroup"}, []string{"env:replaced"}, nil)
+				err = node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, []string{"NewGroup"}, []string{"env:replaced"}, node.Registration{})
 				Expect(err).To(BeNil())
 
 				iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
@@ -1226,160 +1204,150 @@ var _ = Describe("Node", func() {
 				Expect(iotData.VerifyTags(nodeID, map[string]string{"env": "replaced"}, nil, nil)).To(BeTrue())
 			})
 
-			It("fires the node-register hook with capabilities on a cert update (re-claim)", func() {
-				calls := installHook("", nil)
-
-				// Plain registration (no capabilities) must not fire the hook.
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
-				Expect(err).To(BeNil())
-				Expect(*calls).To(BeEmpty())
-
-				// A re-claim replaces the cert and re-supplies the claim's
-				// capabilities, so the hook must fire again with the NEW cert ARN —
-				// otherwise the capability policies would silently not be re-attached
-				// to the replacement cert (see spec 3.6).
-				err = node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, []string{"camera"})
+			It("attaches the roles' policies to the replacement cert on a re-claim", func() {
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
 
-				events := *calls
-				Expect(events).To(HaveLen(1))
-				Expect(events[0].NodeID).To(Equal(nodeID))
-				Expect(events[0].Capabilities).To(Equal([]string{"camera"}))
-				Expect(events[0].CertArn).NotTo(BeEmpty())
+				err = node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, node.Registration{Roles: []string{"camera"}})
+				Expect(err).To(BeNil())
+
+				iotClient := awscommon.GetIoTClient().(*mock.IoTClientMock)
+				Expect(iotClient.GetAttachedPolicies(certArnOf(iotClient, replacementCert))).To(ContainElement("rmng-camera-policy"))
 			})
 
-			It("leaves node_type empty and fires no type-changed hook when the hook classifies nothing and the stored node_type is empty", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+			It("stores no roles and fires no node-roles-changed hook when a re-claim of a node with none states none", func() {
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
-				installHook("", nil)
 				typeChanges := recordTypeChanges()
 
-				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, nil)).To(Succeed())
+				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, node.Registration{})).To(Succeed())
 
-				nodeType, err := node_details_db.NewNodeDetailsDB(testCtx).GetNodeType(nodeID)
+				roles, err := node_details_db.NewNodeDetailsDB(testCtx).GetRoles(nodeID)
 				Expect(err).To(BeNil())
-				Expect(nodeType).To(BeEmpty())
+				Expect(roles).To(BeEmpty())
 				Expect(typeChanges()).To(BeEmpty())
 			})
 
-			It("clears node_type and fires the type-changed hook when a re-claim classifies nothing and the stored node_type is bridge", func() {
-				installHook("bridge", nil)
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", []string{"bridge"})
+			It("clears the roles and fires the node-roles-changed hook when a re-claim of a hub states none", func() {
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{Roles: []string{"hub"}})
 				Expect(err).To(BeNil())
-				installHook("", nil)
 				typeChanges := recordTypeChanges()
 
-				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, nil)).To(Succeed())
+				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, node.Registration{})).To(Succeed())
 
-				nodeType, err := node_details_db.NewNodeDetailsDB(testCtx).GetNodeType(nodeID)
+				roles, err := node_details_db.NewNodeDetailsDB(testCtx).GetRoles(nodeID)
 				Expect(err).To(BeNil())
-				Expect(nodeType).To(BeEmpty())
-				Expect(typeChanges()).To(Equal([]nodelifecycle.NodeTypeChangedEvent{{NodeID: nodeID}}))
+				Expect(roles).To(BeEmpty())
+				Expect(typeChanges()).To(Equal([]hooks.NodeRolesChangedEvent{{Node: hooks.Node{NodeID: nodeID, CloudTransport: "mqtt", Roles: []string{"hub"}}}}))
 			})
 
-			It("sets node_type to bridge and fires no type-changed hook when the hook says bridge and the stored node_type is empty", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+			It("still fires the node-roles-changed hook on the retry of a re-claim whose group row write failed", func() {
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{Roles: []string{"hub"}})
 				Expect(err).To(BeNil())
-				installHook("bridge", nil)
+				test_utils.ManuallyAddNodeToGroup(testCtx, "reclaim-group", nodeID)
 				typeChanges := recordTypeChanges()
 
-				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, []string{"bridge"})).To(Succeed())
+				db := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+				awscommon.SetDynamoDBClient(&mock.FailingUpdateItem{DynamoDBMock: db, TableName: group_node_db.GroupDeviceMappingTable})
+				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, node.Registration{})).NotTo(Succeed())
+				Expect(typeChanges()).To(BeEmpty())
 
-				nodeType, err := node_details_db.NewNodeDetailsDB(testCtx).GetNodeType(nodeID)
+				awscommon.SetDynamoDBClient(db)
+				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, node.Registration{})).To(Succeed())
+				Expect(typeChanges()).To(HaveLen(1))
+			})
+
+			It("stores hub and fires no node-roles-changed hook when a re-claim of a node with no roles states hub", func() {
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
-				Expect(nodeType).To(Equal("bridge"))
+				typeChanges := recordTypeChanges()
+
+				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, node.Registration{Roles: []string{"hub"}})).To(Succeed())
+
+				roles, err := node_details_db.NewNodeDetailsDB(testCtx).GetRoles(nodeID)
+				Expect(err).To(BeNil())
+				Expect(roles).To(Equal([]string{"hub"}))
 				Expect(typeChanges()).To(BeEmpty())
 			})
 
-			It("keeps node_type bridge and fires no type-changed hook when the hook says bridge and the stored node_type is bridge", func() {
-				installHook("bridge", nil)
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", []string{"bridge"})
+			It("keeps hub and fires no node-roles-changed hook when a re-claim of a hub states hub", func() {
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{Roles: []string{"hub"}})
 				Expect(err).To(BeNil())
 				typeChanges := recordTypeChanges()
 
-				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, []string{"bridge"})).To(Succeed())
+				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, node.Registration{Roles: []string{"hub"}})).To(Succeed())
 
-				nodeType, err := node_details_db.NewNodeDetailsDB(testCtx).GetNodeType(nodeID)
+				roles, err := node_details_db.NewNodeDetailsDB(testCtx).GetRoles(nodeID)
 				Expect(err).To(BeNil())
-				Expect(nodeType).To(Equal("bridge"))
+				Expect(roles).To(Equal([]string{"hub"}))
 				Expect(typeChanges()).To(BeEmpty())
 			})
 
-			It("keeps node_type bridge and fires no type-changed hook on a bulk update where no capabilities are supplied", func() {
-				installHook("bridge", nil)
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", []string{"bridge"})
+			It("keeps hub and fires no node-roles-changed hook on a bulk update where no registration is supplied", func() {
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{Roles: []string{"hub"}})
 				Expect(err).To(BeNil())
-				installHook("", nil)
 				typeChanges := recordTypeChanges()
 
-				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, []string{"GroupA"}, []string{"env:prod"}, nil)).To(Succeed())
+				Expect(node.UpdateNodeInRmng(testCtx, nodeID, replacementCert, []string{"GroupA"}, []string{"env:prod"}, node.Registration{})).To(Succeed())
 
-				nodeType, err := node_details_db.NewNodeDetailsDB(testCtx).GetNodeType(nodeID)
+				roles, err := node_details_db.NewNodeDetailsDB(testCtx).GetRoles(nodeID)
 				Expect(err).To(BeNil())
-				Expect(nodeType).To(Equal("bridge"))
+				Expect(roles).To(Equal([]string{"hub"}))
 				Expect(typeChanges()).To(BeEmpty())
 			})
 
-			It("refuses to set node_type on a node with no row", func() {
+			It("refuses to set roles on a node with no row", func() {
 				detailsDB := node_details_db.NewNodeDetailsDB(testCtx)
-				Expect(detailsDB.SetNodeType("no-such-node", "bridge")).NotTo(Succeed())
+				Expect(detailsDB.SetRolesAndServices("no-such-node", []string{"hub"}, nil)).NotTo(Succeed())
 
-				nodeType, err := detailsDB.GetNodeType("no-such-node")
+				roles, err := detailsDB.GetRoles("no-such-node")
 				Expect(err).To(BeNil())
-				Expect(nodeType).To(BeEmpty())
+				Expect(roles).To(BeEmpty())
 			})
 
 			It("fails the update when the hook errors on the replacement cert", func() {
-				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", nil)
+				nodeID, err := node.RegisterNodeInRmng(testCtx, nodeCert, "", nil, nil, "test-admin", node.Registration{})
 				Expect(err).To(BeNil())
-				installHook("bridge", errors.New("attach failed"))
+				missingRolePolicy("hub")
 				typeChanges := recordTypeChanges()
 
-				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, nil, []string{"bridge"})).NotTo(Succeed())
+				Expect(node.ReplaceNodeInRmng(testCtx, nodeID, replacementCert, nil, node.Registration{Roles: []string{"hub"}})).NotTo(Succeed())
 
-				nodeType, err := node_details_db.NewNodeDetailsDB(testCtx).GetNodeType(nodeID)
+				roles, err := node_details_db.NewNodeDetailsDB(testCtx).GetRoles(nodeID)
 				Expect(err).To(BeNil())
-				Expect(nodeType).To(BeEmpty())
+				Expect(roles).To(BeEmpty())
 				Expect(typeChanges()).To(BeEmpty())
 			})
 		})
 	})
 })
 
-// hookCall is one node-register hook invocation, recorded by installHook.
-type hookCall struct {
-	NodeID       string
-	Capabilities []string
-	CertArn      string
+// missingRolePolicy makes role's policy absent, as when the stack serving role is not deployed.
+func missingRolePolicy(role string) {
+	awscommon.GetIoTClient().(*mock.IoTClientMock).MissingPolicies = map[string]bool{node.RolePolicyName(role): true}
 }
 
-// installHook registers a node-register hook that records its calls and returns the given result. Hooks accumulate, so it clears the set before and after the spec; a leftover failing hook would break every later registration.
-func installHook(nodeType string, hookErr error) *[]hookCall {
-	calls := &[]hookCall{}
-	nodelifecycle.RegisterNodeRegisterHook(nil)
-	DeferCleanup(func() { nodelifecycle.RegisterNodeRegisterHook(nil) })
-	nodelifecycle.RegisterNodeRegisterHook(func(_ *rmngctx.RmngContext, nodeID string, capabilities []string, certArn string) (string, error) {
-		*calls = append(*calls, hookCall{NodeID: nodeID, Capabilities: capabilities, CertArn: certArn})
-		return nodeType, hookErr
-	})
-	return calls
+// certArnOf is the ARN the IoT mock registered certPEM under.
+func certArnOf(iotClient *mock.IoTClientMock, certPEM string) string {
+	certID, err := iotutil.GetCertIDFromPEM(certPEM)
+	Expect(err).To(BeNil())
+	cert, exists := iotClient.GetCertificateDirect(certID)
+	Expect(exists).To(BeTrue())
+	return cert.Arn
 }
 
-// recordTypeChanges points the node-type-changed hook at the Lambda mock and returns a func that decodes the events invoked on it since.
-func recordTypeChanges() func() []nodelifecycle.NodeTypeChangedEvent {
-	const fnName = "test-node-type-changed-hook"
-	Expect(os.Setenv("NODE_TYPE_CHANGED_HOOK_FUNCTION_NAME", fnName)).To(Succeed())
-	DeferCleanup(os.Unsetenv, "NODE_TYPE_CHANGED_HOOK_FUNCTION_NAME")
+// recordTypeChanges returns a func that decodes the node-roles-changed hook events invoked on the Lambda mock since.
+func recordTypeChanges() func() []hooks.NodeRolesChangedEvent {
 	lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
 	lambdaMock.InvokeCalls = nil
 
-	return func() []nodelifecycle.NodeTypeChangedEvent {
-		var events []nodelifecycle.NodeTypeChangedEvent
+	return func() []hooks.NodeRolesChangedEvent {
+		var events []hooks.NodeRolesChangedEvent
 		for _, call := range lambdaMock.InvokeCalls {
-			if *call.FunctionName != fnName {
+			if !strings.HasSuffix(*call.FunctionName, "-node-roles-changed-hook") {
 				continue
 			}
-			var event nodelifecycle.NodeTypeChangedEvent
+			var event hooks.NodeRolesChangedEvent
 			Expect(json.Unmarshal(call.Payload, &event)).To(Succeed())
 			events = append(events, event)
 		}
@@ -1523,9 +1491,9 @@ var _ = Describe("Config change percolation", func() {
 	})
 
 	It("emits config_change with every device as added on the first setNodeConfig", func() {
-		grp, err := group.CreateGroupForUser(ctx, "config-change-group")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "config-change-group", nil)
 		Expect(err).To(BeNil())
-		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nil)).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, group_node_db.MQTTNode)).To(BeNil())
 
 		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
 		lambdaMock.InvokeCalls = nil
@@ -1541,9 +1509,9 @@ var _ = Describe("Config change percolation", func() {
 	})
 
 	It("emits config_change with added and removed device ids when setNodeConfig changes the list", func() {
-		grp, err := group.CreateGroupForUser(ctx, "config-change-group")
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "config-change-group", nil)
 		Expect(err).To(BeNil())
-		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nil)).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, group_node_db.MQTTNode)).To(BeNil())
 
 		nodeCtx := rmngctx.NewRmngContext(n)
 		resp := &node.DataToDevice{Data: map[string]interface{}{}}
@@ -1566,10 +1534,27 @@ var _ = Describe("Config change percolation", func() {
 		Expect(events[0]["notify"]).To(HaveKey("smartthings"))
 	})
 
-	It("does not emit when the device list is unchanged", func() {
-		grp, err := group.CreateGroupForUser(ctx, "config-change-group")
+	It("still emits config_change when the config hook fails, since the repeated upload no longer differs", func() {
+		DeferCleanup(test_utils.UseTransports(test_utils.FakeTransport{Subscribed: []transport.Hook{transport.HookNodeConfigUploaded}}))
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "config-change-group", nil)
 		Expect(err).To(BeNil())
-		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, nil)).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, group_node_db.PluginNode(test_utils.FakeTransportName, false))).To(BeNil())
+		Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).ClaimForCloudTransportAsRead(nodeID, test_utils.FakeTransportName, nil)).To(Succeed())
+		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
+		lambdaMock.InvokeCalls = nil
+		awscommon.SetLambdaClient(failsAllBut{LambdaClientInterface: lambdaMock, function: notificationsFn})
+
+		resp := &node.DataToDevice{Data: map[string]interface{}{}}
+		Expect(n.HandleSetNodeConfig(ctx.Context, deviceConfig("A"), resp)).NotTo(Succeed())
+
+		awscommon.SetLambdaClient(lambdaMock)
+		Expect(configChangeInvokes(notificationsFn)).To(HaveLen(1))
+	})
+
+	It("does not emit when the device list is unchanged", func() {
+		grp, err := group.CreateGroupForUserWithOptions(ctx, "config-change-group", nil)
+		Expect(err).To(BeNil())
+		Expect(node.ShadowNodeAddToGroup(ctx, nodeID, grp.GroupID, group_node_db.MQTTNode)).To(BeNil())
 
 		nodeCtx := rmngctx.NewRmngContext(n)
 		resp := &node.DataToDevice{Data: map[string]interface{}{}}
@@ -1590,3 +1575,16 @@ var _ = Describe("Config change percolation", func() {
 		Expect(configChangeInvokes(notificationsFn)).To(BeEmpty())
 	})
 })
+
+// failsAllBut fails every invoke except of function.
+type failsAllBut struct {
+	awscommon.LambdaClientInterface
+	function string
+}
+
+func (f failsAllBut) Invoke(ctx context.Context, in *lambda.InvokeInput, opts ...func(*lambda.Options)) (*lambda.InvokeOutput, error) {
+	if aws.ToString(in.FunctionName) != f.function {
+		return nil, errors.New("throttled")
+	}
+	return f.LambdaClientInterface.Invoke(ctx, in, opts...)
+}

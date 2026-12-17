@@ -114,7 +114,7 @@ So the repair lives with the write. `service/params` is the seam every checked p
 
 This covers the MCP caller only. Apps publish params straight to MQTT with scoped STS credentials
 and no Lambda in the path, and the voice integrations publish through
-`Node.PublishToDeviceDesired` unchecked, so neither is affected.
+core's to-node path unchecked, so neither is affected.
 
 ## 3. Tools
 

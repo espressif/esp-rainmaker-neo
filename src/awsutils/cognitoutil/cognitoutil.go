@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"strings"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
@@ -107,7 +106,7 @@ type LoginResponse struct {
 // NewCognitoService builds a service for a pool we own: the pool id enables the Admin* operations
 // and the JWKS is loaded from the SSM snapshot our deploy writes.
 func NewCognitoService(ctx context.Context, userPoolID, userPoolClientID, userPoolJWKSParameterName string) (*CognitoService, error) {
-	userPoolJWKS, err := ssmutil.GetParameterWithCaching(ctx, userPoolJWKSParameterName, false) // Caching as the info is not expected to change frequently and leads to throttling errors for sign in
+	userPoolJWKS, err := ssmutil.GetParameterEnvCached(ctx, userPoolJWKSParameterName, false) // Caching as the info is not expected to change frequently and leads to throttling errors for sign in
 	if err != nil {
 		return nil, rmerror.NewRMError(err, fmt.Sprintf("failed to get JWKS from SSM parameter %s", userPoolJWKSParameterName))
 	}
@@ -127,17 +126,7 @@ func NewCognitoService(ctx context.Context, userPoolID, userPoolClientID, userPo
 	}, nil
 }
 
-// NewAppClientService builds a service for a pool we do not own, reached only through the
-// unauthenticated app-client operations (sign-up, password auth, password recovery). It takes no
-// pool id and no key set because none of those operations needs either, so the Admin* methods on
-// this value have nothing to act on.
-func NewAppClientService(clientID, clientSecret string) *CognitoService {
-	return NewAppClientServiceForRegion(clientID, clientSecret, "")
-}
-
-// NewAppClientServiceForRegion is NewAppClientService for a pool in a specific region — the
-// unauthenticated app-client operations (InitiateAuth/SignUp/recovery) must hit that region's
-// Cognito endpoint. An empty region uses the deployment-region client.
+// NewAppClientServiceForRegion takes no pool id or key set because it serves only the unauthenticated app-client operations of a pool we do not own, which must hit that pool's region (empty means the deployment region).
 func NewAppClientServiceForRegion(clientID, clientSecret, region string) *CognitoService {
 	return &CognitoService{
 		client:           awscommon.CognitoProviderClientForRegion(region),
@@ -189,15 +178,6 @@ func (c *CognitoService) SignUp(ctx context.Context, username, email, phone, pas
 		RequiresVerification: !output.UserConfirmed,
 		Message:              "User registered successfully",
 	}, nil
-}
-
-// IsUserUnconfirmed checks if a user exists in Cognito but has not confirmed their account
-func (c *CognitoService) IsUserUnconfirmed(ctx context.Context, username string) (bool, error) {
-	output, err := c.AdminGetUser(ctx, username)
-	if err != nil {
-		return false, err
-	}
-	return output.UserStatus == types.UserStatusTypeUnconfirmed, nil
 }
 
 // ResendSignupCode resends the signup confirmation code
@@ -378,17 +358,6 @@ func (c *CognitoService) GlobalSignOut(ctx context.Context, accessToken string) 
 	return err
 }
 
-// InitiateAuthAdvanced provides advanced authentication with custom parameters
-func (c *CognitoService) InitiateAuthAdvanced(ctx context.Context, authFlow types.AuthFlowType, authParams map[string]string) (*cognitoidentityprovider.InitiateAuthOutput, error) {
-	input := &cognitoidentityprovider.InitiateAuthInput{
-		ClientId:       aws.String(c.UserPoolClientID),
-		AuthFlow:       authFlow,
-		AuthParameters: authParams,
-	}
-
-	return c.client.InitiateAuth(ctx, input)
-}
-
 // RespondToAuthChallenge handles authentication challenges
 func (c *CognitoService) RespondToAuthChallenge(ctx context.Context, challengeName types.ChallengeNameType, session *string, challengeResponses map[string]string) (*cognitoidentityprovider.RespondToAuthChallengeOutput, error) {
 	input := &cognitoidentityprovider.RespondToAuthChallengeInput{
@@ -477,21 +446,4 @@ func (c *CognitoService) AdminUpdateUserAttributes(ctx context.Context, username
 	}
 
 	return nil
-}
-
-func ExtractUserPoolIDFromIssuer(issuer string) string {
-	prefix := "https://cognito-idp."
-	suffix := ".amazonaws.com/"
-
-	if !strings.HasPrefix(issuer, prefix) {
-		return ""
-	}
-
-	idx := strings.Index(issuer, suffix)
-	if idx == -1 {
-		return ""
-	}
-
-	userPoolID := issuer[idx+len(suffix):]
-	return userPoolID
 }

@@ -13,4 +13,6 @@ package node
 type PublishInputEvent struct {
 	ThingName string                 `json:"thing_name"`
 	Data      map[string]interface{} `json:"data"`
+	// CloudTransport is projected by the rule that fed the event: absent for a device's own to_cloud topic, the plugin's name for a from-node message it republished.
+	CloudTransport string `json:"cloud_transport,omitempty"`
 }

@@ -4,210 +4,109 @@
 
 package parallel
 
-// The parallel processing utilities in this file enable efficient concurrent processing
-
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
-	"time"
 
-	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
-	"github.com/rs/zerolog"
-	"golang.org/x/sync/errgroup"
 )
 
-// ParallelOptions configures the behavior of parallel processing operations.
-// It allows customization of concurrency limits, timeout duration, and result collection.
 type ParallelOptions struct {
-	MaxRoutines    uint          // Maximum number of concurrent goroutines (default: 10)
-	Timeout        time.Duration // Optional timeout for processing, this is checked at the start of each item processing and hence should have a buffer to account for the total time taken to process one item
-	CollectResults bool          // Whether to collect and return results (default: true)
+	MaxRoutines uint // default: four per CPU, as the work is I/O bound
 }
 
-// ProcessParallel processes a slice of items concurrently and returns the results.
-// It supports generic types for both input items (T) and results (R).
-//
-// Parameters:
-//   - ctx: Caller's context. The fan-out inherits its deadline/cancellation (e.g. the API-GW/Lambda time budget), so dispatch stops once the caller's budget expires. processFunc must honor this same deadline through the context it closes over, so an in-flight AWS call unwinds instead of pinning a worker.
-//   - items: Slice of input items to process
-//   - processFunc: Function that processes each item and returns a result. Make sure to handle panics in the function. Also, keep this function simple and fast.
-//   - opts: Optional ParallelOptions to configure processing behavior
-//
-// Returns:
-//   - results: Slice of processed results (nil if CollectResults is false)
-//   - lastProcessed: The last successfully processed item
-//   - err: Error from context timeout/cancellation if it occurred
-//
-// The function handles panics in individual goroutines gracefully, ensuring that a panic in one routine doesn't affect others.
-// It also tracks the last successfully processed item even when not collecting results.
+// ProcessParallel runs fn on every item, whatever happens to the others, until ctx ends: items {1, 2, 3} where 2 fails -> results [r1, zero, r3], failed [2], 2's error. failed also lists an item that panicked or that ctx ended before it ran; lastProcessed is the last item handed to a worker. fn gets ctx, so an in-flight AWS call honours the caller's deadline.
 //
 // If you change this function, run BenchmarkParallelProcessing to check that performance has not degraded.
-func ProcessParallel[T, R any](ctx context.Context, items []T, processFunc func(T) R, opts ...ParallelOptions) (results []R, lastProcessed T, err error) {
-	zerolog.Ctx(ctx).Info().Msg("Starting parallel processing")
-
+func ProcessParallel[T, R any](ctx context.Context, items []T, fn func(context.Context, T) (R, error), opts ...ParallelOptions) (results []R, failed []T, lastProcessed T, err error) {
 	if len(items) == 0 {
-		return nil, lastProcessed, nil
+		return nil, nil, lastProcessed, nil
 	}
-
-	// Setup options
-	opt := ParallelOptions{
-		CollectResults: true,
-	}
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-	if uint(len(items)) < opt.MaxRoutines {
-		opt.MaxRoutines = uint(len(items))
-	}
-	if opt.MaxRoutines == 0 {
-		opt.MaxRoutines = uint(runtime.NumCPU() * 4) //As our current user case is more I/O bound rather than CPU bound, we can use more goroutines
-	}
-
-	// Derive the worker context from the caller's context so the fan-out inherits
-	// the caller's deadline; an optional per-run Timeout further bounds it.
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	if opt.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, opt.Timeout) //Context timeout
-		defer cancel()
-	}
-
-	// Initialize results if needed
-	if opt.CollectResults {
-		results = make([]R, len(items))
-	}
-
-	// Worker pool implementation
-	type workItem struct {
-		index int
-	}
-
-	workChan := make(chan workItem, opt.MaxRoutines)
-	var wg sync.WaitGroup
-
-	// Start workers
-	for i := uint(0); i < opt.MaxRoutines; i++ {
-		wg.Add(1)
-		//Separate go routines per worker to avoid blocking the main thread
-		go func() {
-			defer wg.Done()
-			for work := range workChan {
-				// Process with panic recovery
-				func() {
-					defer func() {
-						if r := recover(); r != nil {
-							// A panicking worker leaves the zero result behind, which a
-							// caller cannot tell apart from a legitimately empty one — the
-							// item would vanish from the output with no trace. Log it here
-							// so every caller gets that for free.
-							rlog.Error(ctx).Interface("panic", r).
-								Int("index", work.index).Msg("parallel worker panicked")
-						}
-					}()
-
-					result := processFunc(items[work.index])
-					if opt.CollectResults {
-						results[work.index] = result
-					}
-				}()
-
-				//Check for timeout after the processing is done
-				if ctx.Err() != nil {
-					return
-				}
-			}
-		}()
-	}
-
-	//Separate go routines to send work to workers to avoid blocking the main thread.
-	//The dispatcher is part of wg so its writes to lastProcessed happen-before the
-	//read at return (wg.Wait); it is not a worker, so close(workChan) still runs first.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer close(workChan)
-		for idx, item := range items {
-			select {
-			case <-ctx.Done(): //Check timeout before sending work to workers
-				return
-			case workChan <- workItem{index: idx}:
-				lastProcessed = item
-			}
-		}
-	}()
-
-	// Workers exit after their current item once ctx is cancelled; a processFunc
-	// that ignores the caller's deadline can still block here, so keep per-item
-	// work bounded by that same context.
-	wg.Wait()
-
-	zerolog.Ctx(ctx).Info().Msg("Parallel processing completed")
-
-	// Handle results based on context and CollectResults flag
-	if !opt.CollectResults {
-		return nil, lastProcessed, ctx.Err()
-	}
-	return results, lastProcessed, ctx.Err()
-}
-
-func processParallelTest[T, R any](ctx context.Context, items []T, processFunc func(T) R, opts ...ParallelOptions) (results []R, lastProcessed T, err error) {
-	//For ease of benchmarking
-	//Use this function to test the performance of the parallel processing against the original function
-	//It is not used in the production code
-
-	return results, lastProcessed, nil
-}
-
-// ProcessParallelErr is ProcessParallel for work that can fail: results come back in input order, and the first error, or a panic turned into one, cancels the context in-flight calls hold and starts no further items. Items {1, 2, 3} where 2 fails -> (nil, 2's error). CollectResults does not apply.
-func ProcessParallelErr[T, R any](ctx context.Context, items []T, processFunc func(context.Context, T) (R, error), opts ...ParallelOptions) ([]R, error) {
-	if len(items) == 0 {
-		return nil, nil
 	}
 	var opt ParallelOptions
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	limit := runtime.NumCPU() * 4
-	if opt.MaxRoutines > 0 {
-		limit = int(min(opt.MaxRoutines, uint(len(items)))) //nolint:gosec // G115: capped at len(items), so it fits an int
-	}
-	if opt.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, opt.Timeout)
-		defer cancel()
+	// Each slot is written by the one worker that takes its index, so no lock is needed.
+	results = make([]R, len(items))
+	errs := make([]error, len(items))
+	ran := make([]bool, len(items))
+	limit := routineLimit(opt, len(items))
+
+	// Flow: the dispatcher feeds item indices into workChan; limit workers take them and run fn; after wg.Wait, any item that did not run or returned an error goes into failed.
+	workChan := make(chan int, limit)
+	var wg sync.WaitGroup
+
+	// Workers: a fixed pool, so 10,000 items cost limit goroutines, not 10,000.
+	for range limit {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range workChan {
+				// Checked before running: select picks at random when ctx is done and the buffer has room, so an index can arrive after ctx ended. It is then left unrun and listed in failed.
+				if ctx.Err() != nil {
+					return
+				}
+				ran[i] = true
+				results[i], errs[i] = run(ctx, fn, items[i], i)
+			}
+		}()
 	}
 
-	results := make([]R, len(items))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(limit)
-	for i, item := range items {
-		if gctx.Err() != nil {
-			break
-		}
-		g.Go(func() (err error) {
-			// Go blocks for a free slot, so an earlier failure can land between the check above and this start.
-			if err := gctx.Err(); err != nil {
-				return err
+	// Dispatcher: hands indices over in input order and stops at ctx's deadline. It is part of wg so its writes to lastProcessed happen-before the read at return; it is not a worker, so close(workChan) still runs first.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(workChan)
+		for i, item := range items {
+			select {
+			case <-ctx.Done():
+				return
+			case workChan <- i:
+				lastProcessed = item
 			}
-			defer func() {
-				if r := recover(); r != nil {
-					err = rmerror.NewRMError(nil, fmt.Sprintf("parallel worker panicked on item %d: %v", i, r))
-				}
-			}()
-			results[i], err = processFunc(gctx, item)
-			return err
-		})
+		}
+	}()
+
+	// Workers exit at their next item once ctx is cancelled; an fn that ignores ctx can still block here.
+	wg.Wait()
+
+	// Collect: an item that never ran failed with ctx's error, one that ran failed with its own.
+	var failures []error
+	for i, item := range items {
+		switch {
+		case !ran[i]:
+			failed = append(failed, item)
+		case errs[i] != nil:
+			failed = append(failed, item)
+			failures = append(failures, errs[i])
+		}
 	}
-	if err := g.Wait(); err != nil {
-		return nil, err
+	if len(failed) > len(failures) {
+		failures = append(failures, ctx.Err())
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	return results, failed, lastProcessed, errors.Join(failures...)
+}
+
+// run turns a panic in fn into that item's error, so one bad item cannot crash the Lambda or vanish from failed.
+func run[T, R any](ctx context.Context, fn func(context.Context, T) (R, error), item T, i int) (result R, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = rmerror.NewRMError(nil, fmt.Sprintf("parallel worker panicked on item %d: %v", i, recovered))
+		}
+	}()
+	return fn(ctx, item)
+}
+
+// routineLimit is how many items run at once: MaxRoutines, never more than the items, else four per CPU.
+func routineLimit(opt ParallelOptions, items int) int {
+	if opt.MaxRoutines > 0 {
+		return int(min(opt.MaxRoutines, uint(items))) //nolint:gosec // G115: capped at len(items), so it fits an int
 	}
-	return results, nil
+	return min(runtime.NumCPU()*4, items)
 }

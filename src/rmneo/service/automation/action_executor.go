@@ -124,7 +124,7 @@ func (e *DefaultActionExecutor) executeActionTarget(ctx *rmngctx.RmngContext, gr
 	rlog.Info(ctx).Msgf("Updating node %s with parameter: %s = %v (automation %s)",
 		target.Node, target.Path, target.Value, automationID)
 
-	err = nodeInstance.PublishToDeviceDesired(ctx, paramUpdate)
+	err = nodeInstance.SendParams(ctx, paramUpdate)
 	if err != nil {
 		return rmerror.NewRMError(err, fmt.Sprintf("failed to update path %s on node %s",
 			target.Path, target.Node))

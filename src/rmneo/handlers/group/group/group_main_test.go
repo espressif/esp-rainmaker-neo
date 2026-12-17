@@ -17,8 +17,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_integration_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
@@ -97,8 +100,19 @@ var _ = Describe("Group Main", func() {
 			})
 		})
 
+		It("should still create a Matter group from a capabilities body, from an app that predates transports", func() {
+			response, err := handlePostGroup(ctx, events.APIGatewayProxyRequest{
+				HTTPMethod:     "POST",
+				Resource:       "/v1/groups",
+				Body:           `{"group_name": "Old App Matter Group", "capabilities": ["matter"]}`,
+				RequestContext: events.APIGatewayProxyRequestContext{Identity: events.APIGatewayRequestIdentity{CognitoIdentityID: userID, CognitoAuthenticationProvider: "https://issuer.example:" + userID}},
+			})
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusCreated), response.Body)
+			Expect(response.Body).To(ContainSubstring(`"matter"`))
+		})
+
 		It("should successfully create a group with matter capability", func() {
-			// Create group with matter capability
 			request := events.APIGatewayProxyRequest{
 				HTTPMethod: "POST",
 				Resource:   "/v1/groups",
@@ -123,7 +137,6 @@ var _ = Describe("Group Main", func() {
 			Expect(ok).To(BeTrue())
 			Expect(groupID).ToNot(BeEmpty())
 
-			// Get matter data from top-level of response (not nested under capability_data)
 			matterData, ok := rawResponse["matter"].(map[string]interface{})
 			Expect(ok).To(BeTrue(), "matter should be present at top level of response")
 
@@ -156,7 +169,6 @@ var _ = Describe("Group Main", func() {
 			Expect(err).To(BeNil())
 			Expect(result.Item["group_name"].(*types.AttributeValueMemberS).Value).To(Equal("Matter Group"))
 
-			// Verify capabilities list is stored
 			capList, ok := result.Item["capabilities"].(*types.AttributeValueMemberL)
 			Expect(ok).To(BeTrue())
 			Expect(capList.Value).To(HaveLen(1))
@@ -240,97 +252,114 @@ var _ = Describe("Group Main", func() {
 			})
 		})
 
-		It("should surface module-provided capability_data verbatim in list groups response", func() {
-			// Create a group
-			groupID := CreateGroup(ctx, "Capability Data Group", userID)
-
-			// Create a node and add to group
+		It("should surface a plugin's transport_details verbatim in list groups response", func() {
+			groupID := CreateGroup(ctx, "Transport Details Group", userID)
 			nodeID := "test-extcap-node"
-			test_utils.ManuallyAddNodeToGroup(ctx, groupID, nodeID)
-
+			test_utils.ManuallyAddNodeToGroupWithTransports(ctx, groupID, nodeID, "extcap")
 			detailValue := "de152ff2-f070-4d0e-94da-770828b1770f"
 
-			// An optional module tags the node with its capability and writes the
-			// per-capability detail into capability_data. Core stores and returns
-			// capability_data verbatim — it does not interpret the capability name
-			// or its detail shape.
-			updateInput := &dynamodb.UpdateItemInput{
-				TableName: aws.String(group_node_db.GroupDeviceMappingTable),
-				Key: map[string]types.AttributeValue{
-					"group_id": &types.AttributeValueMemberS{Value: groupID},
-					"node_id":  &types.AttributeValueMemberS{Value: nodeID},
-				},
-				UpdateExpression: aws.String("SET capabilities = :caps, capability_data = :cd"),
-				ExpressionAttributeValues: map[string]types.AttributeValue{
-					":caps": &types.AttributeValueMemberL{
-						Value: []types.AttributeValue{
-							&types.AttributeValueMemberS{Value: "extcap"},
-						},
-					},
-					":cd": &types.AttributeValueMemberM{
-						Value: map[string]types.AttributeValue{
-							"extcap": &types.AttributeValueMemberM{
-								Value: map[string]types.AttributeValue{
-									"external_id": &types.AttributeValueMemberS{Value: detailValue},
-								},
-							},
-						},
-					},
-				},
-			}
-			_, err := dbMock.UpdateItem(ctx, updateInput)
-			Expect(err).To(BeNil())
-
-			// List groups
-			listGroupsResponse := ListGroups(ctx, userID)
-			Expect(listGroupsResponse.Groups).To(HaveLen(1))
-
-			// Verify node_details carries the capability + its detail verbatim
-			grp := listGroupsResponse.Groups[0]
-			Expect(grp.NodeDetails).ToNot(BeNil())
-			Expect(grp.NodeDetails).To(HaveKey(nodeID))
-
-			nodeInfo := grp.NodeDetails[nodeID]
-			Expect(nodeInfo.Capabilities).To(ContainElement("extcap"))
-
-			capData := nodeInfo.CapabilityDetails["extcap"].(map[string]interface{})
-			Expect(capData["external_id"]).To(Equal(detailValue))
-		})
-
-		It("should list rmng/matter node capabilities and derive matter_node_id", func() {
-			groupID := CreateGroup(ctx, "Capabilities Group", userID)
-			nodeID := "test-matter-node-id"
-			test_utils.ManuallyAddNodeToGroup(ctx, groupID, nodeID)
-
-			// Tag the node with rmng + matter, as node association does.
+			// Core stores and returns transport_details verbatim; it does not interpret a plugin's detail.
 			_, err := dbMock.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 				TableName: aws.String(group_node_db.GroupDeviceMappingTable),
 				Key: map[string]types.AttributeValue{
 					"group_id": &types.AttributeValueMemberS{Value: groupID},
 					"node_id":  &types.AttributeValueMemberS{Value: nodeID},
 				},
-				UpdateExpression: aws.String("SET capabilities = :caps"),
+				UpdateExpression: aws.String("SET transport_details = :td"),
 				ExpressionAttributeValues: map[string]types.AttributeValue{
-					":caps": &types.AttributeValueMemberL{Value: []types.AttributeValue{
-						&types.AttributeValueMemberS{Value: "rmng"},
-						&types.AttributeValueMemberS{Value: "matter"},
+					":td": &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+						"extcap": &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+							"external_id": &types.AttributeValueMemberS{Value: detailValue},
+						}},
 					}},
 				},
 			})
 			Expect(err).To(BeNil())
 
-			// matter_node_id is derived from the node_id, not stored. rmng carries no detail.
 			grp := ListGroups(ctx, userID).Groups[0]
-			test_utils.AssertNormalizedEqual(grp.NodeDetails, map[string]NodeCapabilityInfo{
+			test_utils.AssertNormalizedEqual(grp.NodeDetails, map[string]NodeTransportInfo{
 				nodeID: {
+					CloudTransport:    "extcap",
+					Transports:        []string{"extcap"},
+					Roles:             []string{},
+					TransportDetails:  map[string]interface{}{"extcap": map[string]interface{}{"external_id": detailValue}},
+					Capabilities:      []string{"extcap"},
+					CapabilityDetails: map[string]interface{}{"extcap": map[string]interface{}{"external_id": detailValue}},
+				},
+			})
+		})
+
+		It("should list a legacy row under the new names, and under the old ones for an app of the previous release", func() {
+			groupID := CreateGroup(ctx, "Legacy Row Group", userID)
+			nodeID := "test-matter-node-id"
+			test_utils.ManuallyAddLegacyNodeToGroup(ctx, groupID, nodeID, "rmng", "matter")
+			_, err := dbMock.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+				TableName: aws.String(group_node_db.GroupDeviceMappingTable),
+				Key: map[string]types.AttributeValue{
+					"group_id": &types.AttributeValueMemberS{Value: groupID},
+					"node_id":  &types.AttributeValueMemberS{Value: nodeID},
+				},
+				UpdateExpression: aws.String("SET capability_data = :cd"),
+				ExpressionAttributeValues: map[string]types.AttributeValue{
+					":cd": &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+						"extcap": &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+							"k": &types.AttributeValueMemberS{Value: "v"},
+						}},
+					}},
+				},
+			})
+			Expect(err).To(BeNil())
+
+			grp := ListGroups(ctx, userID).Groups[0]
+			test_utils.AssertNormalizedEqual(grp.NodeDetails, map[string]NodeTransportInfo{
+				nodeID: {
+					CloudTransport: "mqtt",
+					Transports:     []string{"mqtt", "matter"},
+					Roles:          []string{},
+					TransportDetails: map[string]interface{}{
+						"matter": map[string]interface{}{"matter_node_id": group.MatterNodeIDFromThingName(nodeID)},
+					},
 					Capabilities: []string{"rmng", "matter"},
 					CapabilityDetails: map[string]interface{}{
-						"matter": map[string]interface{}{
-							"matter_node_id": group.MatterNodeIDFromThingName(nodeID),
-						},
+						"matter": map[string]interface{}{"matter_node_id": group.MatterNodeIDFromThingName(nodeID)},
 					},
 				},
 			})
+		})
+
+		It("should list the roles a node registered with", func() {
+			groupID := CreateGroup(ctx, "Roles Group", userID)
+			nodeID := "test-bridge-node"
+			test_utils.ManuallyAddNodeToGroupWithTransports(ctx, groupID, nodeID, "mqtt")
+			Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())).AddNode(node_details_db.NewNodeDetails(nodeID, "mqtt", []string{"bridge", "controller"}, nil))).To(Succeed())
+
+			grp := ListGroups(ctx, userID).Groups[0]
+			Expect(grp.NodeDetails[nodeID].Roles).To(Equal([]string{"bridge", "controller"}))
+		})
+
+		It("should take roles from the group rows, so the listing does not depend on the nodes' records", func() {
+			groupID := CreateGroup(ctx, "Row Roles Group", userID)
+			Expect(group_node_db.NewGroupNodeDB(rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())).AddNode(groupID, "copied", group_node_db.MQTTNode, []string{"bridge"})).To(Succeed())
+			test_utils.ManuallyAddNodeToGroup(ctx, groupID, "before-roles")
+			awscommon.SetDynamoDBClient(&mock.FailingBatchGetItem{DynamoDBMock: dbMock, TableName: node_details_db.NodeDetailsTable})
+
+			grp := ListGroups(ctx, userID).Groups[0]
+			Expect(grp.NodeDetails["copied"].Roles).To(Equal([]string{"bridge"}))
+			Expect(grp.NodeDetails["before-roles"].Roles).To(BeEmpty())
+		})
+
+		It("should read the record of a node whose row has no roles once, and copy them to the row", func() {
+			groupID := CreateGroup(ctx, "Backfill Group", userID)
+			test_utils.ManuallyAddNodeToGroup(ctx, groupID, "old-hub")
+			Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())).AddNode(node_details_db.NewNodeDetails("old-hub", "mqtt", []string{"bridge"}, nil))).To(Succeed())
+			Expect(ListGroups(ctx, userID).Groups[0].NodeDetails["old-hub"].Roles).To(Equal([]string{"bridge"}))
+
+			dbMock.ProfileReset()
+			Expect(ListGroups(ctx, userID).Groups[0].NodeDetails["old-hub"].Roles).To(Equal([]string{"bridge"}))
+			profile := dbMock.ProfileGet()
+			Expect(profile.Accesses).NotTo(HaveKey(node_details_db.NodeDetailsTable))
+			_, writes := profile.TotalCounts()
+			Expect(writes).To(BeZero())
 		})
 
 		It("should successfully list groups, subgroups and nodes for the user", func() {
@@ -353,8 +382,9 @@ var _ = Describe("Group Main", func() {
 			AddNodeToSubgroup(ctx, groupID, nodeID1, subgroupID1, userID)
 			AddNodeToSubgroup(ctx, groupID, nodeID2, subgroupID2, userID)
 
+			// The first listing copies roles onto rows written before they held any; every later one is profiled here.
+			ListGroups(ctx, userID)
 			dbMock.ProfileReset()
-			// List groups
 			listGroupsResponse := ListGroups(ctx, userID)
 			profile := dbMock.ProfileGet()
 			readCount, writeCount := profile.TotalCounts()
@@ -369,9 +399,9 @@ var _ = Describe("Group Main", func() {
 					GroupName:  "Main Group",
 					AccessType: "primary",
 					NodeIDs:    []string{nodeID1, nodeID2},
-					NodeDetails: map[string]NodeCapabilityInfo{
-						nodeID1: {Capabilities: []string{"rmng"}},
-						nodeID2: {Capabilities: []string{"rmng"}},
+					NodeDetails: map[string]NodeTransportInfo{
+						nodeID1: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
+						nodeID2: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
 					},
 					Subgroups: []SubGroupInfo{
 						{
@@ -409,9 +439,9 @@ var _ = Describe("Group Main", func() {
 					GroupName:  "Main Group",
 					AccessType: "primary",
 					NodeIDs:    []string{nodeID1, nodeID2},
-					NodeDetails: map[string]NodeCapabilityInfo{
-						nodeID1: {Capabilities: []string{"rmng"}},
-						nodeID2: {Capabilities: []string{"rmng"}},
+					NodeDetails: map[string]NodeTransportInfo{
+						nodeID1: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
+						nodeID2: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
 					},
 					Subgroups: []SubGroupInfo{
 						{
@@ -524,9 +554,9 @@ var _ = Describe("Group Main", func() {
 					GroupName:  "Shared Group",
 					AccessType: "secondary",
 					NodeIDs:    []string{nodeID1, nodeID2},
-					NodeDetails: map[string]NodeCapabilityInfo{
-						nodeID1: {Capabilities: []string{"rmng"}},
-						nodeID2: {Capabilities: []string{"rmng"}},
+					NodeDetails: map[string]NodeTransportInfo{
+						nodeID1: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
+						nodeID2: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
 					},
 					Subgroups: []SubGroupInfo{
 						{
@@ -546,9 +576,9 @@ var _ = Describe("Group Main", func() {
 					GroupName:  "Shared Group",
 					AccessType: "primary",
 					NodeIDs:    []string{nodeID1, nodeID2},
-					NodeDetails: map[string]NodeCapabilityInfo{
-						nodeID1: {Capabilities: []string{"rmng"}},
-						nodeID2: {Capabilities: []string{"rmng"}},
+					NodeDetails: map[string]NodeTransportInfo{
+						nodeID1: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
+						nodeID2: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
 					},
 					Subgroups: []SubGroupInfo{
 						{
@@ -591,8 +621,8 @@ var _ = Describe("Group Main", func() {
 					GroupName:  "Shared Group",
 					AccessType: "subgroup",
 					NodeIDs:    []string{nodeID1},
-					NodeDetails: map[string]NodeCapabilityInfo{
-						nodeID1: {Capabilities: []string{"rmng"}},
+					NodeDetails: map[string]NodeTransportInfo{
+						nodeID1: {CloudTransport: "mqtt", Transports: []string{"mqtt"}, Roles: []string{}, Capabilities: []string{"rmng"}},
 					},
 					Subgroups: []SubGroupInfo{
 						{
@@ -800,7 +830,7 @@ var _ = Describe("Group Main", func() {
 			subgroupID2 := CreateSubgroup(ctx, groupID, "Subgroup 2", userID)
 
 			// Share group with secondary user
-			_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			otherUserContext := rmngctx.NewRmngContext(user.NewUser(otherUserID))
 			sharingRequests, err := group.GetMySharingRequests(otherUserContext)
@@ -907,7 +937,7 @@ var _ = Describe("Group Main", func() {
 			groupID := CreateGroup(ctx, "Main Group", userID)
 
 			// Share group with secondary user
-			_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			// Approve sharing request
@@ -1136,6 +1166,8 @@ var _ = Describe("Group Main", func() {
 			Expect(response.Body).To(ContainSubstring("group not empty"))
 
 			// Empty the group: remove the node and delete the subgroup.
+			_, err = group.GetUserGroupAccess(rmng_context, groupID)
+			Expect(err).To(BeNil())
 			_, err = group.RemoveNode(rmng_context, groupID, nodeID)
 			Expect(err).To(BeNil())
 			Expect(group.DeleteSubGroup(rmng_context, groupID, subGroupID)).To(BeNil())
@@ -1576,7 +1608,7 @@ var _ = Describe("Group Main", func() {
 
 		It("should successfully unshare a group", func() {
 			// First, share the group
-			_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			otherUserContext := rmngctx.NewRmngContext(user.NewUser(otherUserID))
 			sharingRequests, err := group.GetMySharingRequests(otherUserContext)
@@ -1682,7 +1714,7 @@ var _ = Describe("Group Main", func() {
 		// and browser history, and GET .../users already hands callers the IDs.
 		DescribeTable("should not unshare a group when the path carries a user name",
 			func(userName func() string) {
-				_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+				_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 				Expect(err).To(BeNil())
 				otherUserContext := rmngctx.NewRmngContext(user.NewUser(otherUserID))
 				sharingRequests, err := group.GetMySharingRequests(otherUserContext)
@@ -2729,7 +2761,7 @@ var _ = Describe("Group Main", func() {
 
 		It("should list both users after sharing", func() {
 			// Share group with other user
-			_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			otherUserContext := rmngctx.NewRmngContext(user.NewUser(otherUserID))
 			sharingRequests, err := group.GetMySharingRequests(otherUserContext)
@@ -2759,7 +2791,7 @@ var _ = Describe("Group Main", func() {
 			thirdUserID := "third-user-id"
 			test_utils.SetupTestUser(ctx, thirdUserID, "third-user@example.com")
 			for _, u := range []string{otherUserID, thirdUserID} {
-				_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, u, utils.GroupSecondaryAccess, auth.UserInfo{})
+				_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: u}, utils.GroupSecondaryAccess, auth.UserInfo{})
 				Expect(err).To(BeNil())
 				uCtx := rmngctx.NewRmngContext(user.NewUser(u))
 				sharingRequests, err := group.GetMySharingRequests(uCtx)
@@ -2782,7 +2814,7 @@ var _ = Describe("Group Main", func() {
 		It("should show sub_entity_ids for subgroup-only users", func() {
 			// Create a subgroup and share it with other user
 			subgroupID := CreateSubgroup(ctx, groupID, "Test Subgroup", userID)
-			_, err := group.ShareSubGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, subgroupID, otherUserID, auth.UserInfo{})
+			_, err := group.ShareSubGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, subgroupID, group.ShareTarget{UserID: otherUserID}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			otherUserContext := rmngctx.NewRmngContext(user.NewUser(otherUserID))
 			sharingRequests, err := group.GetMySharingRequests(otherUserContext)
@@ -2857,7 +2889,7 @@ var _ = Describe("Group Main", func() {
 			Expect(err).To(BeNil())
 
 			// Share group
-			_, err = group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err = group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			otherUserContext := rmngctx.NewRmngContext(user.NewUser(otherUserID))
 			sharingRequests, err := group.GetMySharingRequests(otherUserContext)
@@ -2954,7 +2986,7 @@ var _ = Describe("Group Main", func() {
 		})
 
 		It("should show only primary owners when the caller has group-level secondary access", func() {
-			_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			otherUserContext := rmngctx.NewRmngContext(user.NewUser(otherUserID))
 			sharingRequests, err := group.GetMySharingRequests(otherUserContext)
@@ -3059,7 +3091,7 @@ var _ = Describe("Group Main", func() {
 			subgroupID := CreateSubgroup(ctx, groupID, "Shared Subgroup", userID)
 
 			ownerCtx := rmngctx.NewRmngContext(user.NewUser(userID))
-			_, err := group.ShareSubGroup(ownerCtx, groupID, subgroupID, otherUserID, auth.UserInfo{})
+			_, err := group.ShareSubGroupWithTarget(ownerCtx, groupID, subgroupID, group.ShareTarget{UserID: otherUserID}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			otherCtx := rmngctx.NewRmngContext(user.NewUser(otherUserID))
@@ -3114,11 +3146,27 @@ var _ = Describe("Group Main", func() {
 			Expect(response.Body).To(ContainSubstring("Missing capabilities"))
 		})
 
+		It("should still take a capabilities body on the old path, from an app that predates transports", func() {
+			groupID := CreateGroup(ctx, "Old App Group", userID)
+			body, err := json.Marshal(map[string][]string{"capabilities": {"matter"}})
+			Expect(err).To(BeNil())
+			response, err := handleRequest(ctx, events.APIGatewayProxyRequest{
+				HTTPMethod:     "POST",
+				Resource:       "/v1/groups/{groupId}/capabilities",
+				Path:           "/v1/groups/" + groupID + "/capabilities",
+				Body:           string(body),
+				RequestContext: events.APIGatewayProxyRequestContext{Identity: events.APIGatewayRequestIdentity{CognitoIdentityID: userID, CognitoAuthenticationProvider: "https://issuer.example:" + userID}},
+				PathParameters: map[string]string{"groupId": groupID},
+			})
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		})
+
 		It("should not let a non-owner convert the group", func() {
 			groupID := CreateGroup(ctx, "Owned Group", userID)
 
 			ownerCtx := rmngctx.NewRmngContext(user.NewUser(userID))
-			_, err := group.ShareGroup(ownerCtx, groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(ownerCtx, groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			otherCtx := rmngctx.NewRmngContext(user.NewUser(otherUserID))
@@ -3138,7 +3186,7 @@ var _ = Describe("Group Main", func() {
 
 			// otherUser joins as a secondary member before Matter is enabled.
 			ownerCtx := rmngctx.NewRmngContext(user.NewUser(userID))
-			_, err := group.ShareGroup(ownerCtx, groupID, otherUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(ownerCtx, groupID, group.ShareTarget{UserID: otherUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 			otherCtx := rmngctx.NewRmngContext(user.NewUser(otherUserID))
 			sharingRequests, err := group.GetMySharingRequests(otherCtx)
@@ -3183,7 +3231,7 @@ var _ = Describe("Group Main", func() {
 			Expect(groupDB.AddCapability(groupID, "other", map[string]interface{}{"k": "v1"})).To(Succeed())
 
 			// Updating matter's data must leave the other capability and the list untouched.
-			Expect(groupDB.UpdateCapabilityData(groupID, group.MatterCapabilityName, map[string]interface{}{"fabric_id": "ZZZ"})).To(Succeed())
+			Expect(groupDB.UpdateCapabilityData(groupID, transport.TransportMatter, map[string]interface{}{"fabric_id": "ZZZ"})).To(Succeed())
 
 			g, err := groupDB.GetGroupByID(groupID)
 			Expect(err).To(BeNil())
@@ -3195,8 +3243,7 @@ var _ = Describe("Group Main", func() {
 	})
 })
 
-// EnableGroupCapabilities enables the given capabilities on a group via handleRequest
-// (POST /v1/groups/{groupId}/capabilities) and returns the raw response to assert on.
+// EnableGroupCapabilities enables the given capabilities on a group via POST /v1/groups/{groupId}/capabilities and returns the raw response to assert on.
 func EnableGroupCapabilities(ctx context.Context, groupID, userID string, capabilities []string) events.APIGatewayProxyResponse {
 	body, err := json.Marshal(AddGroupCapabilitiesRequest{Capabilities: capabilities})
 	Expect(err).To(BeNil())
@@ -3355,7 +3402,7 @@ func ListSubgroupUsersWithCode(ctx context.Context, groupID, subGroupID, userID 
 
 // ShareGroupAndApprove shares groupID (owned by ownerUserID) with targetUserID at accessType and approves the resulting sharing request on targetUserID's behalf.
 func ShareGroupAndApprove(ctx context.Context, groupID, ownerUserID, targetUserID string, accessType utils.GroupAccessType) {
-	_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(ownerUserID)), groupID, targetUserID, accessType, auth.UserInfo{})
+	_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(ownerUserID)), groupID, group.ShareTarget{UserID: targetUserID}, accessType, auth.UserInfo{})
 	Expect(err).To(BeNil())
 	targetCtx := rmngctx.NewRmngContext(user.NewUser(targetUserID))
 	sharingRequests, err := group.GetMySharingRequests(targetCtx)
@@ -3438,7 +3485,7 @@ func ListGroupSharingRequests(ctx context.Context, groupID, subGroupID, callerID
 // ShareSubgroupAndApprove shares subgroupID (under groupID, owned by ownerUserID) with
 // targetUserID and approves the resulting sharing request on targetUserID's behalf.
 func ShareSubgroupAndApprove(ctx context.Context, groupID, subgroupID, ownerUserID, targetUserID string) {
-	_, err := group.ShareSubGroup(rmngctx.NewRmngContext(user.NewUser(ownerUserID)), groupID, subgroupID, targetUserID, auth.UserInfo{})
+	_, err := group.ShareSubGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(ownerUserID)), groupID, subgroupID, group.ShareTarget{UserID: targetUserID}, auth.UserInfo{})
 	Expect(err).To(BeNil())
 	targetCtx := rmngctx.NewRmngContext(user.NewUser(targetUserID))
 	sharingRequests, err := group.GetMySharingRequests(targetCtx)

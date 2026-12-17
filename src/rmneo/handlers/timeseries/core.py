@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from aws_cdk import (
+    Aws,
     Stack,
     aws_iam as iam,
 )
@@ -21,7 +22,11 @@ from src.rmneo.handlers.timeseries.timeseries_stack import TimeseriesCore
 from src.rmneo.handlers.timeseries.ts_stream_processor.stack import (
     TimeseriesStreamProcessorCore,
 )
-from src.rmneo.stacks.base_res_constants import TABLE_NAMES
+from src.rmneo.stacks.base_res_constants import (
+    NODE_LIFECYCLE_HOOK_EVENTS,
+    TABLE_NAMES,
+    node_lifecycle_hook_pattern,
+)
 
 
 class ServiceCore(Construct):
@@ -73,10 +78,14 @@ class ServiceCore(Construct):
             ]
         ))
 
-        # Add IoT publish permission for device communication
+        # PUT .../config tells the node's plugin; the hook is deployed by that plugin's stack.
+        service_lambda_role.add_to_policy(iam.PolicyStatement(
+            actions=["lambda:InvokeFunction"],
+            resources=[f"arn:aws:lambda:{region}:{Aws.ACCOUNT_ID}:function:{node_lifecycle_hook_pattern(NODE_LIFECYCLE_HOOK_EVENTS['NODE_CONFIG_UPLOADED'])}"]
+        ))
         service_lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["iot:Publish"],
-            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region)]
+            resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region), get_topic_arn('rainmaker_*/nodes/*/from_cloud', region)]
         ))
 
         # Create Lambda function

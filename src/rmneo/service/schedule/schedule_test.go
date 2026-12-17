@@ -73,7 +73,7 @@ var _ = Describe("ScheduleService", func() {
 		}
 
 		// Put schedule data
-		err := scheduleService.Put(rmngCtx, testNodeID, scheduleData)
+		err := scheduleService.Put(rmngCtx, testNodeID, scheduleData, nil)
 		Expect(err).To(BeNil())
 
 		// Verify MQTT message was published
@@ -117,7 +117,7 @@ var _ = Describe("ScheduleService", func() {
 		}
 
 		// Put initial data
-		err := scheduleService.Put(rmngCtx, testNodeID, initialData)
+		err := scheduleService.Put(rmngCtx, testNodeID, initialData, nil)
 		Expect(err).To(BeNil())
 
 		// Verify the Put operation MQTT message
@@ -179,7 +179,7 @@ var _ = Describe("ScheduleService", func() {
 		Expect(err.Error()).To(ContainSubstring("unauthorized access to node schedule"))
 
 		// Attempt to put schedule data
-		err = scheduleService.Put(unauthorizedCtx, testNodeID, map[string]interface{}{"key": "value"})
+		err = scheduleService.Put(unauthorizedCtx, testNodeID, map[string]interface{}{"key": "value"}, nil)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unauthorized access to update node schedule"))
 
@@ -213,7 +213,7 @@ var _ = Describe("ScheduleService", func() {
 			ownerUser.Permissions.SetAllow(utils.GroupCreate.String(), "*")
 			ownerCtx = rmngctx.NewRmngContext(ownerUser)
 
-			createdGroup, err := group.CreateGroupForUser(ownerCtx, "Test Group")
+			createdGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Test Group", nil)
 			Expect(err).To(BeNil())
 			Expect(createdGroup).ToNot(BeNil())
 			groupID = createdGroup.GroupID
@@ -226,7 +226,7 @@ var _ = Describe("ScheduleService", func() {
 		})
 
 		It("primary access: owner can get/put/delete schedule via group ownership", func() {
-			err := scheduleService.Put(ownerCtx, testNodeID, scheduleData())
+			err := scheduleService.Put(ownerCtx, testNodeID, scheduleData(), nil)
 			Expect(err).To(BeNil())
 
 			retrieved, err := scheduleService.Get(ownerCtx, testNodeID)
@@ -247,7 +247,7 @@ var _ = Describe("ScheduleService", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to node schedule"))
 
-			_, err = group.ShareGroup(ownerCtx, groupID, "shared-user", utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err = group.ShareGroupWithTarget(ownerCtx, groupID, group.ShareTarget{UserID: "shared-user"}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			sharingRequests, err := group.GetMySharingRequests(sharedCtx)
@@ -259,7 +259,7 @@ var _ = Describe("ScheduleService", func() {
 			err = user.LoadNodePermissions(sharedCtx, groupID, testNodeID)
 			Expect(err).To(BeNil())
 
-			err = scheduleService.Put(sharedCtx, testNodeID, scheduleData())
+			err = scheduleService.Put(sharedCtx, testNodeID, scheduleData(), nil)
 			Expect(err).To(BeNil())
 
 			retrieved, err := scheduleService.Get(sharedCtx, testNodeID)
@@ -281,7 +281,7 @@ var _ = Describe("ScheduleService", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to node schedule"))
 
-			err = scheduleService.Put(sharedCtx, testNodeID, scheduleData())
+			err = scheduleService.Put(sharedCtx, testNodeID, scheduleData(), nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to update node schedule"))
 
@@ -306,7 +306,7 @@ var _ = Describe("ScheduleService", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to node schedule"))
 
-			_, err = group.ShareSubGroup(ownerCtx, groupID, subgroupID, "shared-user", auth.UserInfo{})
+			_, err = group.ShareSubGroupWithTarget(ownerCtx, groupID, subgroupID, group.ShareTarget{UserID: "shared-user"}, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			sharingRequests, err := group.GetMySharingRequests(sharedCtx)
@@ -318,7 +318,7 @@ var _ = Describe("ScheduleService", func() {
 			err = user.LoadNodePermissions(sharedCtx, groupID, testNodeID)
 			Expect(err).To(BeNil())
 
-			err = scheduleService.Put(sharedCtx, testNodeID, scheduleData())
+			err = scheduleService.Put(sharedCtx, testNodeID, scheduleData(), nil)
 			Expect(err).To(BeNil())
 
 			retrieved, err := scheduleService.Get(sharedCtx, testNodeID)
@@ -340,7 +340,7 @@ var _ = Describe("ScheduleService", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to node schedule"))
 
-			err = scheduleService.Put(sharedCtx, testNodeID, scheduleData())
+			err = scheduleService.Put(sharedCtx, testNodeID, scheduleData(), nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unauthorized access to update node schedule"))
 

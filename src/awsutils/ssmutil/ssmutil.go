@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
@@ -30,8 +32,8 @@ func IsParameterNotFound(err error) bool {
 	return errors.As(err, &notFound)
 }
 
-// StoreParameter stores a parameter in AWS SSM Parameter Store as a SecureString
-func StoreParameter(ctx context.Context, name, value string) error {
+// StoreParameterSecure stores a parameter in AWS SSM Parameter Store as a SecureString
+func StoreParameterSecure(ctx context.Context, name, value string) error {
 	return StoreParameterWithType(ctx, name, value, ssm_types.ParameterTypeSecureString)
 }
 
@@ -51,18 +53,18 @@ func StoreParameterWithType(ctx context.Context, name, value string, paramType s
 	return nil
 }
 
-// ErrParameterExists reports that StoreParameterIfAbsent found the parameter
+// ErrParameterExists reports that CreateParameterIfAbsent found the parameter
 // already set and left it untouched.
 var ErrParameterExists = errors.New("parameter already exists")
 
-// StoreParameterIfAbsent writes a parameter only when it does not already
+// CreateParameterIfAbsent writes a parameter only when it does not already
 // exist, returning ErrParameterExists otherwise.
 //
 // Overwrite:false makes this a single atomic operation rather than a
 // read-then-write, which matters for write-once material: a check followed by
 // a put has a window in which two callers both observe "absent" and the second
 // silently replaces the first's value.
-func StoreParameterIfAbsent(ctx context.Context, name, value string, paramType ssm_types.ParameterType) error {
+func CreateParameterIfAbsent(ctx context.Context, name, value string, paramType ssm_types.ParameterType) error {
 	ssmClient := awscommon.GetSSMClient()
 
 	_, err := ssmClient.PutParameter(ctx, &ssm.PutParameterInput{
@@ -81,7 +83,7 @@ func StoreParameterIfAbsent(ctx context.Context, name, value string, paramType s
 	return nil
 }
 
-// GetParameter retrieves a parameter from AWS SSM Parameter Store
+// getParameter retrieves a parameter from AWS SSM Parameter Store
 func getParameter(ctx context.Context, name string, withDecryption bool) (string, error) {
 	ssmClient := awscommon.GetSSMClient()
 
@@ -100,10 +102,10 @@ func getCacheKey(name string) string {
 	return "SSM_" + strings.ToUpper(name)
 }
 
-// GetParameterWithCaching retrieves a parameter from AWS SSM Parameter Store with caching.
+// GetParameterEnvCached retrieves a parameter from AWS SSM Parameter Store with caching.
 // It caches the parameter value in an environment variable with SSM_ prefix (uppercase).
 // cacheParam defaults to true if not provided.
-func GetParameterWithCaching(ctx context.Context, name string, withDecryption bool, cacheParam ...bool) (string, error) {
+func GetParameterEnvCached(ctx context.Context, name string, withDecryption bool, cacheParam ...bool) (string, error) {
 	shouldCache := utils.GetOptional(cacheParam)
 	if len(cacheParam) == 0 {
 		shouldCache = true
@@ -130,11 +132,49 @@ func GetParameterWithCaching(ctx context.Context, name string, withDecryption bo
 	return value, nil
 }
 
-// ClearCachedParameter drops a parameter's cached value so the next GetParameterWithCaching
+// ClearCachedParameter drops a parameter's cached value so the next GetParameterEnvCached
 // re-reads it from SSM. Callers that delete or overwrite a cached parameter must use this;
 // otherwise the stale value is served for the rest of the process's life.
+// TODO: This doesn't delete the cached parameter from lambda's environment variables.
 func ClearCachedParameter(name string) error {
+	freshMu.Lock()
+	delete(fresh, name)
+	freshMu.Unlock()
 	return os.Unsetenv(getCacheKey(name))
+}
+
+type freshValue struct {
+	value  string
+	readAt time.Time
+}
+
+var (
+	freshMu sync.Mutex
+	fresh   = map[string]freshValue{}
+)
+
+const defaultFreshTTL = 5 * time.Minute
+
+// GetParameterTTLCached is for a value an operator may change without a deploy: a change is seen within ttl (default 5 minutes).
+func GetParameterTTLCached(ctx context.Context, name string, ttl ...time.Duration) (string, error) {
+	keep := defaultFreshTTL
+	if len(ttl) > 0 {
+		keep = ttl[0]
+	}
+	freshMu.Lock()
+	cached, ok := fresh[name]
+	freshMu.Unlock()
+	if ok && time.Since(cached.readAt) < keep {
+		return cached.value, nil
+	}
+	value, err := getParameter(ctx, name, false)
+	if err != nil {
+		return "", err
+	}
+	freshMu.Lock()
+	fresh[name] = freshValue{value: value, readAt: time.Now()}
+	freshMu.Unlock()
+	return value, nil
 }
 
 // DeleteParameter deletes a parameter from AWS SSM Parameter Store

@@ -287,7 +287,7 @@ var _ = Describe("SmartThings handlers", func() {
 		_, rmngUserCtx = test_utils.SetupTestUser(ctx, userID, "test-user@example.com")
 
 		var err error
-		testGroup, err = group.CreateGroupForUser(rmngUserCtx, "Living Room")
+		testGroup, err = group.CreateGroupForUserWithOptions(rmngUserCtx, "Living Room", nil)
 		Expect(err).To(BeNil())
 
 		switchNodeID = "st-switch-node"
@@ -522,16 +522,16 @@ var _ = Describe("SmartThings handlers", func() {
 		})
 
 		It("auto-enables st_en on a node with discoverable devices", func() {
-			before, _ := node.NewNode(switchNodeID).GetSTEnStatus(ctx)
+			switchDetailsDB := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContextWithCtx(ctx, node.NewNode(switchNodeID)))
+			before, _ := switchDetailsDB.GetServiceData(switchNodeID, "st_en")
 			Expect(before).To(BeNil())
 
 			_, err := HandleDiscovery(ctx, stRequest(userID, InteractionDiscoveryRequest))
 			Expect(err).To(BeNil())
 
-			after, err := node.NewNode(switchNodeID).GetSTEnStatus(ctx)
+			after, err := switchDetailsDB.GetServiceData(switchNodeID, "st_en")
 			Expect(err).To(BeNil())
-			Expect(after).NotTo(BeNil())
-			Expect(*after).To(BeTrue())
+			Expect(after).To(Equal(true))
 		})
 
 		It("returns an error for an empty token", func() {
@@ -896,7 +896,7 @@ var _ = Describe("SmartThings handlers", func() {
 			const mockBase = "https://mock.example.com/prod"
 
 			BeforeEach(func() {
-				Expect(ssmutil.StoreParameter(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"mock-key"}`)).To(Succeed())
+				Expect(ssmutil.StoreParameterSecure(ctx, testmock.PARAM_NAME, `{"base_url":"`+mockBase+`","api_key":"mock-key"}`)).To(Succeed())
 				testmock.Reset()
 			})
 

@@ -107,6 +107,8 @@ const (
 	groupsSortKey = "sub_group_id"
 
 	capColumnPrefix = "cap_"
+
+	groupsColCapabilities = "capabilities"
 )
 
 // ErrSubGroupNotFound is returned when a subgroup operation targets a subgroup that does not exist; handlers map it to HTTP 404.
@@ -149,7 +151,7 @@ func (r groupRow) MarshalDynamoDBAttributeValue() (types.AttributeValue, error) 
 		for i, capability := range r.Capabilities {
 			capList[i] = &types.AttributeValueMemberS{Value: capability}
 		}
-		item["capabilities"] = &types.AttributeValueMemberL{Value: capList}
+		item[groupsColCapabilities] = &types.AttributeValueMemberL{Value: capList}
 	}
 	for column, value := range r.CapColumns {
 		item[column] = value
@@ -163,17 +165,11 @@ func (r *groupRow) UnmarshalDynamoDBAttributeValue(av types.AttributeValue) erro
 		return rmerror.NewRMError(nil, fmt.Sprintf("%s item is %T, not a map", GroupsTable, av))
 	}
 	*r = groupRow{
-		GroupID:    stringAttr(m.Value, groupsHashKey),
-		SubGroupID: stringAttr(m.Value, groupsSortKey),
-		GroupName:  stringAttr(m.Value, "group_name"),
+		GroupID:    ddbu.StringAttr(m.Value, groupsHashKey),
+		SubGroupID: ddbu.StringAttr(m.Value, groupsSortKey),
+		GroupName:  ddbu.StringAttr(m.Value, "group_name"),
 	}
-	if list, ok := m.Value["capabilities"].(*types.AttributeValueMemberL); ok {
-		for _, listItem := range list.Value {
-			if s, ok := listItem.(*types.AttributeValueMemberS); ok {
-				r.Capabilities = append(r.Capabilities, s.Value)
-			}
-		}
-	}
+	r.Capabilities = ddbu.StringListAttr(m.Value, groupsColCapabilities)
 	for column, value := range m.Value {
 		if len(column) > len(capColumnPrefix) && strings.HasPrefix(column, capColumnPrefix) {
 			if r.CapColumns == nil {
@@ -183,19 +179,6 @@ func (r *groupRow) UnmarshalDynamoDBAttributeValue(av types.AttributeValue) erro
 		}
 	}
 	return nil
-}
-
-// stringAttr returns an S attribute's value, or "" when it is absent or not a string.
-func stringAttr(item map[string]types.AttributeValue, name string) string {
-	if s, ok := item[name].(*types.AttributeValueMemberS); ok {
-		return s.Value
-	}
-	return ""
-}
-
-// CreateGroup creates a new group in DynamoDB
-func (gdb *GroupDB) CreateGroup(groupID, groupName string) error {
-	return gdb.CreateGroupWithCapabilities(groupID, groupName, nil, nil)
 }
 
 // CreateGroupWithCapabilities creates a new group with optional capabilities in DynamoDB.
@@ -278,7 +261,7 @@ func (gdb *GroupDB) ListRowsWithGroupID(parentGroupID string) ([]GroupInDB, erro
 			if subGroupID == "NONE" {
 				caps, capData := row.parseCapabilities()
 				groupEntry.Capabilities = caps
-				// The cap_* columns hold a capability's secrets — for Matter that is the fabric identity-protection key, the root CA and both CAT ids. A subgroup-scoped caller may know the group is Matter-enabled, but must not receive the fabric material: get-groups feeds this straight into the response via the capability's GetResponseData.
+				// The cap_* columns hold a capability's secrets, such as Matter's IPK and root CA, which get-groups returns as is, so a subgroup-scoped caller never gets them.
 				if !limitedAccess {
 					groupEntry.CapabilityData = capData
 				}
@@ -459,7 +442,7 @@ func (gdb *GroupDB) GetCapabilityData(groupID string, capabilityName string) (ma
 	return data, nil
 }
 
-// setCapabilityDataAuthorized writes a group's capability data into the cap_<name> column. When createCapability is true it also appends capabilityName to the "capabilities" list and requires the capability to be absent (enable-once); when false it overwrites the data of an already-enabled capability. The caller handles authorization.
+// setCapabilityDataAuthorized writes a capability's cap_<name> data after the caller's authorization check; createCapability also appends capabilityName to capabilities, once only.
 func (gdb *GroupDB) setCapabilityDataAuthorized(groupID, capabilityName string, data map[string]interface{}, createCapability bool) error {
 	jsonBytes, err := json.Marshal(data)
 	if err != nil {
@@ -474,9 +457,9 @@ func (gdb *GroupDB) setCapabilityDataAuthorized(groupID, capabilityName string, 
 	if createCapability {
 		// The cap_<name> column exists iff the capability is enabled, so its absence is the duplicate guard.
 		update = update.Set(
-			expression.Name("capabilities"),
+			expression.Name(groupsColCapabilities),
 			expression.ListAppend(
-				expression.IfNotExists(expression.Name("capabilities"), expression.Value([]string{})),
+				expression.IfNotExists(expression.Name(groupsColCapabilities), expression.Value([]string{})),
 				expression.Value([]string{capabilityName}),
 			),
 		)
@@ -498,8 +481,7 @@ func (gdb *GroupDB) UpdateCapabilityData(groupID string, capabilityName string, 
 	return nil
 }
 
-// AddCapability enables a capability on a group: it appends the name to the "capabilities"
-// list and writes its data, rejecting the write if the capability is already present.
+// AddCapability enables a capability on a group: it appends the name to the capabilities list and writes its data, rejecting the write if the capability is already present.
 func (gdb *GroupDB) AddCapability(groupID string, capabilityName string, data map[string]interface{}) error {
 	if err := gdb.Ctx.IsAuthorized(utils.GroupUpdateCapabilities, groupID); err != nil {
 		return err

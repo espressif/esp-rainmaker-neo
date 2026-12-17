@@ -11,7 +11,7 @@ Three RainMaker lambdas process high-volume MQTT-derived events:
   (`rainmaker/nodes/+/to_cloud`) such as `getGroupInfo`, `setNodeConfig`,
   `getSchedDetails`, etc., and publishes responses back on
   `rainmaker/nodes/<thing>/from_cloud`.
-- `timeseries_ingest_handler` — expands batch reports from
+- `timeseries_ingest_handler` — expands batch timeseries messages from
   `rainmaker/nodes/+/ts/+/batch` into raw timeseries rows.
 
 Each lambda can be fed by the IoT topic rule in one of **two modes**, selected at
@@ -344,7 +344,7 @@ mechanism is working as designed.
 | --- | --- |
 | Presence handler | Consumes presence events; sniffs the payload shape and dispatches one event or a batch |
 | Publish-input handler | Same, for device-to-cloud events |
-| Timeseries batch handler | Expands batch reports into raw timeseries rows; dispatches direct or SQS payloads |
+| Timeseries batch handler | Expands batch timeseries messages into raw timeseries rows; dispatches direct or SQS payloads |
 | Mode-flip API | Admin `GET`/`PUT /v1/admin/iot-event-mode`, plus the reapply path the drift custom resource calls |
 | Admin-configs table | `rmng-admin-configs`, one row per `config_key`, holding runtime-flippable admin state |
 | Handler infrastructure | Provisions both paths on every deploy: queue, DLQ, event-source mapping and both sets of IAM |

@@ -8,8 +8,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
-
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
@@ -49,7 +48,7 @@ func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("nodeId is required")), nil
 	}
 
-	nodesGroups, err := group_node_db.NewGroupNodeDB(rctx).GetNodesGroup(nodeID)
+	nodesGroups, err := group.GetNodesGroup(rctx, nodeID)
 	if err != nil {
 		rlog.Error(rctx).Err(err).Msg("Failed to get node's group")
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to get node's group")), nil

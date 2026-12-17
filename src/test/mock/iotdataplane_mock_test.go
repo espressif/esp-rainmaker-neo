@@ -7,6 +7,7 @@ package mock_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
@@ -207,6 +208,50 @@ var _ = Describe("IoTDataPlaneMock", func() {
 			})
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("failed to unmarshal new shadow data"))
+		})
+	})
+
+	Describe("GetThingShadow", func() {
+		It("should count every read, a missing shadow included, and no write", func() {
+			payload, err := json.Marshal(mock.AwsNodeShadow{State: &mock.AwsShadowState{Reported: map[string]interface{}{"t": 1}}})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = iotDataMock.UpdateThingShadow(ctx, &iotdataplane.UpdateThingShadowInput{
+				ThingName: aws.String(thingName), ShadowName: aws.String(shadowName), Payload: payload,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(iotDataMock.GetThingShadowCalls).To(BeEmpty())
+
+			_, err = iotDataMock.GetThingShadow(ctx, &iotdataplane.GetThingShadowInput{
+				ThingName: aws.String(thingName), ShadowName: aws.String(shadowName),
+			})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = iotDataMock.GetThingShadow(ctx, &iotdataplane.GetThingShadowInput{
+				ThingName: aws.String(thingName), ShadowName: aws.String("missing"),
+			})
+			Expect(err).To(HaveOccurred())
+			Expect(iotDataMock.GetThingShadowCalls).To(HaveLen(2))
+		})
+	})
+
+	Describe("ShadowWriteFailure", func() {
+		It("should fail a shadow write and pass a read through", func() {
+			payload, err := json.Marshal(mock.AwsNodeShadow{State: &mock.AwsShadowState{Reported: map[string]interface{}{"t": 1}}})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = iotDataMock.UpdateThingShadow(ctx, &iotdataplane.UpdateThingShadowInput{
+				ThingName: aws.String(thingName), ShadowName: aws.String(shadowName), Payload: payload,
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			failing := mock.ShadowWriteFailure{IoTDataPlaneClientInterface: iotDataMock, Err: errors.New("ThrottlingException")}
+			_, err = failing.UpdateThingShadow(ctx, &iotdataplane.UpdateThingShadowInput{
+				ThingName: aws.String(thingName), ShadowName: aws.String(shadowName), Payload: payload,
+			})
+			Expect(err).To(MatchError("ThrottlingException"))
+
+			_, err = failing.GetThingShadow(ctx, &iotdataplane.GetThingShadowInput{
+				ThingName: aws.String(thingName), ShadowName: aws.String(shadowName),
+			})
+			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 })

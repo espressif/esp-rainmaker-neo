@@ -27,9 +27,9 @@ The feature has two independent halves that never call each other directly:
 
 ### Key design decisions
 
-1. **Single reports stay rule-driven; batch reports are buffered when needed.**
-   `node_ts_rule` writes legacy single-point reports straight into DynamoDB
-   with a `DynamoDBv2` action. `node_ts_batch_rule` sends multi-point reports
+1. **Single-point messages stay rule-driven; batch messages are buffered when needed.**
+   `node_ts_rule` writes legacy single-point messages straight into DynamoDB
+   with a `DynamoDBv2` action. `node_ts_batch_rule` sends multi-point messages
    to `timeseries_ingest_handler`. Both direct and SQS delivery paths are
    provisioned for the batch rule; operators can select SQS mode at runtime to queue bursts and
    invoke the Lambda with batches. MQTT remains the only ingress.
@@ -85,9 +85,9 @@ value that cannot be coerced fails aggregation for that sample.
 ### 2.2 The partition key: `node_key_dt`
 
 Every table in the pipeline is partitioned by
-`node_key_dt = "{node_id}.{key}.{data_type}"`. For single-point reports it is
+`node_key_dt = "{node_id}.{key}.{data_type}"`. For single-point messages it is
 assembled by the IoT rule's SQL (`concat(topic(3), '.', k, '.', dt)`); for
-batch reports the ingestion path assembles the same value for each point.
+batch messages the ingestion path assembles the same value for each point.
 The query layer rebuilds the identical string from the
 node ID, `key`, and `data_type` before every read. This is why **both `key`
 and `data_type` are required on every query** — without both, the partition
@@ -238,21 +238,21 @@ The `node_ts_batch_rule` subscribes to
 ```
 
 Each point uses the same `k`, `dt`, `t`, `v`, optional `tz`, and optional
-`cumulative` fields as a single-point report. `dt` must be `bool`, `int`,
+`cumulative` fields as a single-point message. `dt` must be `bool`, `int`,
 `float`, or `string`, and `v` must match it. The Lambda validates the whole
 MQTT batch before writing, so a validation error does not partially persist
-that report. Valid points are written to `raw_ts_data` with DynamoDB
+that message. Valid points are written to `raw_ts_data` with DynamoDB
 `BatchWriteItem`, in chunks of up to 25; they then follow the normal
 DynamoDB-stream aggregation path. The 100-point limit is enforced by device
 firmware rather than by the ingestion Lambda, avoiding retries for an
-otherwise valid oversized report.
+otherwise valid oversized message.
 
 The rule and Lambda support two runtime delivery modes:
 
 - `direct` (the deploy-time default) invokes `timeseries_ingest_handler` once
-  per MQTT report.
-- `sqs` sends reports to `timeseries-ingest-queue`. Its Lambda event-source
-  mapping collects up to 10 reports for up to one second per invocation and
+  per MQTT message.
+- `sqs` sends messages to `timeseries-ingest-queue`. Its Lambda event-source
+  mapping collects up to 10 messages for up to one second per invocation and
   enables partial-batch failure reporting. Failed messages are retried up to
   three receives and then moved to `timeseries-ingest-dlq`, which retains them
   for 14 days.

@@ -122,7 +122,7 @@ var _ = Describe("GroupService", func() {
 			SubGroupID: "NONE",
 		}
 		groupDB := group_db.NewGroupDB(rmngctx.NewRmngContext(testUser))
-		err := groupDB.CreateGroup(testGroupID, groupData.GroupName)
+		err := groupDB.CreateGroupWithCapabilities(testGroupID, groupData.GroupName, nil, nil)
 		Expect(err).To(BeNil())
 
 		// Map user to group

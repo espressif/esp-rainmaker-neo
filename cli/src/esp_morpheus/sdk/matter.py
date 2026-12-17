@@ -145,21 +145,21 @@ def do_verify_with_nocsr_elements(user, group_id, request_id, nocsr_elements: by
     return verify_result, None
 
 
-def do_confirm(user, group_id, request_id, capabilities=None):
+def do_confirm(user, group_id, request_id, cloud_transport=None):
     """Confirm the association.
 
     Args:
         user: User object with make_api_request method
         group_id: ID of the group
         request_id: Request ID from initiate
-        capabilities: Optional list of capability names to enable
+        cloud_transport: Optional plugin transport that reaches the node
 
     Returns:
         True on success, error string on failure
     """
     payload = {}
-    if capabilities:
-        payload['capabilities'] = capabilities
+    if cloud_transport:
+        payload['cloud_transport'] = cloud_transport
 
     confirm_response = user.make_api_request(
         'POST',
@@ -171,7 +171,7 @@ def do_confirm(user, group_id, request_id, capabilities=None):
     return True
 
 
-def do_matter_dev_assoc(user, device, group_id, use_device_key=False, include_vendor_reserved1=True, custom_vendor_reserved1=None, capabilities=None):
+def do_matter_dev_assoc(user, device, group_id, use_device_key=False, include_vendor_reserved1=True, custom_vendor_reserved1=None, cloud_transport=None):
     """Full Matter device association flow using nocsr_elements.
 
     This function handles the complete flow:
@@ -189,7 +189,7 @@ def do_matter_dev_assoc(user, device, group_id, use_device_key=False, include_ve
         include_vendor_reserved1: If True, include vendor_reserved1 in NOCSRElements
         custom_vendor_reserved1: If provided and include_vendor_reserved1=True, use this value
                                  instead of device.node_thing_name
-        capabilities: Optional list of capability names to enable during confirm
+        cloud_transport: Optional module that reaches the node, passed to confirm
 
     Returns:
         dict with 'noc', 'matter_node_id', 'request_id', 'vendor_reserved1' on success, error string on failure
@@ -236,7 +236,7 @@ def do_matter_dev_assoc(user, device, group_id, use_device_key=False, include_ve
         return error
 
     # Step 5: Confirm
-    confirm_result = do_confirm(user, group_id, request_id, capabilities)
+    confirm_result = do_confirm(user, group_id, request_id, cloud_transport)
     if confirm_result is not True:
         return confirm_result
 

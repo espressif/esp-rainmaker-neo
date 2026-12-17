@@ -7,7 +7,7 @@
 // write the node_reg_reqs row in `requested` state, and dispatch the
 // shared Fargate task with the per-job env var set. Both Lambdas
 // supply per-job specifics (job_type, status message, extra env vars
-// like CAPABILITIES) via LaunchParams; everything else is identical
+// like SERVICES and ROLES) via LaunchParams; everything else is identical
 // and lives here.
 package bulk_job
 
@@ -40,7 +40,7 @@ type LaunchParams struct {
 	InitialStatusMessage string
 
 	// ExtraEnv is merged on top of the base env var set sent to the
-	// Fargate task. Used by the register flow to pass CAPABILITIES and
+	// Fargate task. Used by the register flow to pass SERVICES, ROLES and
 	// the optional DEVICE_FILE_POLICY_NAME / DEVICE_VIDEO_POLICY_NAME;
 	// empty for the update flow.
 	ExtraEnv map[string]string

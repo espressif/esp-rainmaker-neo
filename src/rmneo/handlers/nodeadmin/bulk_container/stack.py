@@ -16,7 +16,10 @@ from arn_utils import (
     get_s3_object_arn,
     get_table_arn,
 )
-from src.rmneo.stacks.base_res_constants import S3_BUCKETS, TABLE_NAMES
+from src.rmneo.stacks.base_res_constants import (
+    S3_BUCKETS,
+    TABLE_NAMES,
+)
 
 
 class CreateNodeRegisterPolicy(Construct):
@@ -67,7 +70,7 @@ class CreateNodeRegisterPolicy(Construct):
                     actions=[
                         "dynamodb:GetItem",
                         "dynamodb:PutItem",
-                        # A cert replacement re-classifies node_type when the hook returns a new one.
+                        # A row that names a node already registered updates its certificate, groups and tags.
                         "dynamodb:UpdateItem"
                     ],
                     resources=[get_table_arn(TABLE_NAMES['NODE_DETAILS'], region)]

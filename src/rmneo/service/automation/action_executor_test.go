@@ -29,7 +29,7 @@ type PublishCall struct {
 	Data    map[string]interface{}
 }
 
-func (m *MockNode) PublishToDeviceDesired(ctx *rmngctx.RmngContext, data map[string]interface{}) error {
+func (m *MockNode) SendParams(ctx *rmngctx.RmngContext, data map[string]interface{}) error {
 	m.PublishCalls = append(m.PublishCalls, PublishCall{
 		Context: ctx,
 		Data:    data,
@@ -348,7 +348,7 @@ var _ = Describe("ActionExecutor", func() {
 			sysCtx = rmngctx.NewRmngContextWithCtx(context.Background(), utils.NewSystemActor())
 			exec = NewActionExecutor().(*DefaultActionExecutor)
 			// Seed exactly one member node into the automation's group.
-			Expect(group_node_db.NewGroupNodeDB(sysCtx).AddNode(groupID, "member-node", nil)).To(Succeed())
+			Expect(group_node_db.NewGroupNodeDB(sysCtx).AddNode(groupID, "member-node", group_node_db.MQTTNode, nil)).To(Succeed())
 		})
 
 		It("denies an action target node that is not a member of the automation group", func() {

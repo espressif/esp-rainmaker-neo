@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from py_sdk.test_group import Group
 from py_sdk.test_matter import (
     build_nocsr_elements_tlv,
+    do_confirm,
     do_initiate,
     do_matter_dev_assoc,
     do_verify_with_nocsr_elements,
@@ -20,6 +21,7 @@ from py_sdk.test_matter import (
 )
 from test.itest.conftest import (
     accept_sharing_request_for,
+    assert_node_listed,
     connect_device_with_retry,
     extract_matter_oids,
     verify_certificate_signed_by,
@@ -27,12 +29,12 @@ from test.itest.conftest import (
 
 
 def test_create_matter_group(test_user1):
-    """Test creating a group with Matter capability returns all required fields."""
+    """Test creating a group with the Matter transport returns all required fields."""
     user1_group_api = Group(test_user1)
     group_id = None
 
     try:
-        # Create group with Matter capability
+        # Create group with the Matter transport
         response_data = user1_group_api.create_matter_group("Test Matter Group")
         group_id = response_data["group_id"]
         matter = response_data["matter"]
@@ -309,11 +311,10 @@ def test_matter_dev_assoc(matter_group, session_valid_device_ec):
 
     # A registered device that joined the fabric is tagged both "rmng" and "matter",
     # and its matter_node_id is exposed (derived from node_id).
+    assert_node_listed(group_api, group_id, device.node_thing_name, "mqtt", ["mqtt", "matter"])
     node_detail = group.get("node_details", {}).get(device.node_thing_name, {})
-    assert "rmng" in node_detail.get("capabilities", []), f"Expected 'rmng' in {node_detail.get('capabilities')}"
-    assert "matter" in node_detail.get("capabilities", []), f"Expected 'matter' in {node_detail.get('capabilities')}"
-    assert node_detail.get("capability_details", {}).get("matter", {}).get("matter_node_id"), \
-        "Matter node should expose matter_node_id under capability_details"
+    assert node_detail.get("transport_details", {}).get("matter", {}).get("matter_node_id"), \
+        "Matter node should expose matter_node_id under transport_details"
 
     device.disconnect()
 
@@ -493,9 +494,7 @@ def test_matter_dev_assoc_pure_rm_node(matter_group, session_valid_device_ec):
         f"Device {device.node_thing_name} should appear in group node_ids"
 
     # A challenge_response node is a plain RainMaker node: tagged "rmng", not "matter".
-    node_detail = group.get("node_details", {}).get(device.node_thing_name, {})
-    assert node_detail.get("capabilities") == ["rmng"], \
-        f"Expected ['rmng'], got {node_detail.get('capabilities')}"
+    assert_node_listed(group_api, group_id, device.node_thing_name, "mqtt", ["mqtt"])
 
     print(f"Successfully added node {device.node_thing_name} to Matter group using challenge_response")
 
@@ -507,7 +506,7 @@ def test_matter_noc_non_matter_group_fails(test_user1):
     group_id = None
 
     try:
-        # Create regular group (no Matter capability)
+        # Create regular group (no Matter transport)
         group_id = user1_group_api.create_group("Test Non-Matter Group")
 
         # Generate CSR and request NOC on non-Matter group (should fail)
@@ -573,10 +572,9 @@ def test_matter_dev_assoc_pure_matter_node(matter_group, unregistered_device_ec)
     groups_data = group_api.list_groups()
     group = next((g for g in groups_data["groups"] if g["group_id"] == group_id), None)
     assert group is not None, f"Group {group_id} not found"
+    assert_node_listed(group_api, group_id, matter_node_id, "matter_bridge", ["matter_bridge", "matter"])
     node_detail = group.get("node_details", {}).get(matter_node_id, {})
-    assert node_detail.get("capabilities") == ["matter"], \
-        f"Pure Matter node should be ['matter'], got {node_detail.get('capabilities')}"
-    assert node_detail.get("capability_details", {}).get("matter", {}).get("matter_node_id") == matter_node_id, \
+    assert node_detail.get("transport_details", {}).get("matter", {}).get("matter_node_id") == matter_node_id, \
         "Pure Matter node matter_node_id should match the generated id"
 
 
@@ -606,6 +604,34 @@ def test_matter_dev_assoc_pure_matter_node_thing_name_not_found(matter_group, un
     )
 
     _verify_pure_matter_node_result(result, root_ca, non_existent_thing_name)
+
+
+def test_confirm_with_an_undeployed_cloud_transport_is_refused(matter_group, unregistered_device_ec):
+    """A cloud_transport whose node-associated hook is not deployed is refused before the node is placed, and the verified request still confirms without it."""
+    user = matter_group["user"]
+    group_id = matter_group["group_id"]
+    group_api = matter_group["group_api"]
+
+    request_id, challenge = do_initiate(user, group_id)
+    assert request_id is not None, f"Initiate failed: {challenge}"
+    _, csr_der = unregistered_device_ec.generate_csr()
+    nocsr_elements = build_nocsr_elements_tlv(csr_der, bytes.fromhex(challenge), None)
+    attestation_challenge = os.urandom(16)
+    attestation_signature = sign_attestation_data(nocsr_elements, attestation_challenge, ec.generate_private_key(ec.SECP256R1()))
+    verify_result, error = do_verify_with_nocsr_elements(
+        user, group_id, request_id, nocsr_elements, attestation_challenge, attestation_signature)
+    assert error is None, error
+    matter_node_id = verify_result["matter_node_id"]
+
+    refused = user.make_api_request('POST', f'/v1/groups/{group_id}/node-assoc-requests/{request_id}/confirm',
+                                    data=json.dumps({"cloud_transport": "nosuchmodule"}))
+    assert refused.status_code == 400, refused.text
+    assert refused.json() == {"message": "cloud_transport is not available on this deployment"}
+    group = next(g for g in group_api.list_groups()["groups"] if g["group_id"] == group_id)
+    assert matter_node_id not in group.get("node_ids", []), "a refused confirm placed the node"
+
+    assert do_confirm(user, group_id, request_id) is True, "the request was used up by the refused confirm"
+    assert_node_listed(group_api, group_id, matter_node_id, "matter_bridge", ["matter_bridge", "matter"])
 
 
 def _sample_matter_config():
@@ -788,7 +814,7 @@ def test_convert_group_to_fabric(test_user1, test_user2, test_user3):
         root_ca = matter.get("root_ca")
         assert root_ca, "Converted group should expose a root_ca"
 
-        # The group now reports the matter capability when listed.
+        # The group now reports the matter transport when listed.
         groups_data = user1_group_api.list_groups()
         grp = next((g for g in groups_data["groups"] if g["group_id"] == group_id), None)
         assert grp is not None and grp.get("matter"), "Listed group should carry matter data after conversion"

@@ -11,7 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
-// ReadOpts tunes Get and BatchGet. The zero value reads eventually consistent and returns every attribute.
+// ReadOpts tunes Get and BatchGet. The zero value reads eventually consistent and returns every attribute; set Consistent only when the old value would cause a wrong action right after this request wrote the item, or a condition refused a write to it, since a consistent read costs twice the read units.
 type ReadOpts struct {
 	Consistent bool     // default false: eventually consistent
 	Project    []string // default empty: every attribute

@@ -30,6 +30,7 @@ packages:
       - gva
       - smartthings
       - claim
+      - sidewalk
       - bridge
       - controller
 
@@ -68,6 +69,16 @@ groups:
     stacks:
       - rmng-claim-base
       - rmng-claim-core
+
+  sidewalk:
+    friendly_name: "Amazon Sidewalk"
+    description:
+      "Support for devices that reach the cloud over Amazon Sidewalk rather than
+      a network of their own."
+    mandatory: false
+    stacks:
+      - rmng-sidewalk-core
+      - rmng-sidewalk-wireless
 
   alexa:
     friendly_name: "Amazon Alexa"
@@ -146,11 +157,13 @@ groups:
 # Dependency graph:
 #   espuser-base  -->  espuser-core  -->  espuser-pro-core
 #                  -->  espuser-pro-base  -->  espuser-pro-core
-#                  -->  rmng-base  -->  rmng-core
+#                  -->  rmng-base  -->  rmng-core  -->  rmng-sidewalk-core
 #                                  -->  rmng-bridge
 #                                  -->  rmng-admin-dashboard
 #                                  -->  rmng-alexa-core
 #                                  -->  rmng-claim-base  -->  rmng-claim-core
+#                                                        -->  rmng-sidewalk-core
+#                                  -->  rmng-sidewalk-wireless
 # ---------------------------------------------------------------------------
 stacks:
   espuser-base:
@@ -300,6 +313,36 @@ stacks:
       mode: all
       explicit: []
     parameters: {}
+
+  # The Sidewalk plugin attaches its route to rmng-core's API; its claim reserves node ids in rmng-claim-base's table and signs with its claiming CA key.
+  rmng-sidewalk-core:
+    friendly_name: "RainMaker Sidewalk Core"
+    stack_name: rmng-sidewalk-core
+    template: rmng-sidewalk-core.template.json
+    depends_on:
+      - rmng-claim-base
+      - rmng-core
+    regions:
+      mode: all
+      explicit: []
+    parameters: {}
+
+  # AWS IoT Core for Amazon Sidewalk exists only in us-east-1, so this half is pinned there while the rest of the deployment stays where it is. The region list below is read when collecting outputs; what drives the deploy is the `sidewalk)` entry of regions_for_group in scripts/deploy.sh, and the two must agree.
+  rmng-sidewalk-wireless:
+    friendly_name: "RainMaker Sidewalk Wireless"
+    stack_name: rmng-sidewalk-wireless-${APP_REGION}
+    template: rmng-sidewalk-wireless.template.json
+    depends_on:
+      - rmng-base
+    regions:
+      mode: explicit
+      explicit:
+        us-east-1: mandatory
+    parameters:
+      RmngRegion:
+        value: ${rmng-base.outputs.StackRegion}
+        prompt: false
+        description: "Region where the rmng stack is deployed"
 
   rmng-claim-base:
     friendly_name: "RainMaker Claim Base"

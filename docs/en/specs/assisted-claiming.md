@@ -37,7 +37,7 @@ unauthenticated denial of service against someone else's hardware.
 
 **Certificates are revoked by deactivation, not expiry.** Leaves are issued for
 100 years with no renewal path, so expiry is not a control. Replaced
-certificates are detached and deactivated but never deleted — a deleted
+certificates are deactivated and detached but never deleted — a deleted
 certificate's identity is free to be registered again by anyone.
 
 **The quota is a lifetime cap.** Reservations are never deleted, so removing a
@@ -107,15 +107,19 @@ claiming disabled, `405` non-POST, `500` reservation store unavailable.
 
 ```text
 Request:  { "mac_addr": "...", "csr": "-----BEGIN CERTIFICATE REQUEST-----...",
-            "capabilities": ["s3"] }
+            "services": ["s3"], "roles": ["controller"] }
 201:      { "node_id": "...", "certificate": "...", "ca_certificate": "..." }
 ```
 
 The CSR must be PEM, ECDSA P-256, at most 8 KB, and its self-signature is
-verified. `capabilities` must be re-supplied on a re-claim, since they are
-applied to the new certificate. Tags are **not** accepted from the request.
+verified. `services` (`s3`, `kvs`) and `roles` (`bridge`, `controller`) must be
+re-supplied on a re-claim, since they are applied to the new certificate
+([node_reg.md §3.10](node_reg.md#310-roles-and-their-policies)). Firmware
+that predates them sends one `capabilities` list instead, which stays accepted
+permanently: `s3` and `kvs` are read as services, every other entry as a role.
+Tags are **not** accepted from the request.
 
-Errors: `400` bad body or CSR, or a requested capability this deployment cannot provide (`bridge` without the optional bridge stack), `403` no reservation for this caller, `404`
+Errors: `400` bad body or CSR, or a requested role this deployment cannot provide (`bridge` without the optional bridge stack: `role "bridge" is not available on this deployment`), `403` no reservation for this caller, `404`
 claiming disabled, `405` non-POST, `500` lookup/signing/binding failure.
 
 ### 3.2 MAC normalization
@@ -182,29 +186,28 @@ with an identical subject but different keys.
 
 Binding reuses the shared node register/update helpers. On a first claim the
 Thing is created and the certificate attached; on a re-claim the new certificate
-is attached and every previously attached one detached and deactivated.
+is attached and every previously attached one deactivated and detached.
 
 Re-claim is the ordinary path after a factory erase, not a rare operator
-correction, so the replacement carries the claim's capabilities and fires the
+correction, so the replacement carries the claim's services and roles and fires the
 same registration hook a first registration fires. Without that, a device with
 `s3`/`kvs`/`controller`/`bridge` would silently lose those policies and fail later at the
 credential provider with AccessDenied rather than visibly at the point of change.
 
-The replacement gets only the policies the claim's capabilities imply; it does
-not inherit the old certificate's, so a capability left out of a re-claim loses
-its policy (a bridge re-claimed without `bridge` loses the bridge policy). A
-bulk update with a `certs` column is the opposite case: it states no
-capabilities, so its replacement certificate keeps every policy the old one
+The replacement gets only the policies the claim's services and roles imply; it
+does not inherit the old certificate's, so a service or role left out of a
+re-claim loses its policy (a bridge re-claimed without `bridge` loses the bridge
+policy). A bulk update with a `certs` column is the opposite case: it states no
+services or roles, so its replacement certificate keeps every policy the old one
 carried.
 
-The claim's capabilities are also authoritative for the node's `node_type`: the
-hook's classification replaces the stored one, including with empty when the
-claim no longer requests a classifying capability. When a non-empty value is
-changed or cleared, the claim handler async-invokes the node-type-changed
-lifecycle hook with the node ID, so the module that owned the old type can
-clean up; the bridge module uses it to delete a demoted bridge's
-children ([bridge.md §5.8](bridge.md)). A bulk update supplies no capabilities
-and leaves `node_type` untouched.
+The claim's services and roles also replace the stored `services` and `roles`,
+including with none when the claim no longer requests one. For each role the
+node lost, the claim handler async-invokes that role's node-roles-changed
+lifecycle hook ([Lifecycle hooks](node_params_messaging.md#lifecycle-hooks)), so
+the module that owns the role can clean up; the bridge module uses it to delete
+a demoted bridge's children ([bridge.md §5.8](bridge.md)). A bulk update
+supplies no services or roles and leaves them untouched.
 
 ### 3.7 Provenance tags
 
@@ -367,7 +370,7 @@ a Thing that was not successfully bound.
 
 ### 5.4 Revocation on re-claim
 
-The previous certificate is detached and deactivated, and an integration test
+The previous certificate is deactivated and detached, and an integration test
 confirms against a live broker that it no longer connects. Without this, anyone
 holding a superseded certificate would retain access indefinitely.
 

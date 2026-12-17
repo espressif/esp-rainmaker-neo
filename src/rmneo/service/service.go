@@ -5,6 +5,7 @@
 package service
 
 import (
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
@@ -20,8 +21,9 @@ type NodeService interface {
 	// Get retrieves service data for a node
 	Get(rmngCtx *rmngctx.RmngContext, nodeID string) (interface{}, error)
 
-	// Put updates service data for a node
-	Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}) error
+	// Put updates service data for a node; row is the one group.GetUserNodeAccess returned, for a service acting within the group.
+	//TODO: change to add service layer struct instead of db
+	Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}, row *group_node_db.GroupNode) error
 
 	// Delete removes service data for a node
 	Delete(rmngCtx *rmngctx.RmngContext, nodeID string) error
@@ -137,49 +139,9 @@ func (r *ServiceRegistry) GetService(name string) (interface{}, error) {
 	return nil, rmerror.NewRMError(nil, "service not found: "+name)
 }
 
-// GetNodeService retrieves a node service by name
-func (r *ServiceRegistry) GetNodeService(name string) (NodeService, error) {
-	service, ok := r.nodeServices[name]
-	if !ok {
-		return nil, rmerror.NewRMError(nil, "node service not found: "+name)
-	}
-	return service, nil
-}
-
-// GetGroupService retrieves a group service by name
-func (r *ServiceRegistry) GetGroupService(name string) (GroupService, error) {
-	service, ok := r.groupServices[name]
-	if !ok {
-		return nil, rmerror.NewRMError(nil, "group service not found: "+name)
-	}
-	return service, nil
-}
-
 // GetAllNodeServices returns all registered node services
 func (r *ServiceRegistry) GetAllNodeServices() map[string]NodeService {
 	return r.nodeServices
-}
-
-// GetAllGroupServices returns all registered group services
-func (r *ServiceRegistry) GetAllGroupServices() map[string]GroupService {
-	return r.groupServices
-}
-
-// GetAllServices returns all registered services (both node and group)
-func (r *ServiceRegistry) GetAllServices() map[string]interface{} {
-	allServices := make(map[string]interface{})
-
-	// Add all node services
-	for name, service := range r.nodeServices {
-		allServices[name] = service
-	}
-
-	// Add all group services
-	for name, service := range r.groupServices {
-		allServices[name] = service
-	}
-
-	return allServices
 }
 
 // global service registry

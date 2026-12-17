@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/iot"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
+	"github.com/aws/aws-sdk-go-v2/service/iotwireless"
 	"github.com/aws/aws-sdk-go-v2/service/kinesisvideo"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
@@ -165,4 +166,13 @@ type ECSClientInterface interface {
 type KVSClientInterface interface {
 	CreateSignalingChannel(ctx context.Context, params *kinesisvideo.CreateSignalingChannelInput, optFns ...func(*kinesisvideo.Options)) (*kinesisvideo.CreateSignalingChannelOutput, error)
 	DescribeSignalingChannel(ctx context.Context, params *kinesisvideo.DescribeSignalingChannelInput, optFns ...func(*kinesisvideo.Options)) (*kinesisvideo.DescribeSignalingChannelOutput, error)
+}
+
+// IoTWirelessClientInterface is the AWS IoT Core for Amazon Sidewalk control plane, only the calls a caller makes, so a change to the service's surface cannot silently widen what a handler can do. Unlike every other client here it is pinned to SidewalkRegion, not built for the deployment's region; see GetIoTWirelessClient.
+type IoTWirelessClientInterface interface {
+	SendDataToWirelessDevice(ctx context.Context, params *iotwireless.SendDataToWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.SendDataToWirelessDeviceOutput, error)
+	CreateWirelessDevice(ctx context.Context, params *iotwireless.CreateWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.CreateWirelessDeviceOutput, error)
+	GetWirelessDevice(ctx context.Context, params *iotwireless.GetWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.GetWirelessDeviceOutput, error)
+	DeleteWirelessDevice(ctx context.Context, params *iotwireless.DeleteWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.DeleteWirelessDeviceOutput, error)
+	GetDeviceProfile(ctx context.Context, params *iotwireless.GetDeviceProfileInput, optFns ...func(*iotwireless.Options)) (*iotwireless.GetDeviceProfileOutput, error)
 }

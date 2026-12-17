@@ -85,6 +85,8 @@ regions_for_group() {
     case "$1" in
         alexa)       regions="us-east-1 eu-west-1 us-west-2" ;;
         smartthings) regions="us-east-1 eu-west-1 ap-northeast-1" ;;
+        # AWS IoT Core for Amazon Sidewalk exists only in us-east-1, so the radio stack is pinned there while the plugin's other half stays in the backend's region. cdk/apps/sidewalk.py emits each stack only on the pass that should create it, so both passes are needed even when the backend is elsewhere.
+        sidewalk)    regions="us-east-1" ;;
         *)           echo ""; return ;;
     esac
     [[ " $regions " == *" $AWS_REGION "* ]] || regions="$regions $AWS_REGION"

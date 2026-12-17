@@ -38,6 +38,19 @@ func (f *FailingGetItem) GetItem(ctx context.Context, params *dynamodb.GetItemIn
 	return f.DynamoDBMock.GetItem(ctx, params, optFns...)
 }
 
+// FailingUpdateItem throttles every UpdateItem on TableName and passes every other call through.
+type FailingUpdateItem struct {
+	*DynamoDBMock
+	TableName string
+}
+
+func (f *FailingUpdateItem) UpdateItem(ctx context.Context, params *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
+	if aws.ToString(params.TableName) == f.TableName {
+		return nil, throttled()
+	}
+	return f.DynamoDBMock.UpdateItem(ctx, params, optFns...)
+}
+
 // FailingDeleteItem throttles every DeleteItem on TableName and passes every other call through.
 type FailingDeleteItem struct {
 	*DynamoDBMock

@@ -96,7 +96,7 @@ func (s *Service) getRefreshSecret() ([]byte, error) {
 	if param == "" {
 		return nil, rmerror.NewRMError(nil, "refresh token secret param is not configured")
 	}
-	val, err := ssmutil.GetParameterWithCaching(s.ctx, param, true)
+	val, err := ssmutil.GetParameterEnvCached(s.ctx, param, true)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to load refresh token secret")
 	}
@@ -375,9 +375,4 @@ func (s *Service) ListOfflineFamilies(userID string) ([]refresh_tokens_db.Family
 // ListClientFamilies returns every family one client holds for the user.
 func (s *Service) ListClientFamilies(userID, clientID string) ([]refresh_tokens_db.FamilyEntry, error) {
 	return s.db.ListByUserAndClient(userID, clientID)
-}
-
-// IsReuse reports whether an error from Rotate is the reuse/theft signal.
-func IsReuse(err error) bool {
-	return errors.Is(err, refresh_tokens_db.ErrRefreshReuse)
 }

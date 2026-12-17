@@ -90,7 +90,7 @@ func (c ClaimingConfig) Validate() error {
 // reads as off). cached enables the process-lifetime cache for hot read paths
 // like leaf issuance and per-request variant/quota lookups.
 func LoadClaimingConfig(ctx context.Context, param string, cached bool) (ClaimingConfig, error) {
-	raw, err := ssmutil.GetParameterWithCaching(ctx, param, false, cached)
+	raw, err := ssmutil.GetParameterEnvCached(ctx, param, false, cached)
 	if err != nil {
 		var notFound *ssm_types.ParameterNotFound
 		if errors.As(err, &notFound) {

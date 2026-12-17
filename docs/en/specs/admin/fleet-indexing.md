@@ -35,7 +35,7 @@ Applied at deploy time by a CDK custom resource calling
 | **Connectivity indexing**         | AWS IoT Core tracks MQTT connections automatically                        | Always accurate (real-time)                  | **Disabled** — `thingConnectivityIndexingMode` not set |
 | **iparams shadow `online` field** | Presence handler writes `false` on disconnect; device must publish `true` | Partial — `true` only if device publishes it | **Active** — used by dashboard                         |
 
-**Design decision:** Connectivity indexing was intentionally not enabled. The shadow-based approach was chosen because it indicates not just that the MQTT connection is alive, but that the node has completed initialization and is ready to accept commands. A node can be "connected" at the MQTT level but not yet ready (e.g. still fetching group info, setting up shadows).
+**Design decision:** Connectivity indexing was intentionally not enabled. The shadow-based approach was chosen because it indicates not just that the MQTT connection is alive, but that the node has completed initialization and is ready to accept to-node messages. A node can be "connected" at the MQTT level but not yet ready (e.g. still fetching group info, setting up shadows).
 
 **Dashboard implementation:** Prefers `connectivity` data when available (future-proof), falls back to iparams shadow. No code changes needed when connectivity indexing is enabled.
 

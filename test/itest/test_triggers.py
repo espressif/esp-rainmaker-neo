@@ -5,6 +5,8 @@
 import json
 import time
 
+import pytest
+
 
 def test_trigger_get_empty(associated_device):
     """Test getting triggers for a node that has no triggers set."""
@@ -131,6 +133,22 @@ def test_trigger_validation_empty_triggers(associated_device):
     assert "triggers" in response
     assert isinstance(response["triggers"], list)
     assert len(response["triggers"]) == 0
+
+@pytest.mark.parametrize("payload, reason", [
+    pytest.param({"rules": []}, "trigger payload must have 'triggers' field", id="no_triggers_field"),
+    pytest.param({"triggers": [{"id": "t1"}, {"id": "t1"}]}, "duplicate trigger id found: t1", id="duplicate_id"),
+])
+def test_trigger_validation_says_what_is_wrong(associated_device, payload, reason):
+    """A bad payload answers 400 with the reason, which the app shows, and stores nothing."""
+    device, group_id, test_user1, _ = associated_device
+    node_id = device.node_thing_name
+    before = test_user1.get_node_trigger(group_id, node_id)
+
+    response = test_user1.make_api_request("PUT", f"/v1/groups/{group_id}/nodes/{node_id}/triggers", data=json.dumps(payload))
+
+    assert response.status_code == 400, response.text
+    assert response.json()["message"] == reason
+    assert test_user1.get_node_trigger(group_id, node_id) == before
 
 def test_trigger_validation_complex_payload(associated_device):
     """Test validation with complex trigger payload including additional fields."""

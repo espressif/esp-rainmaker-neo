@@ -83,10 +83,13 @@ class TestRealStackfile:
                         f"earlier wave than {stack.group}"
                     )
 
-    def test_espuser_leads_and_the_integrations_share_the_last_wave(self, stacks):
+    def test_espuser_leads_the_integrations_share_a_wave_and_sidewalk_follows_claim(self, stacks):
         waves = group_waves(stacks)
+        wave_of = {g: i for i, wave in enumerate(waves) for g in wave}
         assert waves[0] == ["espuser"]
-        assert {"alexa", "smartthings", "gva"} <= set(waves[-1])
+        assert {"alexa", "smartthings", "gva", "claim"} <= set(waves[wave_of["rmng"] + 1])
+        # rmng-sidewalk-core reserves node ids in rmng-claim-base's table.
+        assert wave_of["sidewalk"] > max(wave_of["claim"], wave_of["rmng"])
 
 
 class TestSynthetic:

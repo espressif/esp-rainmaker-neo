@@ -83,7 +83,7 @@ var _ = Describe("User", func() {
 			}
 
 			nodeObj := node.NewNode("main-node-id")
-			err = nodeObj.WriteToDesiredShadow(userCtx, node.ReportedOrDesiredShadow{
+			err = nodeObj.WriteToShadow(userCtx, "desired", node.ReportedOrDesiredShadow{
 				Params: map[string]interface{}{
 					"brightness": 100,
 				},
@@ -158,7 +158,7 @@ var _ = Describe("User", func() {
 			_ = user.LoadNodePermissions(userCtx, tfo.Groups["main-group"].GroupID, "foreign-node-id")
 
 			foreignNode := node.NewNode("foreign-node-id")
-			err := foreignNode.WriteToDesiredShadow(userCtx, node.ReportedOrDesiredShadow{
+			err := foreignNode.WriteToShadow(userCtx, "desired", node.ReportedOrDesiredShadow{
 				Params: map[string]interface{}{
 					"brightness": 100,
 				},

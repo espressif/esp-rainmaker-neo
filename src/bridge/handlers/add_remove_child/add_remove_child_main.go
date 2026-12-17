@@ -8,6 +8,7 @@ package main
 
 import (
 	"github.com/aws/aws-lambda-go/lambda"
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
 )
 
 // main starts the Lambda in direct-invocation mode (the IoT rule

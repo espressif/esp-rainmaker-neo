@@ -7,6 +7,8 @@ package mcp
 import (
 	"strings"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
@@ -101,8 +103,8 @@ func buildGroupInfo(rmngCtx *rmngctx.RmngContext, grp group.Group, includeDevice
 		groupInfo.NodeIDs = group_node_db.GetNodeIDs(grp.NodeGroupEntries)
 	}
 
-	if _, hasMatter := grp.CapabilityData[group.MatterCapabilityName]; hasMatter {
-		cap, _ := group.GetCapability(group.MatterCapabilityName)
+	if _, hasMatter := grp.CapabilityData[transport.TransportMatter]; hasMatter {
+		cap, _ := group.GetCapability(transport.TransportMatter)
 		matterData, err := cap.GetResponseData(rmngCtx, &grp)
 		if err != nil {
 			// Matter data is supplementary; losing it must not cost the caller the whole listing.

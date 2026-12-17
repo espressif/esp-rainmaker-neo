@@ -5,11 +5,13 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
@@ -127,10 +129,19 @@ func ListDevices(rmngCtx *rmngctx.RmngContext, filter DeviceFilter) (DevicePage,
 	start := sort.SearchStrings(candidates, filter.StartKey)
 
 	read := func(nodeIDs []string) ([]DeviceInfo, error) {
-		devices, _, err := parallel.ProcessParallel(rmngCtx.Context, nodeIDs,
-			func(nodeID string) DeviceInfo { return readDevice(rmngCtx, nodeID, index[nodeID]) },
-			parallel.ParallelOptions{MaxRoutines: maxDeviceFanout, CollectResults: true})
-		return devices, err
+		devices, _, _, err := parallel.ProcessParallel(rmngCtx.Context, nodeIDs,
+			func(_ context.Context, nodeID string) (DeviceInfo, error) {
+				return readDevice(rmngCtx, nodeID, index[nodeID]), nil
+			},
+			parallel.ParallelOptions{MaxRoutines: maxDeviceFanout})
+		if rmngCtx.Context.Err() != nil {
+			return nil, err
+		}
+		if err != nil {
+			rlog.Warn(rmngCtx).Err(err).Msg("skipping devices whose read panicked")
+		}
+		// A panicked read leaves a zero DeviceInfo in its slot.
+		return slices.DeleteFunc(devices, func(device DeviceInfo) bool { return device.NodeID == "" }), nil
 	}
 	row := func(device DeviceInfo) (json.RawMessage, bool, error) {
 		if !deviceMatches(device, filter) {
@@ -319,12 +330,9 @@ func readDevice(rmngCtx *rmngctx.RmngContext, nodeID string, placement NodePlace
 		}
 	}
 
-	// Handing over the group and subgroups the index already resolved spares getShadowName a
-	// second read of this node's row through the by-node-id GSI, once per device in the list.
-	// ensureGroups treats a populated GroupID as loaded. publishParams does the same.
+	// Handing over the group and subgroups the index already resolved spares getShadowName a second read of this node's row, once per device in the list.
 	target := node.NewNode(nodeID)
-	target.GroupID = placement.GroupID
-	target.SubGroupIDs = placement.SubgroupIDs
+	target.SetNodesGroups(group_node_db.NodesGroups{Group: placement.GroupID, SubGroups: placement.SubgroupIDs})
 
 	shadow, err := target.ReadFromReportedShadow(rmngCtx)
 	if err != nil {

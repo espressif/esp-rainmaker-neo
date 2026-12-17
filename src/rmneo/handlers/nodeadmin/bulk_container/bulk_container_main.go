@@ -5,9 +5,7 @@
 package main
 
 import (
-	// Blank imports register each capability module's node-register hook from init().
-	_ "github.com/espressif/esp-rainmaker-neo/src/bridge/hooks"
-	_ "github.com/espressif/esp-rainmaker-neo/src/controller/hooks"
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/nodeadmin/bulk_container"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 )

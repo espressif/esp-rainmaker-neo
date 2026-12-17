@@ -136,11 +136,11 @@ func HandleGrantCallbackAccess(ctx context.Context, request STRequest) (STRespon
 // build accessTokenRequest payloads — the grantCallbackAccess interaction echoes the clientId
 // but never includes the clientSecret, so it must be read from our own configuration store.
 func getSTClientCredentials(ctx context.Context) (clientID string, clientSecret string, err error) {
-	clientID, err = ssmutil.GetParameterWithCaching(ctx, "/rmng/smartthings/client_id", false)
+	clientID, err = ssmutil.GetParameterEnvCached(ctx, "/rmng/smartthings/client_id", false)
 	if err != nil {
 		return "", "", rmerror.NewRMError(err, "failed to get SmartThings client_id from SSM")
 	}
-	clientSecret, err = ssmutil.GetParameterWithCaching(ctx, "/rmng/smartthings/client_secret", true)
+	clientSecret, err = ssmutil.GetParameterEnvCached(ctx, "/rmng/smartthings/client_secret", true)
 	if err != nil {
 		return "", "", rmerror.NewRMError(err, "failed to get SmartThings client_secret from SSM")
 	}

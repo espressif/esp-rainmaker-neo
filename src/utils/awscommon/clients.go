@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/iot"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
+	"github.com/aws/aws-sdk-go-v2/service/iotwireless"
 	"github.com/aws/aws-sdk-go-v2/service/kinesisvideo"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
@@ -37,6 +38,7 @@ const (
 var (
 	dynamoDBClient        DynamoDBClientInterface
 	iotClient             IoTClientInterface
+	iotWirelessClient     IoTWirelessClientInterface
 	iotDataPlaneClient    IoTDataPlaneClientInterface
 	stsClient             STSClientInterface
 	cognitoIdentityClient CognitoIdentityInterface
@@ -109,6 +111,7 @@ func init() {
 		ecsClient = ecs.NewFromConfig(cfg)
 		kvsClient = kinesisvideo.NewFromConfig(cfg)
 		kmsClient = kms.NewFromConfig(cfg)
+		iotWirelessClient = iotwireless.NewFromConfig(cfg, func(o *iotwireless.Options) { o.Region = SidewalkRegion })
 	})
 }
 
@@ -127,6 +130,19 @@ func SetDynamoDBClient(client DynamoDBClientInterface) {
 // GetDynamoDBClient returns the globally initialized DynamoDB client
 func GetDynamoDBClient() DynamoDBClientInterface {
 	return dynamoDBClient
+}
+
+// SidewalkRegion is the only region AWS IoT Core for Amazon Sidewalk operates in (https://docs.aws.amazon.com/iot-wireless/latest/developerguide/iot-sidewalk.html), so every iotwireless call goes there whatever region the caller runs in.
+const SidewalkRegion = "us-east-1"
+
+// SetIoTWirelessClient replaces the IoT Wireless client, for tests.
+func SetIoTWirelessClient(client IoTWirelessClientInterface) {
+	iotWirelessClient = client
+}
+
+// GetIoTWirelessClient returns the IoT Wireless client, pinned to SidewalkRegion rather than to GetRmngRegion() like every other client here.
+func GetIoTWirelessClient() IoTWirelessClientInterface {
+	return iotWirelessClient
 }
 
 func SetIoTClient(client IoTClientInterface) {
@@ -233,10 +249,6 @@ func SetS3PresignClient(client S3PresignClientInterface) {
 
 func GetS3PresignClient() S3PresignClientInterface {
 	return s3PresignClient
-}
-
-func SetSQSClient(client SQSClientInterface) {
-	sQSClient = client
 }
 
 func GetSQSClient() SQSClientInterface {

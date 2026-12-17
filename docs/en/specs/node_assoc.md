@@ -12,22 +12,23 @@ Node association establishes ownership of a node by a user, where both are alrea
 
 - User is registered and authenticated
 - Node is registered (for RainMaker nodes; pure Matter nodes need not be pre-registered). The node need **not** be connected to the cloud: in the primary flow it has no Wi-Fi credentials yet when `verify` runs, and the challenge is exchanged over the local link.
-- Group is created (and must have `matter` capability for Matter flows)
+- Group is created (and must have the `matter` transport for Matter flows)
 - User and node can reach each other over a local channel — BLE or SoftAP during provisioning, or the node's mDNS control endpoint (`_esp_rmaker_ctrl._tcp`) once it has joined the network
 
 ## How is this secure
 
 The challenge is signed by the node using its private key which confirms the node is registered with the backend. The user client and node need to be in vicinity (to enable local communication) which confirms the user owns the node.
 
-## Node types
+## Nodes that can be associated
 
-There are three types of nodes that can be associated:
+Four kinds of node can be associated:
 
-| Node Type | Description | Verify Input | NOC Generated? | Confirm Required? |
+| Node | Description | Verify Input | NOC Generated? | Confirm Required? |
 |-----------|-------------|-------------|----------------|-------------------|
 | **RainMaker** | Traditional RainMaker node registered in AWS IoT | `challenge_response` + `node_id` | No | No (added to group immediately) |
-| **RainMaker + Matter** | RainMaker node with Matter capability | `nocsr_elements` + attestation fields (with `vendor_reserved1` containing node_id) | Yes | Yes |
+| **RainMaker + Matter** | RainMaker node on the Matter fabric | `nocsr_elements` + attestation fields (with `vendor_reserved1` containing node_id) | Yes | Yes |
 | **Pure Matter** | Matter-only node, not pre-registered in RainMaker | `nocsr_elements` + attestation fields (without `vendor_reserved1`) | Yes | Yes |
+| **On a plugin transport** | No MQTT connection; a [plugin transport](node_params_messaging.md#transports) sends to it, e.g. [Sidewalk](sidewalk.md) | `challenge_response` + `node_id` | No | No (added to group immediately) |
 
 > Note: RainMaker nodes can also use the `challenge_response` flow on Matter-capable groups. In that case they are added directly to the group without NOC generation.
 
@@ -146,7 +147,7 @@ All endpoints require `POST` method. All other methods return 405 Method Not All
 - **Process**:
   1. Extract `user_id` from Cognito authentication context
   2. Generate `request_id` (32 alphanumeric characters)
-  3. Load the group by `group_id` and check its capabilities
+  3. Load the group by `group_id` and check its `transports`
   4. Generate challenge:
      - **Matter-capable group**: 32 bytes of cryptographically secure random data, hex-encoded (64 hex characters). This will be used as the CSR nonce.
      - **Non-Matter group**: 64 alphanumeric characters (a-z, A-Z, 0-9)
@@ -189,7 +190,7 @@ This flow works for both Matter and non-Matter groups. It verifies the node usin
   > `node_id` is required when using `challenge_response`
 
 - **Process**:
-  1. Load the node's certificates from AWS IoT Core
+  1. Load the node's certificates from AWS IoT Core. A plugin node, such as a [Sidewalk](sidewalk.md) node, has one too: the plugin's claim issues it, naming the transport in its subject, and verify places the node by it ([Node registration §3.9](node_reg.md#39-node-identity), Who writes the cloud transport)
   2. Compute SHA256 hash of the stored `challenge`
   3. Hex-decode the `challenge_response` to get the raw signature
   4. Verify the signature against the hashed challenge using the node's public certificate
@@ -275,7 +276,26 @@ This flow is only valid for Matter-capable groups. It uses Matter's NOCSRElement
 
 This API is called after Matter commissioning is complete. It finalizes the association by adding the node to the group.
 
-- **Request**: No request body required
+- **Request**: optional JSON body, `{"cloud_transport": "<plugin>"}`. `matter` is always implied and is never named.
+
+  | Body | The node's `cloud_transport` | The row's `transports` |
+  |---|---|---|
+  | `cloud_transport` names a plugin whose `node-associated` hook is deployed, checked with a DryRun invoke | that plugin, and its `node-associated` hook runs | `[<plugin>, "matter"]` |
+  | omitted, for a pure Matter request (`matter_node_id` equals `node_id`) | `matter_bridge`, on its record and row | `["matter_bridge", "matter"]` |
+  | omitted, for a registered RainMaker device that joined the fabric | `mqtt`, kept | `["mqtt", "matter"]` |
+
+- **An app's `capabilities`**: a `capabilities` field in the body is ignored, like any unknown field.
+
+- **Writing the plugin's cloud transport**: for a plugin node, confirm writes the plugin's name as the record's `cloud_transport`, on the record as read now, and places the row with `transports` `[<plugin>, "matter"]`. The record is taken when it is new, a pure Matter record, already the plugin's, or a node on a built-in transport holding no role
+- **Errors**:
+
+  | Status | When |
+  |---|---|
+  | 400 | the body is not JSON; nothing is written |
+  | 400 | `cloud_transport` names nothing confirm can set: a name with no deployed `node-associated` hook, a built-in such as `mqtt`, or `matter`; nothing is written |
+  | 403 | the node is on another plugin's transport or holds a role |
+  | 503 | the node changed while being confirmed, or its plugin transport could not be told; the request is kept |
+
 - **Process**:
   1. Validate `requestId` and `groupId` from path parameters
   2. Retrieve the stored association request from DynamoDB
@@ -295,23 +315,22 @@ This API is called after Matter commissioning is complete. It finalizes the asso
 
 This flow is shared between the `challenge_response` verify path (called directly) and the confirm API (called after Matter commissioning).
 
-1. Delete the association request from the database (prevents replay attacks)
-2. **Duplicate check**: Look up the node's current group (if any)
+1. **Duplicate check**: Look up the node's current group (if any)
    - TableName: `rmng-group-node-assoc`, IndexName: `rmng-group-node-assoc-by-node-id`
    - Query by `node_id`
-   - If the node is already in the **target** group → the add is a **no-op that returns success**, with no side effects (no shadow migration, no iparams clear, no data reset, no Alexa/GVA notification). This is deliberate: a Wi-Fi reconfiguration re-runs association against the group the node is already in, and that must not tear down and rebuild its state. It still requires `group:editnodes` on the target group, so a secondary member cannot re-associate (see [FAQ 4](#faqs)).
-3. **Handle old group** (if node is currently in a group):
+   - If the node is already in the **target** group → the add returns success with no side effects (no shadow migration, no iparams clear, no data reset, no Alexa/GVA notification). Only the row's transports and alias are rewritten, and only when the node came back as another kind of node or the row still carries the old names ([Group-node row](#group-node-row)); a node already on the fabric stays on it. This is deliberate: a Wi-Fi reconfiguration re-runs association against the group the node is already in, and that must not tear down and rebuild its state. It still requires `group:editnodes` on the target group, so a secondary member cannot re-associate (see [FAQ 4](#faqs)).
+2. **Handle old group** (if node is currently in a group):
    - `group:editnodes` on the **target** group is checked before the duplicate check; if it is missing, nothing is removed
    - Run **REMOVE NODE FROM GROUP FLOW** for the old group (unlink, delete group shadow, clean iparams user tags, notify)
    - **Trigger async node data reset** with `{node_ids: [node_id], old_group_id, group_delete: false}`. See [Async cleanup](#async-cleanup-node_data_reset-lambda) for details.
-4. Grant the caller full access to the node for the remainder of this request (`NodeAll` in the request context). RBAC is evaluated per request from the user's group mapping — there is no stored per-node grant, and therefore nothing to revoke later; access ends when the node leaves the group.
-5. Add node to group via `ShadowNodeAddToGroup`:
+3. Grant the caller full access to the node for the remainder of this request (`NodeAll` in the request context). RBAC is evaluated per request from the user's group mapping — there is no stored per-node grant, and therefore nothing to revoke later; access ends when the node leaves the group.
+4. Add node to group via `ShadowNodeAddToGroup`:
    1. Verify user has **primary access** to the target group
       - TableName: `rmng-user-group-assoc`
       - Query: `user_id` (PK) + `group_id` (SK)
    2. Add node to the new group
       - TableName: `rmng-group-node-assoc`
-      - Attributes: `group_id` (PK), `node_id` (SK)
+      - Attributes: `group_id` (PK), `node_id` (SK), `cloud_transport`, `transports`, `roles`, and for a plugin node `alias_<cloud_transport>`, in one `Put` ([Group-node row](#group-node-row))
    3. Notify the node of its new group membership on MQTT topic `rainmaker/nodes/<node_id>/from_cloud` with event `getGroupInfo`:
       ```json
       {
@@ -322,6 +341,44 @@ This flow is shared between the `challenge_response` verify path (called directl
         }
       }
       ```
+5. Invoke the node-associated hook of the node's roles and plugin transport, for a plugin node ([Lifecycle hooks](node_params_messaging.md#lifecycle-hooks)). If the invoke fails, answer 503 and keep the request, so the same request places the node and invokes the hook again; both are idempotent
+6. Delete the association request (prevents replay). A refused add (step 4) also deletes it
+
+### Group-node row
+
+The `rmng-group-node-assoc` row says how the cloud reaches the node in its group. Association writes it on every association, so re-association repairs drift.
+
+| Attribute | Values | Example |
+|---|---|---|
+| `cloud_transport` | as the node record ([Node registration §3.9](node_reg.md#39-node-identity)): `mqtt`, `matter_bridge`, `bridge` or a plugin's name | `"custom"` |
+| `transports` | the cloud transport first, then `matter` for a node on the group's fabric | `["custom","matter"]` |
+| `transport_details` | per-transport data a plugin stored, keyed by transport; core returns it verbatim. Matter's `matter_node_id` is derived from the node id, not stored | `{"custom":{"endpoint_id":"de15..."}}` |
+| `roles` | a copy of the node record's roles, so a path holding the row (a disconnect, a removal) knows whose hooks to invoke without reading the record. Always written, `[]` for none; a plugin node holds none | `["bridge"]` |
+| `alias_<cloud_transport>` | a plugin node only: the plugin's own device id, under the same name as on the record. Association copies it from the record; the plugin copies or clears it after it writes the record (`group_node_db.SetAlias`, `group_node_db.RemoveAlias`); a move to another cloud transport, such as a Wi-Fi re-claim, drops it. Key of the plugin's sparse index `rmng-group-node-assoc-by-alias-<cloud_transport>` (projection `ALL`, created by the plugin's stack), by which a from-node message finds the row | `"alias_custom": "f8c3de3d-..."` |
+
+The node record stays the source of the roles:
+
+| Who | When | Roles |
+|---|---|---|
+| Claim, registration | before any row exists | written on the record |
+| Association | every association | copied onto the row |
+| A claim that changes them (a re-claim, a plugin node re-claimed over Wi-Fi) | the claim | rewritten on the record and the row |
+| A row written before `roles` was copied | — | no `roles` attribute: a reader falls back to the record, and the next association writes it |
+
+A bridge child's row is written by its bridge, with `cloud_transport` `bridge` and `transports` `["bridge"]`.
+
+**A row written under the old names.** Association writes only `cloud_transport` and `transports`, and drops the old `capabilities` and `capability_data`, keeping `capability_data` as `transport_details`. A row that still carries an old name is rewritten the next time the node is placed, even in its own group. Until then it is read as follows:
+
+| Row | `cloud_transport` | On the fabric |
+|---|---|---|
+| `capabilities` holds `rmng` and not `matter` | `mqtt` | no |
+| holds `rmng` and `matter` | `mqtt` | yes |
+| holds `matter` and not `rmng` | `matter_bridge` | yes |
+| holds neither, such as `["bridge"]` | `mqtt` | no |
+| no `capabilities`, 16-hex node id | `matter_bridge` | yes |
+| no `capabilities`, otherwise | `mqtt` | no |
+
+Its `transports` are derived from that reading, so a legacy `["rmng","matter"]` row lists `["mqtt","matter"]`, and its `capability_data` is read as `transport_details`.
 
 ### Async cleanup (node_data_reset Lambda)
 
@@ -408,7 +465,7 @@ sequenceDiagram
 | `challenge` | String | Hex (Matter) or alphanumeric (non-Matter) challenge string |
 | `user_id` | String | Cognito user ID who initiated the request |
 | `group_id` | String | Target group for the association |
-| `is_matter_group` | Boolean | Whether the group has Matter capability |
+| `is_matter_group` | Boolean | Whether the group has the `matter` transport |
 | `status` | String | `"pending"` → `"verified"` (Matter flow only) |
 | `node_id` | String | Set after verify in Matter flow |
 | `matter_node_id` | String | Set after verify in Matter flow |
@@ -434,7 +491,7 @@ sequenceDiagram
     InitiateAPI->>InitiateAPI: Generate request_id (32 alphanumeric chars)
 
     InitiateAPI->>GroupDB: Load group by group_id
-    GroupDB->>InitiateAPI: Return group with capabilities
+    GroupDB->>InitiateAPI: Return group with transports
 
     alt Matter-capable group
         InitiateAPI->>InitiateAPI: Generate challenge<br/>(32 bytes crypto random, hex encoded = 64 hex chars)
@@ -601,7 +658,7 @@ No request body required.
 4. Run **REMOVE NODE FROM GROUP FLOW**
 5. Invoke `node_data_reset` Lambda async with `{node_ids: [node_id], old_group_id: group_id, group_delete: false}` to delete triggers, schedules, timeseries, and automations. See [Async cleanup](#async-cleanup-node_data_reset-lambda) for details.
 
-> **Matter node limitation**: Disassociation unlinks the node and cleans up its data for all node types, but the backend does not revoke the node's Matter operational certificate (NOC) or remove it from the group's Matter fabric. A disassociated Matter node therefore keeps a valid NOC on the fabric.
+> **Matter node limitation**: Disassociation unlinks the node and cleans up its data for every kind of node, but the backend does not revoke the node's Matter operational certificate (NOC) or remove it from the group's Matter fabric. A disassociated Matter node therefore keeps a valid NOC on the fabric.
 
 > See the [Data Cleanup Reference](node_assoc.md#data-cleanup-reference) for the full comparison.
 
@@ -706,7 +763,7 @@ This table covers **node data** only. Table-level changes (`rmng-group-node-asso
 | `automations` table | No change | Delete all for group (async)/Delete automations whose triggers reference node (async) | No change |
 | Timeseries (`rmng-raw-ts-data`, `rmng-processed-ts-data`) | No change | Delete (async) | No change |
 
-> `rmng-nodes.config` is never deleted — it is intrinsic to the node and re-reported on boot.
+> `rmng-nodes.config` is never deleted — it is intrinsic to the node and published again on boot; a plugin node cannot publish its own, so the app uploads it at setup. A plugin's fields on the record, such as Sidewalk's `alias_sidewalk`, stay too: removal keeps the node's wireless device, as a Wi-Fi node keeps its thing and certificate.
 
 ## FAQs
 1. What happens if a node has more than 1 certificate?

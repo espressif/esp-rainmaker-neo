@@ -78,7 +78,7 @@ func (s *oidcAuthState) getJWKS(ctx context.Context) (jwk.Set, error) {
 		return s.jwks, nil
 	}
 
-	jwksJSON, err := ssmutil.GetParameterWithCaching(ctx, s.jwksParaName, false)
+	jwksJSON, err := ssmutil.GetParameterEnvCached(ctx, s.jwksParaName, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get JWKS: %w", err)
 	}

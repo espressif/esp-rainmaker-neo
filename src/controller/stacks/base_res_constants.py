@@ -2,8 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Physical resource names owned by the RainMaker Neo Controller. CONTROLLER_POLICY_NAME must match the fallback
-# in src/controller/hooks/hooks.go, which attaches it during node registration.
+# Physical resource names owned by the RainMaker Neo Controller. CONTROLLER_POLICY_NAME must match node.RolePolicyName("controller"), which core attaches during node registration.
 
 CONTROLLER_RESOURCES = {
     # IoT

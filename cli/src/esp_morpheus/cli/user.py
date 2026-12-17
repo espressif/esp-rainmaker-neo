@@ -83,7 +83,7 @@ def read_shadow(user, thing_name, shadow_name):
 
 
 def params_shadow_name_for(user, node_id):
-    """Name of the params shadow a node currently reports into, or None if the node is not in any
+    """Name of the params shadow a node currently publishes into, or None if the node is not in any
     of this user's groups. The group is part of the shadow name, so it has to be resolved before
     the shadow can be read."""
     group_id = user.node_group(node_id)

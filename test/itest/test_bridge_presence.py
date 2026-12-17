@@ -18,6 +18,8 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
+from test.itest.conftest import REGION, invoke_node_disconnected, wait_for_node_session
+
 PRESENCE_POLL_TIMEOUT_S = 30.0
 PRESENCE_POLL_INTERVAL_S = 0.5
 
@@ -127,3 +129,51 @@ def test_presence_cascade_marks_children_offline(bridge_in_group, aws_clients, s
         if di is not None:
             assert di.get("last_disconnect_reason") == "CLIENT_INITIATED_DISCONNECT", \
                 f"{child}: disconnect_info reason={di.get('last_disconnect_reason')!r}"
+
+
+def test_disconnect_reason_reaches_the_children(bridge_in_group, aws_clients, seed_child):
+    """A presence event's reason and time reach every child's disconnect_info on both shadows; the event is invoked directly because a real client disconnect may carry no reason."""
+    bridge = bridge_in_group["bridge"]
+    named_shadow = f"params-{bridge_in_group['group_id']}"
+    children = [seed_child(f"reason_{i}", f"0xREASON_{i:03d}") for i in range(2)]
+    assert all(children), f"failed to seed the children: {children}"
+
+    event = invoke_node_disconnected(bridge.node_thing_name, "MQTT_KEEP_ALIVE_TIMEOUT")
+
+    expected_info = {"last_disconnect_reason": "MQTT_KEEP_ALIVE_TIMEOUT", "last_disconnect_ts": event["timestamp"]}
+    expected = {(child, shadow): expected_info for child in children for shadow in ("iparams", named_shadow)}
+    recorded = {}
+    deadline = time.time() + PRESENCE_POLL_TIMEOUT_S
+    while time.time() < deadline:
+        recorded = {key: _read_shadow_disconnect_info(aws_clients["iot_data"], *key) for key in expected}
+        if recorded == expected:
+            break
+        time.sleep(PRESENCE_POLL_INTERVAL_S)
+    assert recorded == expected
+
+
+def test_a_disconnect_of_an_earlier_session_leaves_the_children_online(bridge_in_group, aws_clients, seed_child):
+    """Lambda retries the hook, so a disconnect can reach it after the bridge reconnected; only the current session's marks the children offline."""
+    bridge = bridge_in_group["bridge"].node_thing_name
+    child = seed_child("late_0", "0xLATE_000")
+    assert child, "failed to seed the child"
+    keys = [(child, shadow) for shadow in ("iparams", f"params-{bridge_in_group['group_id']}")]
+    iot_data = aws_clients["iot_data"]
+    for thing, shadow in keys:
+        iot_data.update_thing_shadow(thingName=thing, shadowName=shadow,
+                                     payload=json.dumps({"state": {"reported": {"online": True}}}).encode())
+
+    def disconnect(session_id, version_number):
+        """The hook has finished when this returns, so nothing it would write is in flight."""
+        event = {"node_id": bridge, "cloud_transport": "mqtt", "roles": ["bridge"], "clientId": bridge,
+                 "eventType": "disconnected", "sessionIdentifier": session_id, "versionNumber": version_number,
+                 "timestamp": int(time.time() * 1000)}
+        response = boto3.client("lambda", region_name=REGION).invoke(
+            FunctionName="rmng-bridge-node-disconnected-hook", InvocationType="RequestResponse", Payload=json.dumps(event).encode())
+        assert response["StatusCode"] == 200 and "FunctionError" not in response, response["Payload"].read()
+        return [_read_shadow_online(iot_data, *key) for key in keys]
+
+    _, version_number = wait_for_node_session(bridge)
+    assert version_number is not None, "the bridge's session was not recorded"
+    assert disconnect("an-earlier-session", version_number) == [True, True]
+    assert disconnect(*wait_for_node_session(bridge)) == [False, False]

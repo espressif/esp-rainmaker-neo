@@ -14,6 +14,7 @@ import csv
 import datetime
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -275,6 +276,21 @@ def pytest_configure(config):
     user_sdk.request_logging = config.getoption("--request-log")
 
 
+def _selects_by_name(markexpr, marker):
+    """Whether a -m expression names marker other than as `not marker`: "sidewalk_mint" -> True, "not cognito and not sidewalk_mint" -> False."""
+    return re.search(rf"\b{marker}\b", re.sub(rf"\bnot\s+{marker}\b", "", markexpr)) is not None
+
+
+def pytest_collection_modifyitems(config, items):
+    # A sidewalk_mint test spends a device-profile signature AWS never returns, and CI's -m replaces the Makefile's, so only an -m that names it runs it.
+    if _selects_by_name(config.getoption("markexpr") or "", "sidewalk_mint"):
+        return
+    skip = pytest.mark.skip(reason="mints a real Sidewalk device, spending a device-profile signature; run with -m sidewalk_mint")
+    for item in items:
+        if item.get_closest_marker("sidewalk_mint"):
+            item.add_marker(skip)
+
+
 def _notify_data() -> dict:
     return load_json_config(NOTIFY_DATA_REL_PATH, NOTIFY_DATA_ENV_VAR)
 
@@ -389,15 +405,18 @@ class ResourcePool:
                 print(f"Warning deinitializing pooled resource: {e}")
 
 
-def _init_user():
+def _init_user(email=None, password=None):
     """Initialize a regular end user, provisioned via Cognito (AdminCreateUser) and signed in
     through the Native /v1/user/auth/token converting API. This needs no SES/OTP —
     a unique non-Mailosaur email suffices. OTP-specific tests use their own SES-verified fixture.
     Tries to authenticate an existing user first, only provisioning a new one if that fails.
-    """
-    email = generate_random_email()
 
-    user = User(email, generate_test_password(), REGION, IDENTITY_POOL_ID, API_GATEWAY_URL, USER_API_GATEWAY_URL, IOT_ENDPOINT, end_user_pool_id=END_USER_POOL_ID,
+    A fixed `email` keeps one identity across runs; provisioning an existing user resets its password, so pass the
+    current `password` to sign in as it without invalidating other holders.
+    """
+    email = email or generate_random_email()
+
+    user = User(email, password or generate_test_password(), REGION, IDENTITY_POOL_ID, API_GATEWAY_URL, USER_API_GATEWAY_URL, IOT_ENDPOINT, end_user_pool_id=END_USER_POOL_ID,
                 user_api_resource=ESPUSER_RESOURCE)
     user.mailosaur_email = email
 
@@ -604,9 +623,9 @@ def bare_device():
     """Register bare, un-associated test device(s) with guaranteed teardown.
 
     A "bare" device is registered but NOT associated with any user/group and
-    has no capabilities by default — the opposite of `associated_device`. This
+    has no services or roles by default — the opposite of `associated_device`. This
     is exactly what the negative/isolation tests need: a node whose group_id
-    IoT attribute is absent and whose cert has no capability policies attached.
+    IoT attribute is absent and whose cert has no service or role policies attached.
 
     Returns a callable so a single test can make several bare devices (e.g. the
     multi-group shadow-access test needs three). Every device it creates is
@@ -615,12 +634,12 @@ def bare_device():
     """
     created = []
 
-    def _make(thing_name=None, key_type="rsa", capabilities=None, admin_group_names=None):
+    def _make(thing_name=None, key_type="rsa", services=None, roles=None, admin_group_names=None):
         if thing_name is None:
             thing_name = f"test-{key_type}-device-{uuid.uuid4()}"
         private_key_pem, cert_pem = generate_key_and_cert(thing_name, key_type)
         device = Device(thing_name, private_key_pem, cert_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
-        device.register_test_node(admin_group_names=admin_group_names, capabilities=capabilities, caller_identity=node_registrar_identity())
+        device.register_test_node(admin_group_names=admin_group_names, services=services, roles=roles, caller_identity=node_registrar_identity())
         created.append(device)
         return device
 
@@ -1725,7 +1744,7 @@ def _drop_stale_mqtt_connection(device):
 def device_s3_client_with_retry(device, role_alias=None, max_retries=5, base_delay=2):
     """S3 client from the IoT Credential Provider, retried past registry propagation.
 
-    Pooled test devices are registered with no capabilities (see `_init_device`), so
+    Pooled test devices are registered with no services or roles (see `_init_device`), so
     `rmng-node-file-policy` is not on their certificate; `Device.get_s3_client` attaches it
     just-in-time and immediately asks the credential provider for credentials. Both
     `ListThingPrincipals` and `AttachPolicy` are eventually consistent, so that first call can
@@ -1859,6 +1878,24 @@ def wait_for_node_session(thing_name, timeout=30):
             return item["sessionIdentifier"], int(item.get("versionNumber", 0))
         time.sleep(2)
     return None, None
+
+
+def invoke_node_disconnected(thing_name, reason):
+    """Invoke rmng-node-conn, as the presence rule would, with a disconnect of the node's current session for reason, fail on a function error, and return the event sent."""
+    session_id, version_number = wait_for_node_session(thing_name)
+    assert session_id, f"node_connected_rule did not populate rmng-nodes-online for {thing_name}"
+    event = {
+        "clientId": thing_name,
+        "eventType": "disconnected",
+        "sessionIdentifier": session_id,
+        "versionNumber": version_number,
+        "timestamp": int(time.time() * 1000),
+        "disconnectReason": reason,
+    }
+    response = boto3.client("lambda", region_name=REGION).invoke(
+        FunctionName="rmng-node-conn", InvocationType="RequestResponse", Payload=json.dumps(event).encode())
+    assert response["StatusCode"] == 200 and "FunctionError" not in response, response["Payload"].read()
+    return event
 
 
 def generate_and_upload_node_csv(user, nodes, return_certs=False):
@@ -2293,11 +2330,13 @@ def drain():
     return _do
 
 
-def stored_node_type(node_id):
-    """The node_type on the node's rmng-nodes row; "" when unclassified."""
+def stored_roles(node_id):
+    """The roles on the node's rmng-nodes row, read from node_type on a row written before roles existed; [] when it has none."""
     item = boto3.resource("dynamodb", region_name=REGION).Table("rmng-nodes").get_item(
         Key={"node_id": node_id}).get("Item", {})
-    return item.get("node_type", "")
+    if "roles" in item:
+        return list(item["roles"])
+    return [item["node_type"]] if item.get("node_type") else []
 
 
 def bridge_child_ids(bridge_thing_name):
@@ -2352,7 +2391,7 @@ def _init_bridge_in_group():
     thing_name = f"test-bridge-{uuid.uuid4()}"
     private_key_pem, cert_pem = generate_key_and_cert(thing_name, 'rsa')
     bridge = Device(thing_name, private_key_pem, cert_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
-    bridge.register_test_node(capabilities=['bridge'], caller_identity=node_registrar_identity())
+    bridge.register_test_node(roles=['bridge'], caller_identity=node_registrar_identity())
     group_id = bridge_associate_and_ready(bridge, user, group_api)
     return [bridge, group_id, user, group_api]
 
@@ -2499,6 +2538,16 @@ def _controller_stack_deployed():
         pytest.skip("controller stacks not deployed (optional stack group 'controller')")
 
 
+def assert_node_listed(group_api, group_id, node_id, cloud_transport, transports, roles=()):
+    """GET /v1/groups lists node_id in group_id with this cloud transport, these transports in order, and these roles in any order."""
+    group = next((g for g in group_api.list_groups()["groups"] if g["group_id"] == group_id), None)
+    assert group is not None, f"group {group_id} not listed"
+    listed = group.get("node_details", {}).get(node_id, {})
+    assert listed.get("cloud_transport") == cloud_transport, f"{node_id}: expected cloud_transport {cloud_transport!r}, got {listed}"
+    assert listed.get("transports") == list(transports), f"{node_id}: expected transports {transports}, got {listed}"
+    assert sorted(listed.get("roles", [])) == sorted(roles), f"{node_id}: expected roles {roles}, got {listed}"
+
+
 def associate_and_reconnect(device, user, group_id):
     """Associate a device with a group, then reconnect it: IoT policy variables resolve at connection time, so the group_id thing attribute only takes effect on the next connection."""
     assert connect_device_with_retry(device, max_retries=3, base_delay=2), \
@@ -2520,11 +2569,11 @@ def _controller_group_ready(devices, user, group_api):
     return group_id
 
 
-def _new_test_device(prefix, capabilities=None):
+def _new_test_device(prefix, roles=None):
     thing_name = f"{prefix}-{uuid.uuid4()}"
     private_key_pem, cert_pem = generate_key_and_cert(thing_name, 'rsa')
     device = Device(thing_name, private_key_pem, cert_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
-    device.register_test_node(capabilities=capabilities, caller_identity=node_registrar_identity())
+    device.register_test_node(roles=roles, caller_identity=node_registrar_identity())
     return device
 
 
@@ -2532,7 +2581,7 @@ def _init_controller_group():
     user = user_pool.acquire()
     group_api = Group(user)
     devices = [
-        _new_test_device("test-controller", capabilities=["controller"]),
+        _new_test_device("test-controller", roles=["controller"]),
         _new_test_device("test-controller-node-a"),
         _new_test_device("test-controller-node-b"),
     ]

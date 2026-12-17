@@ -368,9 +368,9 @@ var _ = Describe("MCP Main", func() {
 				testUser := user.NewUser(userID)
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, testUser)
 
-				group1, err := group.CreateGroupForUser(rmngCtx, "Test Group 1")
+				group1, err := group.CreateGroupForUserWithOptions(rmngCtx, "Test Group 1", nil)
 				Expect(err).To(BeNil())
-				group2, err := group.CreateGroupForUser(rmngCtx, "Test Group 2")
+				group2, err := group.CreateGroupForUserWithOptions(rmngCtx, "Test Group 2", nil)
 				Expect(err).To(BeNil())
 
 				groups := groupRows(callToolSuccess(server, ctx, "list_groups", map[string]interface{}{}, "test-token"))
@@ -384,11 +384,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Counting Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Counting Group", nil)
 				Expect(err).To(BeNil())
 				nodeID := "counted-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 
 				groups := groupRows(callToolSuccess(server, ctx, "list_groups", map[string]interface{}{}, "test-token"))
@@ -407,7 +407,7 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				_, err := group.CreateGroupForUser(rmngCtx, "Roomless Home")
+				_, err := group.CreateGroupForUserWithOptions(rmngCtx, "Roomless Home", nil)
 				Expect(err).To(BeNil())
 
 				text := callToolSuccess(server, ctx, "list_groups", map[string]interface{}{}, "test-token")
@@ -429,9 +429,9 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				wanted, err := group.CreateGroupForUser(rmngCtx, "Beach House")
+				wanted, err := group.CreateGroupForUserWithOptions(rmngCtx, "Beach House", nil)
 				Expect(err).To(BeNil())
-				_, err = group.CreateGroupForUser(rmngCtx, "City Flat")
+				_, err = group.CreateGroupForUserWithOptions(rmngCtx, "City Flat", nil)
 				Expect(err).To(BeNil())
 
 				groups := groupRows(callToolSuccess(server, ctx, "list_groups",
@@ -468,12 +468,12 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Devices Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Devices Group", nil)
 				Expect(err).To(BeNil())
 
 				nodeID := "test-node-devices"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 
 				online := true
@@ -504,11 +504,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Silent Node Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Silent Node Group", nil)
 				Expect(err).To(BeNil())
 				nodeID := "test-node-no-shadow"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 
 				devices := deviceRows(callToolSuccess(server, ctx, "list_devices", map[string]interface{}{}, "test-token"))
@@ -523,12 +523,12 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Named Devices Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Named Devices Group", nil)
 				Expect(err).To(BeNil())
 
 				for nodeID, deviceName := range map[string]string{"node-lamp": "Reading Lamp", "node-fan": "Ceiling Fan"} {
 					Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 					Expect(err).To(BeNil())
 					test_utils.SetupShadow(nodeID, node.IoTNodeShadow{
 						State: &node.ShadowState{Reported: &node.ReportedOrDesiredShadow{
@@ -549,11 +549,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Empty Match Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Empty Match Group", nil)
 				Expect(err).To(BeNil())
 				nodeID := "unmatched-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 
 				devices := deviceRows(callToolSuccess(server, ctx, "list_devices",
@@ -567,11 +567,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Projection Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Projection Group", nil)
 				Expect(err).To(BeNil())
 				nodeID := "projected-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 				test_utils.SetupShadow(nodeID, node.IoTNodeShadow{
 					State: &node.ShadowState{Reported: &node.ReportedOrDesiredShadow{
@@ -598,7 +598,7 @@ var _ = Describe("MCP Main", func() {
 				addDevices := func(groupID string, padding int, nameByNode map[string]string) {
 					for nodeID, deviceName := range nameByNode {
 						Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-						_, err := group.AddNode(rmngCtx, groupID, nodeID, nil)
+						_, err := group.AddNode(rmngCtx, groupID, nodeID, group_node_db.MQTTNode)
 						Expect(err).To(BeNil())
 						test_utils.SetupShadow(nodeID, node.IoTNodeShadow{
 							State: &node.ShadowState{Reported: &node.ReportedOrDesiredShadow{
@@ -627,7 +627,7 @@ var _ = Describe("MCP Main", func() {
 				})
 
 				It("walks every device in node id order, reading only the devices each page returns", func() {
-					grp, err := group.CreateGroupForUser(rmngCtx, "Paged Home")
+					grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Paged Home", nil)
 					Expect(err).To(BeNil())
 					addDevices(grp.GroupID, 0, map[string]string{
 						"node-p1": "Lamp 1", "node-p2": "Lamp 2", "node-p3": "Fan", "node-p4": "Lamp 4", "node-p5": "Heater",
@@ -652,7 +652,7 @@ var _ = Describe("MCP Main", func() {
 				})
 
 				It("puts the paging fields before the rows, so a truncated reply still carries them", func() {
-					grp, err := group.CreateGroupForUser(rmngCtx, "Ordered Home")
+					grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Ordered Home", nil)
 					Expect(err).To(BeNil())
 					addDevices(grp.GroupID, 0, map[string]string{"node-o1": "One", "node-o2": "Two"})
 
@@ -662,7 +662,7 @@ var _ = Describe("MCP Main", func() {
 				})
 
 				It("resumes from the next device when the start_key device has gone", func() {
-					grp, err := group.CreateGroupForUser(rmngCtx, "Shrinking Home")
+					grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Shrinking Home", nil)
 					Expect(err).To(BeNil())
 					addDevices(grp.GroupID, 0, map[string]string{"node-s1": "One", "node-s3": "Three"})
 
@@ -671,7 +671,7 @@ var _ = Describe("MCP Main", func() {
 				})
 
 				It("accepts page_size as a quoted number and clamps one above the maximum", func() {
-					grp, err := group.CreateGroupForUser(rmngCtx, "Quoted Home")
+					grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Quoted Home", nil)
 					Expect(err).To(BeNil())
 					addDevices(grp.GroupID, 0, map[string]string{"node-q1": "One", "node-q2": "Two", "node-q3": "Three"})
 
@@ -687,7 +687,7 @@ var _ = Describe("MCP Main", func() {
 				})
 
 				It("ends a page at the byte budget but always returns at least one device", func() {
-					grp, err := group.CreateGroupForUser(rmngCtx, "Large Rows Home")
+					grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Large Rows Home", nil)
 					Expect(err).To(BeNil())
 					addDevices(grp.GroupID, 30<<10, map[string]string{"node-l1": "One", "node-l2": "Two"})
 
@@ -701,7 +701,7 @@ var _ = Describe("MCP Main", func() {
 				})
 
 				It("stops reading once a filtered page is full, and leaves out a total it does not know", func() {
-					grp, err := group.CreateGroupForUser(rmngCtx, "Filtered Home")
+					grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Filtered Home", nil)
 					Expect(err).To(BeNil())
 					addDevices(grp.GroupID, 0, map[string]string{
 						"node-f1": "Lamp 1", "node-f2": "Fan", "node-f3": "Lamp 3", "node-f4": "Lamp 4", "node-f5": "Lamp 5",
@@ -719,11 +719,11 @@ var _ = Describe("MCP Main", func() {
 				})
 
 				It("returns compact summary rows that still carry the ids and the set_params key", func() {
-					grp, err := group.CreateGroupForUser(rmngCtx, "Summary Home")
+					grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Summary Home", nil)
 					Expect(err).To(BeNil())
 					nodeID := "node-summary"
 					Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 					Expect(err).To(BeNil())
 					seedNodeConfig(ctx, nodeID)
 					test_utils.SetupShadow(nodeID, node.IoTNodeShadow{
@@ -757,10 +757,10 @@ var _ = Describe("MCP Main", func() {
 
 				otherCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser("other-user-id"))
 				test_utils.SetupTestUser(ctx, "other-user-id", "other-user@example.com")
-				otherGroup, err := group.CreateGroupForUser(otherCtx, "Someone Else's Home")
+				otherGroup, err := group.CreateGroupForUserWithOptions(otherCtx, "Someone Else's Home", nil)
 				Expect(err).To(BeNil())
 				Expect(otherCtx.SetAllow(utils.NodeAll, "foreign-node")).To(Succeed())
-				_, err = group.AddNode(otherCtx, otherGroup.GroupID, "foreign-node", nil)
+				_, err = group.AddNode(otherCtx, otherGroup.GroupID, "foreign-node", group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 
 				devices := deviceRows(callToolSuccess(server, ctx, "list_devices", map[string]interface{}{}, "test-token"))
@@ -789,12 +789,12 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Set Params Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Set Params Group", nil)
 				Expect(err).To(BeNil())
 
 				nodeID := "test-node-set-params"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 
 				setParams := map[string]interface{}{
@@ -827,11 +827,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Multi Node Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Multi Node Group", nil)
 				Expect(err).To(BeNil())
 				for _, nodeID := range []string{"multi-node-a", "multi-node-b"} {
 					Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 					Expect(err).To(BeNil())
 				}
 
@@ -863,11 +863,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Partial Failure Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Partial Failure Group", nil)
 				Expect(err).To(BeNil())
 				ownNode := "own-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, ownNode)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, ownNode, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, ownNode, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 
 				text := callToolSuccess(server, ctx, "set_params", map[string]interface{}{
@@ -911,11 +911,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Validated Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Validated Group", nil)
 				Expect(err).To(BeNil())
 				configuredNode := "configured-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, configuredNode)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, configuredNode, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, configuredNode, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 				seedNodeConfig(ctx, configuredNode)
 
@@ -940,11 +940,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Hue Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Hue Group", nil)
 				Expect(err).To(BeNil())
 				configuredNode := "hue-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, configuredNode)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, configuredNode, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, configuredNode, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 				seedNodeConfig(ctx, configuredNode)
 
@@ -967,11 +967,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Valid Write Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Valid Write Group", nil)
 				Expect(err).To(BeNil())
 				configuredNode := "valid-write-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, configuredNode)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, configuredNode, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, configuredNode, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 				seedNodeConfig(ctx, configuredNode)
 
@@ -997,11 +997,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Access Count Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Access Count Group", nil)
 				Expect(err).To(BeNil())
 				countedNode := "counted-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, countedNode)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, countedNode, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, countedNode, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 				seedNodeConfig(ctx, countedNode)
 
@@ -1046,12 +1046,12 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Fanout Count Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Fanout Count Group", nil)
 				Expect(err).To(BeNil())
 				nodes := []string{"fanout-node-a", "fanout-node-b"}
 				for _, nodeID := range nodes {
 					Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+					_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 					Expect(err).To(BeNil())
 					seedNodeConfig(ctx, nodeID)
 				}
@@ -1086,11 +1086,11 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Rejected Count Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Rejected Count Group", nil)
 				Expect(err).To(BeNil())
 				countedNode := "rejected-count-node"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, countedNode)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, grp.GroupID, countedNode, nil)
+				_, err = group.AddNode(rmngCtx, grp.GroupID, countedNode, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 				seedNodeConfig(ctx, countedNode)
 
@@ -1147,13 +1147,13 @@ var _ = Describe("MCP Main", func() {
 				server = createServer()
 
 				rmngCtx = rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(userID))
-				grp, err := group.CreateGroupForUser(rmngCtx, "Schedule Group")
+				grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "Schedule Group", nil)
 				Expect(err).To(BeNil())
 				groupID = grp.GroupID
 
 				nodeID = "test-node-schedules"
 				Expect(rmngCtx.SetAllow(utils.NodeAll, nodeID)).To(Succeed())
-				_, err = group.AddNode(rmngCtx, groupID, nodeID, nil)
+				_, err = group.AddNode(rmngCtx, groupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 			})
 
@@ -1473,7 +1473,7 @@ var _ = Describe("MCP Main", func() {
 
 			testUser := user.NewUser(userID)
 			rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, testUser)
-			grp, err := group.CreateGroupForUser(rmngCtx, "OIDC Auth Group")
+			grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "OIDC Auth Group", nil)
 			Expect(err).To(BeNil())
 
 			groups := groupRows(callToolSuccess(server, ctx, "list_groups", map[string]interface{}{}, token))
@@ -1487,12 +1487,12 @@ var _ = Describe("MCP Main", func() {
 			testUser := user.NewUser(userID)
 			rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, testUser)
 
-			grp, err := group.CreateGroupForUser(rmngCtx, "OIDC Params Group")
+			grp, err := group.CreateGroupForUserWithOptions(rmngCtx, "OIDC Params Group", nil)
 			Expect(err).To(BeNil())
 
 			nodeID := "auth-test-node"
 			rmngCtx.SetAllow(utils.NodeAll, nodeID)
-			_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, nil)
+			_, err = group.AddNode(rmngCtx, grp.GroupID, nodeID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			shadowState := node.IoTNodeShadow{
@@ -1580,7 +1580,7 @@ func TestMCP(t *testing.T) {
 	RunSpecs(t, "MCP Suite")
 }
 
-// seedNodeConfig gives a node the config a real one would report. It mirrors
+// seedNodeConfig gives a node the config a real one would send. It mirrors
 // cli/src/esp_morpheus/data/node_config_va_multi.json: a colour light whose hue is named "H", which is what makes
 // it worth validating — the obvious guess for that parameter is wrong.
 func seedNodeConfig(ctx context.Context, nodeID string) {

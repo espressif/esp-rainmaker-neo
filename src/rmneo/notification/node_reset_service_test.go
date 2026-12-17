@@ -8,12 +8,15 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
+
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/nodelifecycle"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/hooks"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
@@ -53,12 +56,12 @@ var _ = Describe("Node Reset Service", func() {
 		return count
 	}
 
-	leftGroupHookEvents := func() []nodelifecycle.NodeLeftGroupEvent {
+	leftGroupHookEvents := func() []hooks.NodeLeftGroupEvent {
 		lambdaMock := awscommon.GetLambdaClient().(*mock.LambdaMock)
-		events := []nodelifecycle.NodeLeftGroupEvent{}
+		events := []hooks.NodeLeftGroupEvent{}
 		for _, call := range lambdaMock.InvokeCalls {
-			if call.FunctionName != nil && *call.FunctionName == "test-node-left-group-hook" {
-				var event nodelifecycle.NodeLeftGroupEvent
+			if call.FunctionName != nil && strings.HasSuffix(*call.FunctionName, "-node-left-group-hook") {
+				var event hooks.NodeLeftGroupEvent
 				Expect(json.Unmarshal(call.Payload, &event)).To(Succeed())
 				events = append(events, event)
 			}
@@ -80,21 +83,17 @@ var _ = Describe("Node Reset Service", func() {
 		ownerCtx = rmngctx.NewRmngContext(user.NewUser(ownerID))
 		ownerCtx.SetAllow(utils.NodeAll, nodeID)
 
-		grp, err := group.CreateGroupForUser(ownerCtx, "reset-group")
+		grp, err := group.CreateGroupForUserWithOptions(ownerCtx, "reset-group", nil)
 		Expect(err).To(BeNil())
 		groupID = grp.GroupID
 
-		err = node.ShadowNodeAddToGroup(ownerCtx, nodeID, groupID, nil)
+		err = node.ShadowNodeAddToGroup(ownerCtx, nodeID, groupID, group_node_db.MQTTNode)
 		Expect(err).To(BeNil())
 		test_utils.AssertNodeInGroup(groupID, nodeID)
-
-		// Set after the setup add so its first-placement hook call is not counted.
-		os.Setenv("NODE_LEFT_GROUP_HOOK_FUNCTION_NAME", "test-node-left-group-hook")
 	})
 
 	AfterEach(func() {
 		os.Unsetenv("NODE_DATA_RESET_FUNCTION_NAME")
-		os.Unsetenv("NODE_LEFT_GROUP_HOOK_FUNCTION_NAME")
 	})
 
 	Describe("Service Properties", func() {
@@ -130,12 +129,10 @@ var _ = Describe("Node Reset Service", func() {
 			Expect(resetLambdaCalls()).To(Equal(1))
 		})
 
-		It("should fire the node-left-group hook once with the old group", func() {
+		It("fires no lifecycle hook for a Wi-Fi node, which nothing hears", func() {
 			Expect(service.Send(context.TODO(), buildNotification(nodeID, groupID))).To(Succeed())
 
-			Expect(leftGroupHookEvents()).To(Equal([]nodelifecycle.NodeLeftGroupEvent{
-				{NodeID: nodeID, OldGroupID: groupID},
-			}))
+			Expect(leftGroupHookEvents()).To(BeEmpty())
 		})
 
 		It("should run even when the group has no members (no member resolution gate)", func() {

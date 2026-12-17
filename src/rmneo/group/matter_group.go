@@ -7,24 +7,19 @@ package group
 import (
 	"crypto/x509"
 	"encoding/hex"
-	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/ids"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
-
-// MatterCapabilityName is the identifier for the Matter fabric capability.
-// It is also used as the node-level "matter" capability tag on the group-node row.
-const MatterCapabilityName = "matter"
-
-// NodeCapabilityRMNG is the node-level capability tag for a RainMaker node.
-const NodeCapabilityRMNG = "rmng"
 
 // MatterCapability implements GroupCapability for Matter fabric support
 type MatterCapability struct{}
@@ -36,7 +31,7 @@ func init() {
 
 // Name returns the unique identifier for this capability
 func (m *MatterCapability) Name() string {
-	return MatterCapabilityName
+	return transport.TransportMatter
 }
 
 // OnGroupCreate is called when a group with Matter capability is created.
@@ -79,7 +74,7 @@ func (m *MatterCapability) OnUserExitGroup(ctx *rmngctx.RmngContext, groupID str
 	groupDB := group_db.NewGroupDB(ctx)
 
 	// Get current capability data
-	capData, err := groupDB.GetCapabilityData(groupID, MatterCapabilityName)
+	capData, err := groupDB.GetCapabilityData(groupID, transport.TransportMatter)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to get matter capability data")
 	}
@@ -112,7 +107,7 @@ func (m *MatterCapability) OnUserExitGroup(ctx *rmngctx.RmngContext, groupID str
 	capData[catIDKey] = newCATID
 
 	// Write back to database
-	err = groupDB.UpdateCapabilityData(groupID, MatterCapabilityName, capData)
+	err = groupDB.UpdateCapabilityData(groupID, transport.TransportMatter, capData)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to update capability data")
 	}
@@ -123,7 +118,7 @@ func (m *MatterCapability) OnUserExitGroup(ctx *rmngctx.RmngContext, groupID str
 // GetResponseData returns the Matter-specific data to include in API responses.
 // It retrieves stored data from the database.
 func (m *MatterCapability) GetResponseData(ctx *rmngctx.RmngContext, group *Group) (map[string]interface{}, error) {
-	capData, ok := group.CapabilityData[MatterCapabilityName]
+	capData, ok := group.CapabilityData[transport.TransportMatter]
 	if !ok || capData == nil {
 		return nil, rmerror.NewRMError(nil, "no matter capability data found for group")
 	}
@@ -177,32 +172,12 @@ func FabricIDFromGroupID(groupID string) string {
 	return strings.ToUpper(hexStr)
 }
 
-// GroupIDFromFabricID extracts the group ID from a Matter Fabric ID.
-// The fabric ID is decoded from hex back to ASCII, with trailing null bytes removed.
-// Example: "6162633132330000" -> "abc123"
-func GroupIDFromFabricID(fabricID string) (string, error) {
-	// Remove any leading/trailing whitespace and convert to lowercase for decoding
-	fabricID = strings.TrimSpace(strings.ToLower(fabricID))
-	if len(fabricID) != FabricIDHexLength {
-		return "", fmt.Errorf("invalid fabric ID length: expected %d, got %d", FabricIDHexLength, len(fabricID))
-	}
-
-	decoded, err := hex.DecodeString(fabricID)
-	if err != nil {
-		return "", fmt.Errorf("failed to decode fabric ID: %w", err)
-	}
-
-	// Remove trailing null bytes
-	result := strings.TrimRight(string(decoded), "\x00")
-	return result, nil
-}
-
 // NewMatterGroup creates a MatterGroup from an existing Group.
 // The Group must have been loaded with capability data (via LoadGroup or GetGroupByID).
 // Returns an error if the group doesn't have Matter capability data.
 func NewMatterGroup(group *Group) (*MatterGroup, error) {
 	// Check if capability data is already loaded in the Group
-	capData, ok := group.CapabilityData[MatterCapabilityName]
+	capData, ok := group.CapabilityData[transport.TransportMatter]
 	if !ok || capData == nil {
 		return nil, rmerror.NewRMError(nil, "group does not have matter capability data")
 	}
@@ -263,42 +238,9 @@ func NewMatterGroupFromScratch(group *Group) (*MatterGroup, error) {
 	}, nil
 }
 
-// GetFabricID returns the Fabric ID for this Matter group.
-// This can also be computed from the group ID using FabricIDFromGroupID.
-func (mg *MatterGroup) GetFabricID() string {
-	if mg.MatterData != nil {
-		return mg.MatterData.FabricID
-	}
-	return FabricIDFromGroupID(mg.GroupID)
-}
-
-// IsMatterNodeIDFormat reports whether s has the format of a generated pure-Matter node
-// id: a 16-character hex string. Used to classify legacy/untagged nodes in get-groups.
-func IsMatterNodeIDFormat(s string) bool {
-	if len(s) != FabricIDHexLength {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
-}
-
 // ContainsMatterCapability checks if the capabilities list includes the Matter capability
 func ContainsMatterCapability(capabilities []string) bool {
-	for _, cap := range capabilities {
-		if cap == MatterCapabilityName {
-			return true
-		}
-	}
-	return false
-}
-
-// IsPureMatterNode reports whether the capability tags are "matter" but not "rmng".
-func IsPureMatterNode(capabilities []string) bool {
-	if !ContainsMatterCapability(capabilities) {
-		return false
-	}
-	isRMNG, _ := collections.ItemExists(capabilities, NodeCapabilityRMNG)
-	return !isRMNG
+	return slices.Contains(capabilities, transport.TransportMatter)
 }
 
 // MatterNodeIDFromThingName creates a Matter Node ID from a thing name (node ID/UUID).
@@ -311,10 +253,8 @@ func MatterNodeIDFromThingName(thingName string) string {
 	// If the thingName is exactly 16 hex chars, it can be directly used as a Matter Node ID
 
 	// If the thing name is not hex it will fallback to the ASCII fallback
-	if len(thingName) == FabricIDHexLength {
-		if _, err := hex.DecodeString(thingName); err == nil {
-			return strings.ToUpper(thingName)
-		}
+	if ids.IsMatterNodeIDFormat(thingName) {
+		return strings.ToUpper(thingName)
 	}
 
 	// Fallback: ASCII-to-hex encoding

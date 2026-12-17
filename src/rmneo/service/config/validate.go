@@ -5,6 +5,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -67,7 +68,7 @@ const (
 	maxMessageLen      = 400
 )
 
-// data_type values this validator understands. Anything else — a typo, "object", a future addition — is unjudgeable and skipped rather than guessed at.
+// data_type values this validator understands. Anything else — a typo, a future addition — is unjudgeable and skipped rather than guessed at.
 //
 // Exported because a param's declared type is the vocabulary of the whole write path, not just of this file: the params service repairs values against these same names, and a second copy of the strings is how the two would drift apart.
 const (
@@ -76,6 +77,7 @@ const (
 	DataTypeFloat  = "float"
 	DataTypeString = "string"
 	DataTypeArray  = "array"
+	DataTypeObject = "object"
 )
 
 // SkipValidation reports whether this config carries too little to judge any write at all.
@@ -265,16 +267,6 @@ func (nc NodeCfg) WritableParams(deviceID string) []NodeCfgDeviceParam {
 	return writable
 }
 
-// WritableIDs returns just the ids, for callers that want names without specs.
-func (nc NodeCfg) WritableIDs(deviceID string) []string {
-	params := nc.WritableParams(deviceID)
-	ids := make([]string, 0, len(params))
-	for _, param := range params {
-		ids = append(ids, param.ID)
-	}
-	return ids
-}
-
 // entryIDs lists every top-level key a params map may legitimately use.
 func (nc NodeCfg) entryIDs() []string {
 	ids := make([]string, 0, len(nc.Devices)+len(nc.Services))
@@ -405,6 +397,48 @@ func (nc NodeCfg) validateParam(deviceID, paramID string, value interface{}) (Vi
 	}
 
 	return Violation{}, false
+}
+
+// NotifyParamsKey is the reserved top-level key of a params write that marks what to notify about; it is no device or service.
+const NotifyParamsKey = "notify"
+
+// CheckReported refuses values with one of these.
+var (
+	ErrReservedName = errors.New("reserved, not a device or service")
+	ErrUndeclared   = errors.New("not in the config")
+	// ErrNullValue: a null in the reported state deletes the param rather than setting it.
+	ErrNullValue = errors.New("param value is null")
+	ErrWrongType = errors.New("wrong data type")
+)
+
+// CheckReported checks values for the node's reported state, {"<device or service>": {"<param>": value}}, and returns the first problem in key order: the notify key, a device, service or param the config does not declare, a null, or a value its declared data_type does not fit. Unlike ValidateParams it judges a sparse config too, and accepts a read-only param, which a device sends like any other. Bounds are not checked: the value is what the device holds.
+func (nc NodeCfg) CheckReported(values map[string]map[string]interface{}) error {
+	for _, owner := range sortedKeys(values) {
+		if owner == NotifyParamsKey {
+			return fmt.Errorf("%s is %w", owner, ErrReservedName)
+		}
+		params := values[owner]
+		for _, paramID := range sortedKeys(params) {
+			param, found := nc.FindParam(owner, paramID)
+			if !found {
+				return fmt.Errorf("%s.%s is %w", owner, paramID, ErrUndeclared)
+			}
+			value := params[paramID]
+			if value == nil {
+				return fmt.Errorf("%w: %s.%s", ErrNullValue, owner, paramID)
+			}
+			expected, ok := param.typeMismatch(value)
+			// ValidateParams lets any value through for an object, as it always did, so it is judged here only.
+			if param.DataType == DataTypeObject {
+				expected = "an object"
+				_, ok = value.(map[string]interface{})
+			}
+			if !ok {
+				return fmt.Errorf("%w: %s.%s expects %s, got %s", ErrWrongType, owner, paramID, expected, renderValue(value))
+			}
+		}
+	}
+	return nil
 }
 
 // typeMismatch checks a value against the declared data_type, returning what was expected when it
@@ -595,7 +629,7 @@ func hasKind(violations []Violation, kinds ...ViolationKind) bool {
 	return false
 }
 
-func sortedKeys(values map[string]interface{}) []string {
+func sortedKeys[V any](values map[string]V) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)

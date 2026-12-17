@@ -25,20 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/assoc_request_db"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/ids"
-
-	"github.com/espressif/esp-rainmaker-neo/src/espuser/auth"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/node_reset_handler"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
-	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
-	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
-	"github.com/espressif/esp-rainmaker-neo/src/utils"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
+	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -46,6 +33,23 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/iot"
+	"github.com/espressif/esp-rainmaker-neo/src/espuser/auth"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/assoc_request_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/hooks"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/node_reset_handler"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
+	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
+	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
+	"github.com/espressif/esp-rainmaker-neo/src/utils"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/ids"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -92,7 +96,7 @@ func (f failingAssocGet) GetItem(ctx context.Context, in *dynamodb.GetItemInput,
 }
 
 func AddNodeToGroup(ctx *rmngctx.RmngContext, groupID, nodeID string) {
-	_, err := group.AddNode(ctx, groupID, nodeID, nil)
+	_, err := group.AddNode(ctx, groupID, nodeID, group_node_db.MQTTNode)
 	Expect(err).To(BeNil())
 }
 
@@ -170,7 +174,7 @@ var _ = Describe("Associate Main", func() {
 			newUser := user.NewUser(userID)
 			rmng_ctx := rmngctx.NewRmngContext(newUser)
 			testGroupName := "test-initiate-group"
-			testGroup, err := group.CreateGroupForUser(rmng_ctx, testGroupName)
+			testGroup, err := group.CreateGroupForUserWithOptions(rmng_ctx, testGroupName, nil)
 			Expect(err).To(BeNil())
 
 			// Set up request with path parameters
@@ -217,12 +221,12 @@ var _ = Describe("Associate Main", func() {
 			rmng_context := rmngctx.NewRmngContext(newUser)
 
 			new_group_name := "new-group-name"
-			group.CreateGroupForUser(rmng_context, new_group_name)
+			group.CreateGroupForUserWithOptions(rmng_context, new_group_name, nil)
 			new_group_id, err = test_utils.GetGroupIDFromName(new_group_name)
 			Expect(err).To(BeNil())
 
 			old_group_name := "old-group-name"
-			group.CreateGroupForUser(rmng_context, old_group_name)
+			group.CreateGroupForUserWithOptions(rmng_context, old_group_name, nil)
 			old_group_id, err = test_utils.GetGroupIDFromName(old_group_name)
 			Expect(err).To(BeNil())
 
@@ -241,11 +245,11 @@ var _ = Describe("Associate Main", func() {
 				Body: `{"challenge_response":"` + challengeResponse + `","node_id":"` + nodeID + `"}`,
 			}
 
-			nodeIDRegistered, err := node.RegisterNodeInRmng(rmng_context, nodeCert, "", []string{}, []string{}, "test-user-id", nil)
+			nodeIDRegistered, err := node.RegisterNodeInRmng(rmng_context, nodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 			Expect(err).To(BeNil())
 			Expect(nodeIDRegistered).To(Equal(nodeID))
 
-			rsaNodeIDRegistered, err := node.RegisterNodeInRmng(rmng_context, rsaNodeCert, "", []string{}, []string{}, "test-user-id", nil)
+			rsaNodeIDRegistered, err := node.RegisterNodeInRmng(rmng_context, rsaNodeCert, "", []string{}, []string{}, "test-user-id", node.Registration{})
 			Expect(err).To(BeNil())
 			Expect(rsaNodeIDRegistered).To(Equal(rsaNodeID))
 		})
@@ -264,7 +268,7 @@ var _ = Describe("Associate Main", func() {
 			AssertRequestIdNotInDB(requestID)
 
 			// Verify that the node was added to the group, tagged "rmng".
-			test_utils.AssertNodeInGroup(new_group_id, nodeID, "rmng")
+			test_utils.AssertNodeInGroup(new_group_id, nodeID, "mqtt")
 		})
 
 		It("should successfully verify the challenge response and add node to group for RSA", func() {
@@ -279,7 +283,8 @@ var _ = Describe("Associate Main", func() {
 			p := dbMock.ProfileGet()
 			profile = &p
 			readCnt, writeCnt := profile.TotalCounts()
-			Expect(readCnt).To(Equal(4))
+			// The fifth is the node's roles, copied onto its new group row.
+			Expect(readCnt).To(Equal(5))
 			Expect(writeCnt).To(Equal(2))
 
 			Expect(err).To(BeNil())
@@ -290,7 +295,7 @@ var _ = Describe("Associate Main", func() {
 			AssertRequestIdNotInDB(requestID)
 
 			// Verify that the node was added to the new group, tagged "rmng".
-			test_utils.AssertNodeInGroup(new_group_id, rsaNodeID, "rmng")
+			test_utils.AssertNodeInGroup(new_group_id, rsaNodeID, "mqtt")
 		})
 
 		It("should return an error for invalid request body", func() {
@@ -403,7 +408,7 @@ var _ = Describe("Associate Main", func() {
 			// Set up other user using helper function
 			_, otherUserContext := test_utils.SetupTestUser(ctx, otherUserID, "other-user@example.com")
 			groupName := "Other User's Group"
-			otherGroup, err := group.CreateGroupForUser(otherUserContext, groupName)
+			otherGroup, err := group.CreateGroupForUserWithOptions(otherUserContext, groupName, nil)
 			Expect(err).To(BeNil())
 			storeInDynamoDB(ctx, requestID, challenge, userID, otherGroup.GroupID)
 
@@ -451,7 +456,7 @@ var _ = Describe("Associate Main", func() {
 			// Set up other user using helper function
 			_, otherUserContext := test_utils.SetupTestUser(ctx, otherUserID, "other-user@example.com")
 			oldGroupName := "Other User's Group"
-			oldGroup, err := group.CreateGroupForUser(otherUserContext, oldGroupName)
+			oldGroup, err := group.CreateGroupForUserWithOptions(otherUserContext, oldGroupName, nil)
 			Expect(err).To(BeNil())
 			otherUserContext.SetAllow(utils.NodeAll, nodeID)
 
@@ -461,7 +466,7 @@ var _ = Describe("Associate Main", func() {
 
 			// Create a new group for the current user
 			newGroupName := "Current User's Group"
-			newGroup, err := group.CreateGroupForUser(rmng_context, newGroupName)
+			newGroup, err := group.CreateGroupForUserWithOptions(rmng_context, newGroupName, nil)
 			Expect(err).To(BeNil())
 
 			// Store the request data in DynamoDB mock (group_id = new group for verify)
@@ -494,7 +499,7 @@ var _ = Describe("Associate Main", func() {
 			AssertRequestIdNotInDB(requestID)
 
 			// Verify that the node was moved to the new group
-			test_utils.AssertNodeInGroup(newGroup.GroupID, nodeID, "rmng")
+			test_utils.AssertNodeInGroup(newGroup.GroupID, nodeID, "mqtt")
 
 			// Verify that the node was removed from the old group
 			test_utils.AssertNodeNotInGroup(oldGroup.GroupID, nodeID)
@@ -526,7 +531,7 @@ var _ = Describe("Associate Main", func() {
 			// Create a group owned by a different user
 			otherUserID := "other-user-cleanup"
 			_, otherUserContext := test_utils.SetupTestUser(ctx, otherUserID, "other-cleanup@example.com")
-			oldGroup, err := group.CreateGroupForUser(otherUserContext, "Old User Group")
+			oldGroup, err := group.CreateGroupForUserWithOptions(otherUserContext, "Old User Group", nil)
 			Expect(err).To(BeNil())
 			otherUserContext.SetAllow(utils.NodeAll, nodeID)
 
@@ -553,7 +558,7 @@ var _ = Describe("Associate Main", func() {
 			test_utils.AssertAutomationExists(oldGroup.GroupID, "cleanup-auto")
 
 			// Create a new group for the current user
-			newGroup, err := group.CreateGroupForUser(rmng_context, "New User Group")
+			newGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "New User Group", nil)
 			Expect(err).To(BeNil())
 
 			storeInDynamoDB(ctx, requestID, challenge, userID, newGroup.GroupID)
@@ -578,7 +583,7 @@ var _ = Describe("Associate Main", func() {
 			Expect(response.StatusCode).To(Equal(http.StatusOK))
 
 			// Verify the node moved to the new group
-			test_utils.AssertNodeInGroup(newGroup.GroupID, nodeID, "rmng")
+			test_utils.AssertNodeInGroup(newGroup.GroupID, nodeID, "mqtt")
 			test_utils.AssertNodeNotInGroup(oldGroup.GroupID, nodeID)
 
 			// Verify the automation in the old group was cleaned up by node_data_reset
@@ -683,7 +688,7 @@ var _ = Describe("Associate Main", func() {
 			AssertRequestIdNotInDB(requestID)
 
 			// A challenge_response node on a Matter group is still a plain RainMaker node: "rmng".
-			test_utils.AssertNodeInGroup(matterGroup.GroupID, nodeID, "rmng")
+			test_utils.AssertNodeInGroup(matterGroup.GroupID, nodeID, "mqtt")
 		})
 
 		// The caller owns the node's current group, so only their standing in the target group decides whether the node may move.
@@ -695,14 +700,14 @@ var _ = Describe("Associate Main", func() {
 				AddNodeToGroup(rmng_context, old_group_id, nodeID)
 
 				_, ownerCtx := test_utils.SetupTestUser(ctx, "target-owner", "target-owner@example.com")
-				targetGroup, err := group.CreateGroupForUser(ownerCtx, "Target Group")
+				targetGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Target Group", nil)
 				Expect(err).To(BeNil())
 				targetGroupID = targetGroup.GroupID
 			})
 
 			joinTargetAs := func(accessType utils.GroupAccessType) {
 				ownerCtx := rmngctx.NewRmngContext(user.NewUser("target-owner"))
-				_, err := group.ShareGroup(ownerCtx, targetGroupID, userID, accessType, auth.UserInfo{})
+				_, err := group.ShareGroupWithTarget(ownerCtx, targetGroupID, group.ShareTarget{UserID: userID}, accessType, auth.UserInfo{})
 				Expect(err).To(BeNil())
 				callerCtx := rmngctx.NewRmngContext(user.NewUser(userID))
 				reqs, err := group.GetMySharingRequests(callerCtx)
@@ -736,7 +741,7 @@ var _ = Describe("Associate Main", func() {
 				ownerCtx.SetAllow(utils.NodeAll, nodeID)
 				_, err := group.GetUserGroupAccess(ownerCtx, targetGroupID)
 				Expect(err).To(BeNil())
-				_, err = group.AddNode(ownerCtx, targetGroupID, nodeID, nil)
+				_, err = group.AddNode(ownerCtx, targetGroupID, nodeID, group_node_db.MQTTNode)
 				Expect(err).To(BeNil())
 				joinTargetAs(utils.GroupSecondaryAccess)
 
@@ -755,7 +760,7 @@ var _ = Describe("Associate Main", func() {
 
 				Expect(resp.StatusCode).To(Equal(http.StatusOK), resp.Body)
 				AssertRequestIdNotInDB(requestID)
-				test_utils.AssertNodeInGroup(targetGroupID, nodeID, "rmng")
+				test_utils.AssertNodeInGroup(targetGroupID, nodeID, "mqtt")
 				test_utils.AssertNodeNotInGroup(old_group_id, nodeID)
 			})
 		})
@@ -1180,7 +1185,7 @@ var _ = Describe("Matter Attestation Verification", func() {
 			Expect(err).To(BeNil())
 
 			// Register the node with this certificate
-			_, err = node.RegisterNodeInRmng(rmng_context, certPEM, "", []string{}, []string{}, userID, nil)
+			_, err = node.RegisterNodeInRmng(rmng_context, certPEM, "", []string{}, []string{}, userID, node.Registration{})
 			Expect(err).To(BeNil())
 
 			// Build NOCSRElements TLV with vendor_reserved1 containing nodeID
@@ -1221,7 +1226,7 @@ var _ = Describe("Matter Attestation Verification", func() {
 			Expect(err).To(BeNil())
 
 			// Register the node with this certificate
-			_, err = node.RegisterNodeInRmng(rmng_context, certPEM, "", []string{}, []string{}, userID, nil)
+			_, err = node.RegisterNodeInRmng(rmng_context, certPEM, "", []string{}, []string{}, userID, node.Registration{})
 			Expect(err).To(BeNil())
 
 			// Build NOCSRElements TLV with vendor_reserved1 containing nodeID
@@ -1688,7 +1693,7 @@ var _ = Describe("Matter Attestation Verification", func() {
 			joinAsSubgroupMember := func(memberID string) {
 				subGroup, err := group.CreateSubGroup(rmng_context, matterGroupID, "Kitchen")
 				Expect(err).To(BeNil())
-				_, err = group.ShareSubGroup(rmng_context, matterGroupID, subGroup.SubGroupID, memberID, auth.UserInfo{})
+				_, err = group.ShareSubGroupWithTarget(rmng_context, matterGroupID, subGroup.SubGroupID, group.ShareTarget{UserID: memberID}, auth.UserInfo{})
 				Expect(err).To(BeNil())
 				u, _ := test_utils.SetupTestUser(ctx, memberID, memberID+"@example.com")
 				uCtx := rmngctx.NewRmngContext(u)
@@ -1699,7 +1704,7 @@ var _ = Describe("Matter Attestation Verification", func() {
 			}
 
 			joinAsSecondary := func(memberID string) {
-				_, err := group.ShareGroup(rmng_context, matterGroupID, memberID, utils.GroupSecondaryAccess, auth.UserInfo{})
+				_, err := group.ShareGroupWithTarget(rmng_context, matterGroupID, group.ShareTarget{UserID: memberID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 				Expect(err).To(BeNil())
 				u, _ := test_utils.SetupTestUser(ctx, memberID, memberID+"@example.com")
 				uCtx := rmngctx.NewRmngContext(u)
@@ -1849,4 +1854,266 @@ var _ = AfterSuite(func() {
 		fmt.Fprintf(timingFile, "-----------------------------\n\n")
 	}
 	timingFile.Close()
+})
+
+var _ = Describe("handleVerify reads the transport from the certificate that verified", func() {
+	const (
+		userID    = "typed-cert-user"
+		nodeID    = "typed-cert-node"
+		requestID = "typed-cert-request"
+		challenge = "0011223344556677"
+	)
+	var (
+		ctx      context.Context
+		groupID  string
+		ownerCtx *rmngctx.RmngContext
+	)
+
+	// attachCert registers a self-signed certificate carrying extra in its subject on the node's thing and returns the key to answer a challenge with.
+	attachCert := func(extra ...pkix.AttributeTypeAndValue) *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		Expect(err).NotTo(HaveOccurred())
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: nodeID, ExtraNames: extra}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		Expect(err).NotTo(HaveOccurred())
+		iotMock := awscommon.GetIoTClient().(*mock.IoTClientMock)
+		_, _ = iotMock.CreateThing(ctx, &iot.CreateThingInput{ThingName: aws.String(nodeID)})
+		out, err := iotMock.RegisterCertificateWithoutCA(ctx, &iot.RegisterCertificateWithoutCAInput{CertificatePem: aws.String(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))), Status: "ACTIVE"})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = iotMock.AttachThingPrincipal(ctx, &iot.AttachThingPrincipalInput{ThingName: aws.String(nodeID), Principal: out.CertificateArn})
+		Expect(err).NotTo(HaveOccurred())
+		return key
+	}
+	verify := func(key *ecdsa.PrivateKey) events.APIGatewayProxyResponse {
+		hash := sha256.Sum256([]byte(challenge))
+		signature, err := ecdsa.SignASN1(rand.Reader, key, hash[:])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(storeInDynamoDB(ctx, requestID, challenge, userID, groupID)).To(Succeed())
+		response, err := handleVerify(ctx, events.APIGatewayProxyRequest{
+			PathParameters: map[string]string{"groupId": groupID, "requestId": requestID},
+			Resource:       "/v1/groups/{groupId}/node-assoc-requests/{requestId}/verify",
+			RequestContext: events.APIGatewayProxyRequestContext{Identity: events.APIGatewayRequestIdentity{CognitoIdentityID: userID, CognitoAuthenticationProvider: "https://issuer.example:" + userID}},
+			Body:           `{"challenge_response":"` + hex.EncodeToString(signature) + `","node_id":"` + nodeID + `"}`,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		return response
+	}
+	nodeTransports := func() group_node_db.NodeTransports {
+		row, err := group_node_db.NewGroupNodeDB(ownerCtx).GetGroupNode(groupID, nodeID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(row).NotTo(BeNil())
+		return row.ToNodeTransports()
+	}
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		ctx = context.Background()
+		owner, _ := test_utils.SetupTestUser(ctx, userID, "typed-cert@example.com")
+		ownerCtx = rmngctx.NewRmngContext(owner)
+		grp, err := group.CreateGroupForUserWithOptions(ownerCtx, "Typed Cert Group", nil)
+		Expect(err).NotTo(HaveOccurred())
+		groupID = grp.GroupID
+		DeferCleanup(test_utils.UseTransports(test_utils.FakeTransport{NoFromCloud: true}))
+	})
+
+	It("places a node whose certificate names a plugin on that plugin's transport", func() {
+		key := attachCert(node.TransportAttribute("fake"))
+		response := verify(key)
+		Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		Expect(nodeTransports()).To(Equal(group_node_db.PluginNode("fake", false)))
+	})
+
+	It("answers 400 for a certificate that names two plugins", func() {
+		DeferCleanup(test_utils.UseTransports(test_utils.FakeTransport{NoFromCloud: true}, test_utils.FakeTransport{TransportName: "other", NoFromCloud: true}))
+		key := attachCert(node.TransportAttribute("fake"), node.TransportAttribute("other"))
+		Expect(verify(key).StatusCode).To(Equal(http.StatusBadRequest))
+		test_utils.AssertNodeNotInGroup(groupID, nodeID)
+	})
+
+	It("places a node with a plain certificate on its own session", func() {
+		key := attachCert()
+		response := verify(key)
+		Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		Expect(nodeTransports()).To(Equal(group_node_db.MQTTNode))
+	})
+})
+
+var _ = Describe("handleConfirm types a node for the plugin that pairs it", func() {
+	const (
+		userID       = "confirm-typing-user"
+		requestID    = "confirm-typing-request"
+		matterNodeID = "0123456789abcdef"
+	)
+	var (
+		ctx      context.Context
+		ownerCtx *rmngctx.RmngContext
+		groupID  string
+	)
+
+	store := func(nodeID string) {
+		Expect(assoc_request_db.NewAssocRequestDB(ownerCtx).StoreAssocRequest(&assoc_request_db.AssocRequestEntry{
+			RequestID: requestID, UserID: userID, GroupID: groupID, IsMatterGroup: true, NodeID: nodeID, MatterNodeID: matterNodeID,
+			Status: assoc_request_db.AssocStatusVerified, ExpirationTime: time.Now().Add(time.Minute).Unix(),
+		})).To(Succeed())
+	}
+	confirm := func(body string) events.APIGatewayProxyResponse {
+		response, err := handleConfirm(ctx, events.APIGatewayProxyRequest{
+			PathParameters: map[string]string{"groupId": groupID, "requestId": requestID},
+			Resource:       "/v1/groups/{groupId}/node-assoc-requests/{requestId}/confirm",
+			RequestContext: events.APIGatewayProxyRequestContext{Identity: events.APIGatewayRequestIdentity{CognitoIdentityID: userID, CognitoAuthenticationProvider: "https://issuer.example:" + userID}},
+			Body:           body,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		return response
+	}
+	row := func(nodeID string) *group_node_db.GroupNode {
+		row, err := group_node_db.NewGroupNodeDB(ownerCtx).GetGroupNode(groupID, nodeID)
+		Expect(err).NotTo(HaveOccurred())
+		return row
+	}
+	recordTransport := func(nodeID string) string {
+		sys := rmngctx.NewRmngContext(utils.NewSystemActor())
+		details, err := node_details_db.NewNodeDetailsDB(sys).GetNodeDetails(nodeID)
+		Expect(err).NotTo(HaveOccurred())
+		if details == nil {
+			return ""
+		}
+		return details.CloudTransport()
+	}
+	associatedEvents := func() []hooks.NodeAssociatedEvent {
+		var out []hooks.NodeAssociatedEvent
+		for _, call := range awscommon.GetLambdaClient().(*mock.LambdaMock).InvokeCalls {
+			if *call.FunctionName == "rmng-fake-node-associated-hook" && call.InvocationType == lambdatypes.InvocationTypeEvent {
+				var event hooks.NodeAssociatedEvent
+				Expect(json.Unmarshal(call.Payload, &event)).To(Succeed())
+				out = append(out, event)
+			}
+		}
+		return out
+	}
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		ctx = context.Background()
+		owner, _ := test_utils.SetupTestUser(ctx, userID, "confirm-typing@example.com")
+		ownerCtx = rmngctx.NewRmngContext(owner)
+		grp, err := group.CreateGroupForUserWithOptions(ownerCtx, "Confirm Typing Group", nil)
+		Expect(err).NotTo(HaveOccurred())
+		groupID = grp.GroupID
+		DeferCleanup(test_utils.UseTransports(
+			test_utils.FakeTransport{Subscribed: []transport.Hook{transport.HookNodeAssociated, transport.HookNodeLeftGroup}},
+			test_utils.FakeTransport{TransportName: "radio", NoFromCloud: true},
+		))
+		awscommon.GetLambdaClient().(*mock.LambdaMock).InvokeCalls = nil
+		for _, functionName := range []string{"rmng-fake-node-associated-hook", "rmng-addon-node-associated-hook"} {
+			mock.LambdaHandlerMap[functionName] = func(context.Context, []byte) ([]byte, error) { return nil, nil }
+			DeferCleanup(func() { delete(mock.LambdaHandlerMap, functionName) })
+		}
+	})
+
+	It("types a pure Matter node for the module named in cloud_transport and tells the module", func() {
+		store(matterNodeID)
+		response := confirm(`{"cloud_transport":"fake"}`)
+		Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		Expect(recordTransport(matterNodeID)).To(Equal("fake"))
+		Expect(row(matterNodeID).ToNodeTransports()).To(Equal(group_node_db.PluginNode("fake", true)))
+		events := associatedEvents()
+		Expect(events).To(HaveLen(1))
+		Expect(events[0].MatterNodeID).To(Equal(matterNodeID))
+		Expect(events[0].GroupID).To(Equal(groupID))
+	})
+
+	It("ignores the capabilities list an app sends, as main did", func() {
+		store(matterNodeID)
+		response := confirm(`{"capabilities":["matter","fake"]}`)
+		Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		Expect(recordTransport(matterNodeID)).To(Equal("matter_bridge"))
+		Expect(row(matterNodeID).ToNodeTransports()).To(Equal(group_node_db.PureMatterNode))
+	})
+
+	DescribeTable("refuses a cloud_transport that names no module confirm can set, with 400, and places nothing",
+		func(name string) {
+			store(matterNodeID)
+			response := confirm(`{"cloud_transport":"` + name + `"}`)
+			Expect(response.StatusCode).To(Equal(http.StatusBadRequest), response.Body)
+			test_utils.AssertNodeNotInGroup(groupID, matterNodeID)
+		},
+		Entry("no deployed hook", "light"),
+		Entry("a built-in transport", "mqtt"),
+		Entry("matter, which confirm always adds", "matter"),
+		Entry("a misspelt module", "customm"),
+		Entry("a name no plugin may have", "Not-A-Name"),
+		Entry("a registered plugin with no deployed hook", "radio"),
+	)
+
+	It("leaves a pure Matter node that names no plugin as none", func() {
+		store(matterNodeID)
+		Expect(confirm(`{}`).StatusCode).To(Equal(http.StatusOK))
+		Expect(recordTransport(matterNodeID)).To(Equal("matter_bridge"))
+		Expect(row(matterNodeID).ToNodeTransports()).To(Equal(group_node_db.PureMatterNode))
+	})
+
+	It("types a pure Matter node that was confirmed earlier without a plugin", func() {
+		store(matterNodeID)
+		Expect(confirm(`{}`).StatusCode).To(Equal(http.StatusOK))
+		store(matterNodeID)
+		response := confirm(`{"cloud_transport":"fake"}`)
+		Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		Expect(recordTransport(matterNodeID)).To(Equal("fake"))
+		Expect(row(matterNodeID).ToNodeTransports()).To(Equal(group_node_db.PluginNode("fake", true)))
+	})
+
+	It("takes a plugin core does not link, as an add-on's, by its deployed hook", func() {
+		store(matterNodeID)
+		response := confirm(`{"cloud_transport":"addon"}`)
+		Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		Expect(recordTransport(matterNodeID)).To(Equal("addon"))
+		Expect(row(matterNodeID).ToNodeTransports()).To(Equal(group_node_db.PluginNode("addon", true)))
+	})
+
+	It("refuses a node already on another plugin's transport with 403 and keeps the request", func() {
+		sys := rmngctx.NewRmngContext(utils.NewSystemActor())
+		sys.SetAllow(utils.NodeAdminAdd, matterNodeID)
+		Expect(node_details_db.NewNodeDetailsDB(sys).ClaimForCloudTransportAsRead(matterNodeID, "radio", nil)).To(Succeed())
+		store(matterNodeID)
+		Expect(confirm(`{"cloud_transport":"fake"}`).StatusCode).To(Equal(http.StatusForbidden))
+		entry, err := assoc_request_db.NewAssocRequestDB(ownerCtx).GetAssocRequestByID(requestID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entry).NotTo(BeNil())
+		test_utils.AssertNodeNotInGroup(groupID, matterNodeID)
+		Expect(recordTransport(matterNodeID)).To(Equal("radio"))
+	})
+
+	It("types a registered device on the fabric for the module named in cloud_transport, its verify having proved it holds the device", func() {
+		store("registered-node")
+		sys := rmngctx.NewRmngContext(utils.NewSystemActor())
+		Expect(node_details_db.NewNodeDetailsDB(sys).AddNode(node_details_db.NewNodeDetails("registered-node", transport.TransportMQTT, nil, nil))).To(Succeed())
+		response := confirm(`{"cloud_transport":"fake"}`)
+		Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		Expect(recordTransport("registered-node")).To(Equal("fake"))
+		Expect(row("registered-node").ToNodeTransports()).To(Equal(group_node_db.PluginNode("fake", true)))
+		Expect(associatedEvents()).To(HaveLen(1))
+	})
+
+	It("refuses a registered device that a register hook gave a role with 403 and keeps the request", func() {
+		store("registered-node")
+		sys := rmngctx.NewRmngContext(utils.NewSystemActor())
+		Expect(node_details_db.NewNodeDetailsDB(sys).AddNode(node_details_db.NewNodeDetails("registered-node", transport.TransportMQTT, []string{"bridge"}, nil))).To(Succeed())
+		Expect(confirm(`{"cloud_transport":"fake"}`).StatusCode).To(Equal(http.StatusForbidden))
+		Expect(recordTransport("registered-node")).To(Equal("mqtt"))
+		Expect(associatedEvents()).To(BeEmpty())
+	})
+
+	It("confirms a registered device on the fabric that names no module", func() {
+		store("registered-node")
+		response := confirm(`{}`)
+		Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+		Expect(row("registered-node").ToNodeTransports()).To(Equal(group_node_db.MQTTMatterNode))
+	})
+
+	It("refuses a body that is not JSON with 400 and places nothing", func() {
+		store(matterNodeID)
+		Expect(confirm(`{"cloud_transport":`).StatusCode).To(Equal(http.StatusBadRequest))
+		test_utils.AssertNodeNotInGroup(groupID, matterNodeID)
+	})
 })

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Integration tests for the RainMaker Neo Controller node type.
+"""Integration tests for the RainMaker Neo controller role.
 
 For a controller scoped to a single group, these cover:
   - registration attaches rmng-controller-policy, and a plain node does not get it;
@@ -13,7 +13,7 @@ For a controller scoped to a single group, these cover:
     group broadcasts, and every policy statement refuses another group's topics;
   - removal: a controller taken out of its group loses REST access at once and MQTT access once it
     reconnects;
-  - a node that is both a bridge and a controller keeps both roles.
+  - a node that is both a bridge and a controller keeps both roles, and its config upload and disconnect succeed though the controller role deploys no lifecycle hook.
 
 The calls are driven from Python by the Device helpers (controller_connect_api,
 controller_api_request, publish_node_params, publish_group_control), mirroring what real controller
@@ -36,14 +36,17 @@ from test.itest.conftest import (
     CONTROLLER_ROLE_ALIAS,
     CREDENTIAL_PROVIDER_ENDPOINT,
     REGION,
+    assert_node_listed,
     associate_and_reconnect,
     bridge_associate_and_ready,
     bridge_child_ids,
     cleanup_bridge_children,
     connect_device_with_retry,
+    invoke_node_disconnected,
     iot_data_client,
     publish_add_child,
-    stored_node_type,
+    stored_roles,
+    wait_for_reported_online,
 )
 
 CONTROLLER_POLICY_NAME = "rmng-controller-policy"
@@ -111,8 +114,8 @@ def other_group(test_user2, bare_device):
 
 
 def test_registering_a_controller_attaches_its_policy(bare_device):
-    """capabilities=["controller"] attaches rmng-controller-policy and the node still connects."""
-    controller = bare_device(capabilities=["controller"])
+    """roles=["controller"] attaches rmng-controller-policy and the node still connects."""
+    controller = bare_device(roles=["controller"])
 
     assert connect_device_with_retry(controller), "registered controller failed to connect"
 
@@ -121,8 +124,15 @@ def test_registering_a_controller_attaches_its_policy(bare_device):
         f"{CONTROLLER_POLICY_NAME} not attached; attached={sorted(attached)}"
 
 
+def test_controller_group_lists_each_node_with_its_transports_and_roles(controller_group):
+    controller, node_a, _node_b, group_id, user = controller_group
+    group_api = Group(user)
+    assert_node_listed(group_api, group_id, controller.node_thing_name, "mqtt", ["mqtt"], ["controller"])
+    assert_node_listed(group_api, group_id, node_a.node_thing_name, "mqtt", ["mqtt"])
+
+
 def test_plain_node_does_not_get_the_controller_policy(bare_device):
-    """A node registered without the capability must not receive the controller policy."""
+    """A node registered without the role must not receive the controller policy."""
     node = bare_device()
 
     attached = _attached_policy_names(node.node_thing_name)
@@ -134,7 +144,7 @@ def test_controller_reads_its_group_and_cannot_write(controller_group):
     """Signing with its own credentials, the controller reads its group and a node's config; a write is refused at the edge."""
     controller, node_a, node_b, group_id, _user = controller_group
     assert node_a.set_node_config({"device_type": "light_bulb", "firmware_version": "1.0"}), \
-        "node_a's config report was not acknowledged"
+        "node_a's config message was not acknowledged"
     _connect_api(controller)
 
     response = controller.controller_api_request("GET", f"v1/groups/{group_id}")
@@ -179,7 +189,7 @@ def test_controller_reads_a_node_shadow(controller_group):
 
 
 def test_controller_unicast_reaches_only_the_addressed_node(controller_group):
-    """Unicast control is delivered to the target node alone."""
+    """Unicast control reaches the target node alone."""
     controller, node_a, node_b, group_id, _user = controller_group
 
     topic_a = f"rainmaker/nodes/{node_a.node_thing_name}/user/params-{group_id}/params"
@@ -300,11 +310,11 @@ def test_controller_removed_from_its_group_loses_access(controller_group):
 
 
 def test_node_that_is_both_bridge_and_controller(_bridge_stack_deployed, test_user1, bare_device):
-    """Both register hooks run: the node carries both policies, is classified a bridge, adds a child and reads its group as a controller."""
-    node = bare_device(capabilities=["bridge", "controller"])
+    """Both role policies are attached: the node carries both, is classified a bridge, adds a child and reads its group as a controller."""
+    node = bare_device(roles=["bridge", "controller"])
     attached = _attached_policy_names(node.node_thing_name)
     assert {BRIDGE_POLICY_NAME, CONTROLLER_POLICY_NAME} <= attached, f"attached={sorted(attached)}"
-    assert stored_node_type(node.node_thing_name) == "bridge"
+    assert stored_roles(node.node_thing_name) == ["bridge", "controller"]
 
     group_api = Group(test_user1)
     group_id = bridge_associate_and_ready(node, test_user1, group_api)
@@ -320,6 +330,34 @@ def test_node_that_is_both_bridge_and_controller(_bridge_stack_deployed, test_us
         response = node.controller_api_request("GET", f"v1/groups/{group_id}")
         assert response.status_code == 200, f"{response.status_code} {response.text}"
         assert response.json()["access_type"] == "controller"
+    finally:
+        cleanup_bridge_children(node.node_thing_name)
+        group_api.delete_group(group_id, warn_error=True)
+
+
+def test_config_upload_and_disconnect_succeed_without_hooks(_bridge_stack_deployed, test_user1, bare_device):
+    """The controller role deploys no lifecycle hook, so its node-disconnected invoke finds none, a config upload invokes no role's hook, and the bridge role's node-disconnected hook still marks the child offline."""
+    node = bare_device(roles=["bridge", "controller"])
+    group_api = Group(test_user1)
+    group_id = bridge_associate_and_ready(node, test_user1, group_api)
+    try:
+        child_id = f"{node.node_thing_name}--nohook1"
+        publish_add_child(node, "nohook1", "0xNOHOOK001")
+        deadline = time.time() + 15
+        while time.time() < deadline and bridge_child_ids(node.node_thing_name) != [child_id]:
+            time.sleep(0.5)
+        assert bridge_child_ids(node.node_thing_name) == [child_id], "addChild did not create the child"
+
+        assert node.set_node_config({"device_type": "bridge", "firmware_version": "1.0"}), \
+            "the config upload was not acknowledged as a success"
+
+        shadows = ("iparams", f"params-{group_id}")
+        for shadow in shadows:
+            iot_data_client().update_thing_shadow(thingName=child_id, shadowName=shadow,
+                                                  payload=json.dumps({"state": {"reported": {"online": True}}}))
+        invoke_node_disconnected(node.node_thing_name, "CLIENT_INITIATED_DISCONNECT")
+        for shadow in shadows:
+            assert wait_for_reported_online(child_id, shadow, expected=False) is False, f"{child_id} still online in {shadow}"
     finally:
         cleanup_bridge_children(node.node_thing_name)
         group_api.delete_group(group_id, warn_error=True)

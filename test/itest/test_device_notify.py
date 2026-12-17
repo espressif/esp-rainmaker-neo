@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import time
+from queue import Empty
 
 from py_sdk.test_group import Group
 from py_sdk.test_util import assert_node_data_deleted, seed_node_data
@@ -15,8 +16,23 @@ def _node_in_group(group_api, group_id, node_id):
     return node_id in group_api._user_node_ids(group)
 
 
+def _wait_for_emptied_services(device, timeout=60):
+    """The services among schedules and triggers the device was told are now empty, which a message says by carrying only a version."""
+    expected = {"getSchedDetails": "schedules", "getTriggerDetails": "triggers"}
+    emptied = set()
+    deadline = time.time() + timeout
+    while emptied != set(expected) and time.time() < deadline:
+        try:
+            message = device.from_cloud_queue.get(timeout=1)
+        except Empty:
+            continue
+        # A late message about the seeded data still lists it, so it does not count.
+        emptied |= {event for event, key in expected.items() if event in message and not message[event].get(key)}
+    return emptied
+
+
 def test_node_reset_disassociates_node(test_user1, valid_device):
-    """A node that reports a self factory-reset (notify: {node_reset: true})
+    """A node that announces a self factory-reset (notify: {node_reset: true})
     must be disassociated from its group by the backend.
 
     Exercises the device → node_notify_rule → notifications Lambda path
@@ -51,7 +67,7 @@ def test_node_reset_disassociates_node(test_user1, valid_device):
         assert test_user1.put_node_tags(group_id, node_id, {"env": "test"}) is not None, \
             "Failed to seed user tag before reset"
 
-        # Firmware reports it factory-reset itself.
+        # Firmware announces it factory-reset itself.
         assert valid_device.send_direct_notification({"node_reset": True}), \
             "Failed to publish node_reset notification"
 
@@ -64,6 +80,10 @@ def test_node_reset_disassociates_node(test_user1, valid_device):
                 removed = True
                 break
         assert removed, f"Node {node_id} was not disassociated from group {group_id} after node_reset"
+
+        # The device keeps running what it was last sent, so it must hear that both were cleared.
+        assert _wait_for_emptied_services(valid_device) == {"getSchedDetails", "getTriggerDetails"}, \
+            "the device was not told its schedules and triggers were cleared"
 
         # Disassociation also fans out node_data_reset (triggers, schedules,
         # automations). Assert that ran — same backend cleanup exercised by

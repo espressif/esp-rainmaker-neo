@@ -189,6 +189,16 @@ def build_and_deploy() {
         } else {
             println('Skipping the claim group')
         }
+
+        if (env.DEPLOY_MODE != "Don't deploy" && params.DEPLOY_SIDEWALK) {
+            println('Deploying the sidewalk group (DEPLOY_SIDEWALK checked)')
+            sh with_aws_creds('''
+            cd /root/esp-rainmaker-neo
+            make deploy-sidewalk
+            ''')
+        } else {
+            println('Skipping the sidewalk group')
+        }
     }
 
     deploy_test_infra()

@@ -275,7 +275,7 @@ var _ = Describe("Notifications Handler", func() {
 		testUser := user.NewUser(userID)
 		rmngCtx := rmngctx.NewRmngContext(testUser)
 
-		grp, err := group.CreateGroupForUser(rmngCtx, groupName)
+		grp, err := group.CreateGroupForUserWithOptions(rmngCtx, groupName, nil)
 		Expect(err).To(BeNil())
 		groupID = grp.GroupID
 
@@ -531,7 +531,7 @@ var _ = Describe("Notifications Handler", func() {
 			Expect(err).To(BeNil())
 
 			// Share group with additional user
-			_, err = group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, additionalUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err = group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: additionalUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			// Approve the sharing request
@@ -803,7 +803,7 @@ var _ = Describe("Notifications Handler", func() {
 			Expect(err).To(BeNil())
 
 			// Share group with additional user
-			_, err = group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, additionalUserID, utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err = group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: additionalUserID}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			// Approve the sharing request
@@ -863,7 +863,7 @@ var _ = Describe("Notifications Handler", func() {
 			userWithoutTokenCtx := rmngctx.NewRmngContext(userWithoutToken)
 
 			// Share group with user without token
-			_, err := group.ShareGroup(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, "user-without-token", utils.GroupSecondaryAccess, auth.UserInfo{})
+			_, err := group.ShareGroupWithTarget(rmngctx.NewRmngContext(user.NewUser(userID)), groupID, group.ShareTarget{UserID: "user-without-token"}, utils.GroupSecondaryAccess, auth.UserInfo{})
 			Expect(err).To(BeNil())
 
 			// Approve the sharing request
@@ -1128,8 +1128,8 @@ var _ = Describe("Notifications Handler", func() {
 			// Capture profile data
 			profile := dbMock.ProfileGet()
 			readCount, writeCount := profile.TotalCounts()
-			Expect(readCount).To(BeEquivalentTo(5)) // Alexa send path: 1 Query listing this integration's endpoints + 1 GetItem per endpoint for the token refresh read-modify-write. The user's unrelated "test" endpoint is no longer counted, since begins_with now narrows to the alexa# prefix instead of matching every row in the partition.
-			Expect(writeCount).To(BeEquivalentTo(1))
+			Expect(readCount).To(BeEquivalentTo(5))  // Alexa send path: 1 Query listing this integration's endpoints + 1 GetItem per endpoint for the token refresh read-modify-write. The user's unrelated "test" endpoint is no longer counted, since begins_with now narrows to the alexa# prefix instead of matching every row in the partition.
+			Expect(writeCount).To(BeEquivalentTo(2)) // the token refresh, plus the roles the first read copies onto the fixture's row, which predates them
 			profiles["Alexa Notification (Device Param Change)"] = &profile
 
 			// Get request body
@@ -1709,7 +1709,7 @@ var _ = Describe("Notifications Handler", func() {
 			Expect(err).To(BeNil())
 
 			// An itest-marked link routes to the published mock; reset HTTP requests
-			Expect(ssmutil.StoreParameter(ctx, testmock.PARAM_NAME, `{"base_url":"https://webhook-mock.test","api_key":"k"}`)).To(Succeed())
+			Expect(ssmutil.StoreParameterSecure(ctx, testmock.PARAM_NAME, `{"base_url":"https://webhook-mock.test","api_key":"k"}`)).To(Succeed())
 			testmock.Reset()
 			gvaNotification := gva.NewGVANotification()
 			notification.Registry().Register(gvaNotification)

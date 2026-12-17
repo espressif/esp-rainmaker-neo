@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/espressif/esp-cloud-common/go/rbac/rbac"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_integration_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
@@ -118,12 +119,6 @@ func NewUser(userID string) *User {
 	return u
 }
 
-func NewUnconfirmedUser() *User {
-	u := &User{UserID: "unconfirmed-user"}
-	u.Permissions.SetAllow(string(utils.GroupCreate), "*")
-	return u
-}
-
 // NewUserFromUserID fetches a user by user ID. Returns an error if the user does not exist.
 // Used to resolve path parameters.
 // Resolves against user_details (the authoritative per-user record, minted at signup),
@@ -200,26 +195,28 @@ func (u *User) IsAdmin(ctx *rmngctx.RmngContext) bool {
 // For convenience, the groupID is provided, so it saves us from having to do a node lookup in all the groups
 // This is typically used before performing any operation on a node, so that the appropriate permissions are loaded
 func LoadNodePermissions(ctx *rmngctx.RmngContext, groupID string, nodeID string) error {
+	_, err := LoadGroupNode(ctx, groupID, nodeID)
+	return err
+}
+
+// LoadGroupNode is LoadNodePermissions returning the node's row in the group, for a caller that needs its transport.
+func LoadGroupNode(ctx *rmngctx.RmngContext, groupID string, nodeID string) (*group_node_db.GroupNode, error) {
 	// This loads the user's access to groups and sub-groups
-	_, err := group.ListUserAccessibleGroups(ctx)
-	if err != nil {
-		return err
+	if _, err := group.ListUserAccessibleGroups(ctx); err != nil {
+		return nil, err
 	}
 
-	// This loads the nodes for the specific groupID
-	// We don't specifically check if the user has access to the group, the GetGroupNodes will internally check that for us
-	// grpNodes already reflects sub-group membership: GetGroupNodes resolves it internally,
-	// including replacing grpNodes with the sub-group-accessible set when access is sub-group-only.
+	// GetGroupNodes checks the group access itself, and for sub-group-only access returns only the sub-groups' nodes.
 	grpNodes, _, err := group.GetGroupNodes(ctx, groupID)
 	if err != nil {
-		return rmerror.NewRMError(err, "failed to list the group's nodes").WithClientStatus(http.StatusForbidden, "User does not have access to this node")
+		return nil, rmerror.NewRMError(err, "failed to list the group's nodes").WithClientStatus(http.StatusForbidden, "User does not have access to this node")
 	}
 
-	if _, ok := grpNodes[nodeID]; ok {
-		return nil
+	if row, ok := grpNodes[nodeID]; ok {
+		return row, nil
 	}
 
-	return rmerror.NewRMError(nil, fmt.Sprintf("node %s is not a member of group %s", nodeID, groupID)).WithClientStatus(http.StatusForbidden, "User does not have access to this node")
+	return nil, rmerror.NewRMError(nil, fmt.Sprintf("node %s is not a member of group %s", nodeID, groupID)).WithClientStatus(http.StatusForbidden, "User does not have access to this node")
 }
 
 // GetUserIDFromToken resolves the user_id from a bearer access token via the token-owning
@@ -235,14 +232,4 @@ func GetUserIDFromToken(ctx context.Context, token string) (string, error) {
 		return "", err
 	}
 	return userInfo.UserID, nil
-}
-
-func (u *User) SetUserID(userID string) {
-	// Create a new User with the ID and set it as the accessor
-	// Since Accessor is a public field, we can set it directly
-	u.UserID = userID
-}
-
-func (u *User) UpdateRmngCtxAccessor(rmngCtx *rmngctx.RmngContext) {
-	rmngCtx.Accessor = u
 }

@@ -191,7 +191,7 @@ func executeSwitchCommand(rmngCtx *rmngctx.RmngContext, n *node.Node, deviceName
 		},
 	}
 
-	if err := n.PublishToDeviceDesired(rmngCtx, publishData); err != nil {
+	if err := n.SendParams(rmngCtx, publishData); err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish switch command")
 	}
 
@@ -226,7 +226,7 @@ func executeSwitchLevelCommand(rmngCtx *rmngctx.RmngContext, n *node.Node, devic
 		},
 	}
 
-	if err := n.PublishToDeviceDesired(rmngCtx, publishData); err != nil {
+	if err := n.SendParams(rmngCtx, publishData); err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish switchLevel command")
 	}
 
@@ -302,7 +302,7 @@ func executeColorControlCommand(rmngCtx *rmngctx.RmngContext, n *node.Node, devi
 		deviceName: deviceParams,
 	}
 
-	if err := n.PublishToDeviceDesired(rmngCtx, publishData); err != nil {
+	if err := n.SendParams(rmngCtx, publishData); err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish colorControl command")
 	}
 
@@ -327,7 +327,7 @@ func executeColorTemperatureCommand(rmngCtx *rmngctx.RmngContext, n *node.Node, 
 		},
 	}
 
-	if err := n.PublishToDeviceDesired(rmngCtx, publishData); err != nil {
+	if err := n.SendParams(rmngCtx, publishData); err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish colorTemperature command")
 	}
 
@@ -358,7 +358,7 @@ func executeFanSpeedCommand(rmngCtx *rmngctx.RmngContext, n *node.Node, deviceNa
 		},
 	}
 
-	if err := n.PublishToDeviceDesired(rmngCtx, publishData); err != nil {
+	if err := n.SendParams(rmngCtx, publishData); err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish fanSpeed command")
 	}
 
@@ -393,7 +393,7 @@ func executeThermostatSetpointCommand(rmngCtx *rmngctx.RmngContext, n *node.Node
 		},
 	}
 
-	if err := n.PublishToDeviceDesired(rmngCtx, publishData); err != nil {
+	if err := n.SendParams(rmngCtx, publishData); err != nil {
 		return nil, rmerror.NewRMError(err, "failed to publish thermostatHeatingSetpoint command")
 	}
 

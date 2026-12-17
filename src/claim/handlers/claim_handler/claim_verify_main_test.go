@@ -49,6 +49,9 @@ func makeCSR(commonName string) (string, *ecdsa.PrivateKey) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})), key
 }
 
+// originalBuildIssuer restores the real issuer after a spec supplied its own.
+var originalBuildIssuer = claim.BuildIssuer
+
 var _ = Describe("Claim Verify", func() {
 	var (
 		ctx     context.Context
@@ -150,7 +153,7 @@ var _ = Describe("Claim Verify", func() {
 		Expect(err).To(BeNil())
 		issuer, err := certissuer.NewSigningIssuer(caPEM, signer)
 		Expect(err).To(BeNil())
-		buildIssuer = func(context.Context) (certissuer.Issuer, string, error) {
+		claim.BuildIssuer = func(context.Context) (certissuer.Issuer, string, error) {
 			return issuer, caID, nil
 		}
 
@@ -158,7 +161,7 @@ var _ = Describe("Claim Verify", func() {
 	})
 
 	AfterEach(func() {
-		buildIssuer = defaultBuildIssuer
+		claim.BuildIssuer = originalBuildIssuer
 	})
 
 	Describe("successful claim", func() {
@@ -354,12 +357,12 @@ var _ = Describe("Claim Verify", func() {
 		return iotMock.GetAttachedPolicies(cert.Arn)
 	}
 
-	storedNodeType := func() string {
+	storedRoles := func() []string {
 		readCtx := rmngctx.NewRmngContext(user.NewUser(callerA))
 		readCtx.SetAllow(utils.NodeAll, nodeID)
-		nodeType, err := node_details_db.NewNodeDetailsDB(readCtx).GetNodeType(nodeID)
+		roles, err := node_details_db.NewNodeDetailsDB(readCtx).GetRoles(nodeID)
 		Expect(err).To(BeNil())
-		return nodeType
+		return roles
 	}
 
 	withCaps := func(caps []string) []map[string]interface{} {
@@ -378,7 +381,7 @@ var _ = Describe("Claim Verify", func() {
 
 			Expect(policiesOn(certPEMFrom(resp))).To(ConsistOf(wantPolicies))
 			Expect(kvsMock.Channels).To(HaveLen(1), "the kvs channel is created once and never removed by a re-claim")
-			Expect(storedNodeType()).To(BeEmpty())
+			Expect(storedRoles()).To(BeEmpty())
 		},
 		Entry("same s3 and kvs again", []string{"s3", "kvs"}, []string{"s3", "kvs"},
 			[]string{"rmng-base-node-policy", "rmng-node-file-policy", "rmng-node-video-policy"}),
@@ -397,7 +400,14 @@ var _ = Describe("Claim Verify", func() {
 		Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
 
 		Expect(policiesOn(certPEMFrom(resp))).To(ConsistOf("rmng-base-node-policy"))
-		Expect(storedNodeType()).To(BeEmpty())
+		Expect(storedRoles()).To(BeEmpty())
+	})
+
+	It("takes services and roles under their own names, and stores the roles", func() {
+		resp := verifyFor(callerA, testMac, map[string]interface{}{"services": []string{"s3"}, "roles": []string{"controller"}})
+		Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
+		Expect(policiesOn(certPEMFrom(resp))).To(ContainElements("rmng-base-node-policy", "rmng-node-file-policy"))
+		Expect(storedRoles()).To(Equal([]string{"controller"}))
 	})
 
 	Describe("bridge capability without the bridge stack", func() {
@@ -405,7 +415,7 @@ var _ = Describe("Claim Verify", func() {
 			iotMock.MissingPolicies = map[string]bool{"rmng-bridge-policy": true}
 			resp := verifyFor(callerA, testMac, map[string]interface{}{"capabilities": []string{"bridge"}})
 			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest), resp.Body)
-			Expect(resp.Body).To(ContainSubstring(`capability \"bridge\" is not available on this deployment`))
+			Expect(resp.Body).To(ContainSubstring(`role \"bridge\" is not available on this deployment`))
 			Expect(resp.Body).NotTo(ContainSubstring("BEGIN CERTIFICATE"))
 		})
 
@@ -421,7 +431,7 @@ var _ = Describe("Claim Verify", func() {
 
 			Expect(iotMock.VerifyCertificateActive(firstCert)).To(BeTrue(), "a failed re-claim must not lock the device out")
 			Expect(iotMock.VerifyThingHasCertificate(nodeID, firstCert)).To(BeTrue())
-			Expect(storedNodeType()).To(BeEmpty())
+			Expect(storedRoles()).To(BeEmpty())
 		})
 	})
 
@@ -507,7 +517,7 @@ var _ = Describe("Claim Verify", func() {
 		})
 
 		It("returns 500 when the issuer cannot be built", func() {
-			buildIssuer = func(context.Context) (certissuer.Issuer, string, error) {
+			claim.BuildIssuer = func(context.Context) (certissuer.Issuer, string, error) {
 				return nil, "", rmerror.NewRMError(nil, "no CA configured")
 			}
 			resp := verifyFor(callerA, testMac)

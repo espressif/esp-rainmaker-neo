@@ -10,7 +10,7 @@ import os
 import aws_cdk as cdk
 from aws_cdk import Tags
 
-from app_common import CommonResources, apply_common_tags
+from app_common import CommonResources, apply_common_tags, get_rmng_region
 from src.smartthings.stacks.rmng_st_cfg_core_stack import RMNGSTCfgCoreStack
 from src.smartthings.stacks.st_stack import STStack
 
@@ -29,9 +29,6 @@ def get_rmng_outputs():
             f"error: {resolve_source()} not found. Deploy rmng+espuser first, or run "
             f"`./scripts/deploy.sh --fetch-and-upload` to populate it."
         ) from e
-
-def get_rmng_region():
-    return os.environ.get("RMNG_REGION") or os.environ.get("AWS_REGION", "us-east-1")
 
 def _override_app_region(app):
     if os.environ.get("CDK_PUBLISH") != "true":

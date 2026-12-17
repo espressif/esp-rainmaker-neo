@@ -85,6 +85,14 @@ var _ = Describe("handleGetGroup", func() {
 			Expect(body["group_name"]).To(Equal("Get Group Test"))
 			Expect(body["access_type"]).To(Equal(string(utils.GroupPrimaryAccess)))
 			Expect(body["node_ids"]).To(ConsistOf(nodeID, controller))
+
+			// A row written before cloud_transport existed reads as a Wi-Fi node, listed under the new names and the previous release's.
+			details := body["node_details"].(map[string]interface{})[nodeID].(map[string]interface{})
+			Expect(details["cloud_transport"]).To(Equal("mqtt"))
+			Expect(details["transports"]).To(Equal([]interface{}{"mqtt"}))
+			Expect(details["roles"]).To(Equal([]interface{}{}))
+			Expect(details).NotTo(HaveKey("transport"))
+			Expect(details["capabilities"]).To(Equal([]interface{}{"rmng"}))
 		})
 	})
 

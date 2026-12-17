@@ -228,7 +228,8 @@ reverse_ = $(if $1,$(call reverse_,$(wordlist 2,$(words $1),$1)) $(firstword $1)
 
 # Deploying `claim` stands up a billable KMS CA key, so the all-groups deploy sweep skips it.
 # `make deploy-claim` still deploys it on request, and `make publish` still ships its template.
-DEPLOY_SKIP_GROUPS := claim
+# `sidewalk` is skipped for the same reason in a different currency: it deploys into us-east-1 as well as the backend's own region, and its first deploy creates a Sidewalk device profile. `make deploy-sidewalk` deploys it on request.
+DEPLOY_SKIP_GROUPS := claim sidewalk
 
 # Only cdk/apps/rmng.py synthesises AdminDashboardStack (s3deploy.Source.asset -> $(DASHBOARD_DIST)),
 # so only rmng-group verbs depend on the dashboard. Every other group deploys without waiting on npm,
@@ -302,7 +303,7 @@ for pg in $$batch; do \
 done
 endef
 
-deploy: deploy-all      ## Deploy every stack group (skips claim)
+deploy: deploy-all      ## Deploy every stack group (skips claim and sidewalk)
 setup: setup-all        ## cdk bootstrap every stack group
 diff: diff-all          ## cdk diff every stack group
 destroy: destroy-all    ## Destroy every stack group, reverse dependency order (asks to confirm; CONFIRM=1 skips)
@@ -445,7 +446,7 @@ update-mcp-schema:  ## Regenerate docs/mcp/rainmaker-mcp.json from the MCP tool 
 	@UPDATE_MCP_SCHEMA=1 go test ./src/mcp/handlers/mcp_server/ -run TestToolCatalogMatchesSnapshot -count=1
 
 # Markers live apart from ITEST_ARGS so overriding the args keeps them: the cognito suite disables the shared login provider mid-run. A later -m in ITEST_ARGS still wins.
-ITEST_MARKERS ?= not unsafe and not cognito
+ITEST_MARKERS ?= not unsafe and not cognito and not sidewalk_mint
 ITEST_ARGS ?= -n 12
 itest:  ## Run the pytest integration suite against a deployed stack
 	pytest test/itest/ $(OPTIONAL_ITEST_DIRS) -v -s --capture=tee-sys --html=build/tests/report.html --self-contained-html --dist=loadgroup -m "$(ITEST_MARKERS)" $(ITEST_ARGS)

@@ -149,7 +149,7 @@ func RemoveStaleAlexaSetupTriggers(ctx context.Context, rmngRegion string) {
 // ActivateAlexaSkill makes skillID the deployment's live skill: it moves the invoke grant and stores the AcceptGrant credentials. On any failure it restores the previous skill's grant and credentials, so a deployment is never left split between two skills.
 func ActivateAlexaSkill(ctx context.Context, rmngRegion, skillID, clientID, clientSecret string) error {
 	// Only "never configured" may read as no previous skill: rolling back to nothing deletes the live grant.
-	prevSkillID, err := ssmutil.GetParameterWithCaching(ctx, AlexaSSMSkillIDParam, true, false)
+	prevSkillID, err := ssmutil.GetParameterEnvCached(ctx, AlexaSSMSkillIDParam, true, false)
 	if err != nil && !isParameterNotFound(err) {
 		return rmerror.NewRMError(err, "failed to read the live skill id")
 	}

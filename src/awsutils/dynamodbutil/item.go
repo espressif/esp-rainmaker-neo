@@ -179,3 +179,28 @@ func (t *Table[T]) delete(ctx context.Context, op string, key Key, cond expressi
 	_, err = t.client.DeleteItem(ctx, in)
 	return t.wrap(op, err)
 }
+
+// StringAttr is an S attribute's value, "" when it is absent or not a string.
+func StringAttr(item map[string]types.AttributeValue, name string) string {
+	if stringValue, ok := item[name].(*types.AttributeValueMemberS); ok {
+		return stringValue.Value
+	}
+	return ""
+}
+
+// StringListAttr is the strings of an L or SS attribute, in stored order, nil when it is absent; an L entry that is not a string is skipped.
+func StringListAttr(item map[string]types.AttributeValue, name string) []string {
+	switch attr := item[name].(type) {
+	case *types.AttributeValueMemberSS:
+		return append([]string(nil), attr.Value...)
+	case *types.AttributeValueMemberL:
+		var out []string
+		for _, entry := range attr.Value {
+			if stringValue, ok := entry.(*types.AttributeValueMemberS); ok {
+				out = append(out, stringValue.Value)
+			}
+		}
+		return out
+	}
+	return nil
+}

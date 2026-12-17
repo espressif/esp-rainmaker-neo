@@ -181,6 +181,7 @@ class AlexaStack(Stack):
             ],
             resources=[
                 get_topic_arn('rainmaker/nodes/*', rmng_region),
+                get_topic_arn('rainmaker_*/nodes/*', rmng_region),
                 get_iot_thing_arn('*', rmng_region)
             ]
         ))

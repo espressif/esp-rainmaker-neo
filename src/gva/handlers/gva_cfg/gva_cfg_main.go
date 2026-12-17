@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
@@ -89,7 +91,7 @@ func handleStoreConfig(ctx context.Context, request events.APIGatewayProxyReques
 	}
 
 	// Store the entire service account JSON as a single SSM parameter
-	err = ssmutil.StoreParameter(ctx, gva.GVASSMServiceAccountJSONParam, request.Body)
+	err = ssmutil.StoreParameterSecure(ctx, gva.GVASSMServiceAccountJSONParam, request.Body)
 	if err != nil {
 		rlog.Error(ctx).Err(err).Msg("failed to store GVA service account config")
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("failed to store service account configuration"))
@@ -119,7 +121,7 @@ type GVAGetCfgResponse struct {
 
 func handleGetConfig(ctx context.Context, request events.APIGatewayProxyRequest) events.APIGatewayProxyResponse {
 	// Get GVA service account JSON from SSM
-	serviceAccountJSON, err := ssmutil.GetParameterWithCaching(ctx, gva.GVASSMServiceAccountJSONParam, true, false)
+	serviceAccountJSON, err := ssmutil.GetParameterEnvCached(ctx, gva.GVASSMServiceAccountJSONParam, true, false)
 	if err != nil {
 		rlog.Error(ctx).Err(err).Msg("failed to get GVA service account config")
 		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("GVA configuration not found"))

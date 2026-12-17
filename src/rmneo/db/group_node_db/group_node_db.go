@@ -16,20 +16,21 @@ Schema:
 - subgrp1 (String): Optional, ID of first subgroup the node belongs to
 - subgrp2 (String): Optional, ID of second subgroup the node belongs to
 - subgrp3 (String): Optional, ID of third subgroup the node belongs to
-- capabilities (List of Strings): Optional, list of capability names enabled for this node within the group.
-  Note: This represents the capabilities of the node within the group, not the group itself. The group may have its own capabilities, and the node may have different ones. This data could equally be stored in the node_details table, but since a node can belong
-  to only a single group, this row effectively serves as an extension of the node row in node_details. Also, pure matter nodes are not stored in the node_details table as they are effectively never registered (certs).
-- alias (String): Optional, alias for the node (also used as GSI partition key)
+- cloud_transport (String): how the cloud reaches the node (docs/en/specs/node_assoc.md#group-node-row).
+- transports (List of Strings): every path the node can be reached on, e.g. ["mqtt", "matter"].
+- transport_details (Map): per-transport data a plugin supplies, keyed by transport.
+  A row written before these names carries capabilities and capability_data instead; they are read as a fallback.
+- alias_<cloud_transport> (String): Optional, the plugin's own id for a plugin node, copied from the record's attribute of the same name; key of that plugin's by-alias index.
 
 Secondary Indexes:
 - group_device_mapping_node_id_index:
   - Partition Key: node_id
   - Projects all attributes
   - Used to find which group a node belongs to
-- group_device_mapping_alias_index:
-  - Partition Key: alias
-  - Projects node_id only
-  - Used to resolve alias to node_id
+- rmng-group-node-assoc-by-alias-<plugin>, one per plugin, created by the plugin's own stack:
+  - Partition Key: alias_<plugin>
+  - Projects all attributes
+  - Used to resolve a plugin's device id to the node's row
 
 Example Records:
 1. Node in main group only:
@@ -46,12 +47,21 @@ Example Records:
      "subgrp2": "pqr"
    }
 
-3. Node with capability:
+3. Node on the group's Matter fabric:
    {
      "group_id": "abc123",
      "node_id": "device789",
-     "capabilities": ["capability_name"],
-     "alias": "f8c3de3d-1fea-4d7c-a8b0-29f63c4c3454"
+     "cloud_transport": "mqtt",
+     "transports": ["mqtt", "matter"]
+   }
+
+4. Plugin node, found by the plugin's own device id:
+   {
+     "group_id": "abc123",
+     "node_id": "device790",
+     "cloud_transport": "custom",
+     "transports": ["custom"],
+     "alias_custom": "f8c3de3d-1fea-4d7c-a8b0-29f63c4c3454"
    }
 
 Query Patterns:
@@ -79,23 +89,25 @@ Access Control:
 package group_node_db
 
 import (
-	"fmt"
+	"context"
+	"errors"
+	"maps"
+	"slices"
 
 	ddbu "github.com/espressif/esp-rainmaker-neo/src/awsutils/dynamodbutil"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/parallel"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 
-	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 const (
 	GroupDeviceMappingTable         = "rmng-group-node-assoc"
 	GroupDeviceMappingByNodeIDIndex = "rmng-group-node-assoc-by-node-id"
-	GroupDeviceMappingByAliasIndex  = "rmng-group-node-assoc-by-alias"
 )
 
 var groupNodeSchema = ddbu.Schema{
@@ -104,8 +116,15 @@ var groupNodeSchema = ddbu.Schema{
 	RangeKey: "node_id",
 	Indexes: map[string]ddbu.IndexKeys{
 		GroupDeviceMappingByNodeIDIndex: {HashKey: "node_id"},
-		GroupDeviceMappingByAliasIndex:  {HashKey: "alias"},
 	},
+}
+
+// withAliasIndex is the table's schema plus the plugin's by-alias index, which only the plugin's own stack creates.
+func withAliasIndex(alias transport.Alias) ddbu.Schema {
+	schema := groupNodeSchema
+	schema.Indexes = maps.Clone(groupNodeSchema.Indexes)
+	schema.Indexes[alias.Index] = ddbu.IndexKeys{HashKey: alias.Attribute}
+	return schema
 }
 
 // subGroupSlots are the three attributes a node's subgroup memberships live in, in fill order.
@@ -117,41 +136,54 @@ func (gn *GroupNode) subGroups() [3]string {
 }
 
 type GroupNodeDB struct {
-	Ctx   *rmngctx.RmngContext
-	nodes *ddbu.Table[GroupNode]
+	Ctx    *rmngctx.RmngContext
+	client awscommon.DynamoDBClientInterface
+	nodes  *ddbu.Table[GroupNode]
 }
 
 type GroupNode struct {
-	GroupID      string   `dynamodbav:"group_id"`
-	NodeID       string   `dynamodbav:"node_id"`
-	SubGrp1      string   `dynamodbav:"subgrp1,omitempty"`
-	SubGrp2      string   `dynamodbav:"subgrp2,omitempty"`
-	SubGrp3      string   `dynamodbav:"subgrp3,omitempty"`
-	Capabilities []string `dynamodbav:"capabilities,omitempty"`
-	Alias        string   `dynamodbav:"alias,omitempty"`
-	// CapabilityData holds per-capability detail (capability name -> detail map)
-	// supplied by the optional module that owns the capability. Core stores and
-	// returns it verbatim in group-info responses and does not interpret it.
-	CapabilityData map[string]map[string]interface{} `dynamodbav:"capability_data,omitempty"`
+	GroupID        string   `dynamodbav:"group_id"`
+	NodeID         string   `dynamodbav:"node_id"`
+	SubGrp1        string   `dynamodbav:"subgrp1,omitempty"`
+	SubGrp2        string   `dynamodbav:"subgrp2,omitempty"`
+	SubGrp3        string   `dynamodbav:"subgrp3,omitempty"`
+	CloudTransport string   `dynamodbav:"cloud_transport,omitempty"`
+	Transports     []string `dynamodbav:"transports,omitempty"`
+	// Alias is stored as alias_<CloudTransport>, so each plugin's index holds only its own nodes.
+	Alias string `dynamodbav:"-"`
+	// TransportDetails is per-transport detail supplied by the plugin that owns the transport; core returns it verbatim.
+	TransportDetails map[string]map[string]interface{} `dynamodbav:"transport_details,omitempty"`
+	// Roles copies the record's roles so a path holding the row knows whose hooks to invoke without reading the record; nil on a row main wrote.
+	Roles []string `dynamodbav:"roles"`
+
+	// Legacy handling: main's name for Transports, read only from a row not yet rewritten.
+	LegacyCapabilities []string `dynamodbav:"capabilities,omitempty"`
+	// Legacy handling: main's name for TransportDetails, read only from a row not yet rewritten.
+	LegacyCapabilityData map[string]map[string]interface{} `dynamodbav:"capability_data,omitempty"`
+	// Legacy handling: set when the row was read under main's names.
+	legacy bool
 }
 
-// NodesGroups is the groups and sub-groups that a node is part of
+// NodesGroups is a node's groups, cloud transport and roles as its row states them, so a caller removing the row need not read it again; Roles is nil on a row main wrote.
 type NodesGroups struct {
-	Group     string
-	SubGroups []string
+	Group          string
+	SubGroups      []string
+	CloudTransport string
+	Roles          []string
+	Alias          string
 }
 
 // ToNodesGroups is the node's group and subgroups as carried by its own row. Exported because a
 // caller that has already fetched the row can hand this to node.Node instead of letting it
 // re-read the same row through the by-node-id index.
 func (gn *GroupNode) ToNodesGroups() NodesGroups {
-	ng := NodesGroups{Group: gn.GroupID}
+	nodesGroups := NodesGroups{Group: gn.GroupID, CloudTransport: gn.CloudTransport, Roles: gn.Roles, Alias: gn.Alias}
 	for _, sg := range gn.subGroups() {
 		if sg != "" {
-			ng.SubGroups = append(ng.SubGroups, sg)
+			nodesGroups.SubGroups = append(nodesGroups.SubGroups, sg)
 		}
 	}
-	return ng
+	return nodesGroups
 }
 
 // subGroupSlotHolding returns the slot tagged with subGroupID, or "" when there is none: {SubGrp2: "pqr"}, "pqr" -> "subgrp2".
@@ -187,14 +219,14 @@ func GetNodeIDs(entries map[string]*GroupNode) []string {
 func NewGroupNodeDB(ctx *rmngctx.RmngContext) *GroupNodeDB {
 	client := awscommon.GetDynamoDBClient()
 	return &GroupNodeDB{
-		Ctx:   ctx,
-		nodes: ddbu.NewTable[GroupNode](client, groupNodeSchema),
+		Ctx:    ctx,
+		client: client,
+		nodes:  ddbu.NewTable[GroupNode](client, groupNodeSchema),
 	}
 }
 
-// AddNode adds a node to a group. capabilities (e.g. ["rmng"], ["matter"]) are stored on
-// the group-node row in the same write so the node is tagged atomically; pass nil for none.
-func (g *GroupNodeDB) AddNode(groupID string, nodeID string, capabilities []string) error {
+// AddNode places the node with its node transports and roles, written in the same Put so the row is never half-tagged.
+func (g *GroupNodeDB) AddNode(groupID string, nodeID string, nodeTransports NodeTransports, roles []string) error {
 	if err := g.Ctx.IsAuthorized(utils.NodeEditGroups, nodeID); err != nil {
 		return err
 	}
@@ -202,16 +234,122 @@ func (g *GroupNodeDB) AddNode(groupID string, nodeID string, capabilities []stri
 		return err
 	}
 
-	node := GroupNode{GroupID: groupID, NodeID: nodeID}
-	if len(capabilities) > 0 {
-		// A non-nil empty slice would survive omitempty and store an empty list.
-		node.Capabilities = capabilities
-	}
-
+	node := GroupNode{GroupID: groupID, NodeID: nodeID, CloudTransport: nodeTransports.CloudTransport, Transports: nodeTransports.List(), Roles: knownRoles(roles), Alias: nodeTransports.Alias}
 	if err := g.nodes.Put(g.Ctx.Context, node); err != nil {
 		return rmerror.NewRMError(err, "failed to add node to group in DynamoDB")
 	}
 	return nil
+}
+
+// SyncNodeTransports rewrites the transports and roles of a node already in the group under the new names, keeping capability_data as transport_details; a row already holding them under the new names is left unwritten.
+func (g *GroupNodeDB) SyncNodeTransports(row *GroupNode, nodeTransports NodeTransports, roles []string) error {
+	if err := g.Ctx.IsAuthorized(utils.NodeEditGroups, row.NodeID); err != nil {
+		return err
+	}
+	if err := g.Ctx.IsAuthorized(utils.GroupEditNodes, row.GroupID); err != nil {
+		return err
+	}
+	if !row.needsSync(nodeTransports, roles) {
+		return nil
+	}
+	update := expression.Set(expression.Name("cloud_transport"), expression.Value(nodeTransports.CloudTransport)).
+		Set(expression.Name("transports"), expression.Value(nodeTransports.List())).
+		Set(expression.Name("roles"), expression.Value(knownRoles(roles))).
+		// Legacy handling: drop main's names, moving its capability_data to transport_details.
+		Remove(expression.Name("capabilities")).
+		Remove(expression.Name("capability_data"))
+	if row.LegacyCapabilityData != nil {
+		update = update.Set(expression.Name("transport_details"), expression.Value(row.TransportDetails))
+	}
+	update = withAlias(update, row.CloudTransport, nodeTransports)
+	if _, err := g.nodes.Update(g.Ctx.Context, g.nodes.Key(row.GroupID, row.NodeID), update); err != nil {
+		return rmerror.NewRMError(err, "failed to sync node transports in DynamoDB")
+	}
+	return nil
+}
+
+// needsSync tells whether the row differs from the given transports and roles.
+func (gn *GroupNode) needsSync(nodeTransports NodeTransports, roles []string) bool {
+	// Legacy handling: a row main wrote, with capabilities and no roles, is always rewritten under the new names.
+	if gn.LegacyNamed() || gn.Roles == nil {
+		return true
+	}
+	return gn.ToNodeTransports() != nodeTransports || !slices.Equal(gn.Roles, knownRoles(roles))
+}
+
+// withAlias names the plugin's id under the row's new cloud transport and drops the one it held under a previous plugin: "custom" -> "other" with Alias "dev-1" sets alias_other and removes alias_custom.
+func withAlias(update expression.UpdateBuilder, previous string, nodeTransports NodeTransports) expression.UpdateBuilder {
+	current := nodeTransports.CloudTransport
+	if transport.IsPluginName(current) {
+		attribute := expression.Name(transport.AliasFor(current).Attribute)
+		if nodeTransports.Alias != "" {
+			update = update.Set(attribute, expression.Value(nodeTransports.Alias))
+		} else {
+			update = update.Remove(attribute)
+		}
+	}
+	if previous != current && transport.IsPluginName(previous) {
+		update = update.Remove(expression.Name(transport.AliasFor(previous).Attribute))
+	}
+	return update
+}
+
+// SetRoles copies the record's new roles onto the node's row; a node in no group has no row, so nothing is written.
+func (g *GroupNodeDB) SetRoles(nodeID string, roles []string) error {
+	row, err := g.GetGroupNodeByNodeID(nodeID)
+	if err != nil || row == nil {
+		return err
+	}
+	if err := g.Ctx.IsAuthorized(utils.NodeEditGroups, nodeID); err != nil {
+		return err
+	}
+	update := expression.Set(expression.Name("roles"), expression.Value(knownRoles(roles)))
+	if _, err := g.nodes.Update(g.Ctx.Context, g.nodes.Key(row.GroupID, row.NodeID), update); err != nil {
+		return rmerror.NewRMError(err, "failed to set the node's roles on its group row")
+	}
+	return nil
+}
+
+// Legacy handling: sets on rows main wrote the roles readRoles returns and stores them, so later reads need no node record; a node readRoles leaves out gets an empty list, so the caller must hold read access to the nodes.
+func (g *GroupNodeDB) LegacyFillRoles(rows []*GroupNode, readRoles func(nodeIDs []string) (map[string][]string, error)) error {
+	var lacking []*GroupNode
+	var nodeIDs []string
+	for _, row := range rows {
+		if row.LegacyWithoutRoles() {
+			lacking, nodeIDs = append(lacking, row), append(nodeIDs, row.NodeID)
+		}
+	}
+	if len(lacking) == 0 {
+		return nil
+	}
+	roles, err := readRoles(nodeIDs)
+	if err != nil {
+		return rmerror.NewRMError(err, "failed to read the nodes' roles")
+	}
+	for _, row := range lacking {
+		row.Roles = knownRoles(roles[row.NodeID])
+	}
+	noRoles := expression.Name("roles").AttributeNotExists()
+	_, _, _, err = parallel.ProcessParallel(g.Ctx.Context, lacking, func(ctx context.Context, row *GroupNode) (struct{}, error) {
+		if err := g.Ctx.IsAuthorized(utils.NodeGet, row.NodeID); err != nil {
+			return struct{}{}, err
+		}
+		update := expression.Set(expression.Name("roles"), expression.Value(row.Roles))
+		_, err := g.nodes.Update(ctx, g.nodes.Key(row.GroupID, row.NodeID), update, ddbu.WriteOpts{If: noRoles})
+		if err != nil && !ddbu.IsConditionFailed(err) {
+			return struct{}{}, rmerror.NewRMError(err, "failed to copy the roles of node "+row.NodeID+" onto its group row")
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
+// Legacy handling: no roles are stored as an empty list, so a row is told apart from one main wrote: nil -> [].
+func knownRoles(roles []string) []string {
+	if roles == nil {
+		return []string{}
+	}
+	return roles
 }
 
 func (g *GroupNodeDB) RemoveNode(groupID string, nodeID string) error {
@@ -230,22 +368,10 @@ func (g *GroupNodeDB) RemoveNode(groupID string, nodeID string) error {
 	return nil
 }
 
-func (g *GroupNodeDB) GetNodesGroup(nodeID string) (NodesGroups, error) {
-	groupNode, err := g.GetGroupNodeByNodeID(nodeID)
-	if err != nil {
-		return NodesGroups{}, err
-	}
-	if groupNode == nil {
-		return NodesGroups{}, nil
-	}
-	return groupNode.ToNodesGroups(), nil
-}
-
 func (g *GroupNodeDB) GetGroupNodeByNodeID(nodeID string) (*GroupNode, error) {
 	if err := g.Ctx.IsAuthorized(utils.NodeGet, nodeID); err != nil {
 		return nil, err
 	}
-
 	// A node is in at most one group, so the first match is the answer.
 	page, err := g.nodes.Query(g.Ctx.Context, expression.Key("node_id").Equal(expression.Value(nodeID)), ddbu.QueryOpts{
 		Index: GroupDeviceMappingByNodeIDIndex,
@@ -254,65 +380,65 @@ func (g *GroupNodeDB) GetGroupNodeByNodeID(nodeID string) (*GroupNode, error) {
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to query group_device_mapping in DynamoDB")
 	}
-
 	if len(page.Items) == 0 {
 		return nil, nil
 	}
-
-	groupNode := page.Items[0]
-	return &groupNode, nil
+	return &page.Items[0], nil
 }
 
-// getGroupNodeEntry returns the node's mapping row in groupID, or nil when the node is not in the group.
-func (g *GroupNodeDB) getGroupNodeEntry(groupID string, nodeID string) (*GroupNode, error) {
-	// Why is this check not for GroupListSubEntities?
-	// Because, this function doesn't bother about sub-groups. If such an action needs to be triggered
-	// for a node that is accessible via a sub-group, reimplement the logic to check for sub-group
-	// permissions
-	if err := g.Ctx.IsAuthorized(utils.GroupGet, groupID); err != nil {
-		return nil, err
-	}
-	// No Need to check for node permissions, as group permissions automatically grant access to the node
-	// if the node is in the group
-	groupNode, found, err := g.nodes.Get(g.Ctx.Context, g.nodes.Key(groupID, nodeID))
+// getRow reads the node's row with no permission check, nil when there is none.
+func (g *GroupNodeDB) getRow(groupID, nodeID string) (*GroupNode, error) {
+	row, found, err := g.nodes.Get(g.Ctx.Context, g.nodes.Key(groupID, nodeID), ddbu.ReadOpts{})
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to get item from group_device_mapping in DynamoDB")
 	}
 	if !found {
 		return nil, nil
 	}
-
-	if err := g.Ctx.SetAllow(utils.NodeAll, nodeID); err != nil {
-		return nil, rmerror.NewRMError(err, "failed to grant permissions")
-	}
-	return &groupNode, nil
+	return &row, nil
 }
 
-func (g *GroupNodeDB) GetGroupNode(groupID string, nodeID string) (*GroupNode, error) {
+// ErrNodeNotInGroup means the node has no row in the group, or the caller's subgroup share does not include it.
+var ErrNodeNotInGroup = errors.New("node not found in group")
+
+// GetGroupNode returns the node's row when the caller sees it as ListGroupNodesWithDBEntry would, granting NodeAll on that node only.
+func (g *GroupNodeDB) GetGroupNode(groupID, nodeID string) (*GroupNode, error) {
 	if err := g.Ctx.IsAuthorized(utils.GroupListSubEntities, groupID); err != nil {
 		return nil, err
 	}
-	groupNode, err := g.getGroupNodeEntry(groupID, nodeID)
+	row, err := g.getRow(groupID, nodeID)
 	if err != nil {
 		return nil, err
 	}
-
-	if groupNode == nil {
-		return nil, rmerror.NewRMError(nil, "node not found in group")
+	if row == nil {
+		return nil, ErrNodeNotInGroup
 	}
-
-	return groupNode, nil
+	if g.Ctx.IsAuthorized(utils.GroupGet, groupID) != nil {
+		shared, err := g.inSharedSubGroup(groupID, *row)
+		if err != nil {
+			return nil, err
+		}
+		if !shared {
+			return nil, ErrNodeNotInGroup
+		}
+	}
+	if err := g.Ctx.SetAllow(utils.NodeAll, nodeID); err != nil {
+		return nil, rmerror.NewRMError(err, "failed to grant permissions")
+	}
+	return row, nil
 }
 
-func (g *GroupNodeDB) GetGroupNodes(groupID string, nodeID string) (NodesGroups, error) {
-	groupNode, err := g.GetGroupNode(groupID, nodeID)
-	if err != nil {
-		return NodesGroups{}, err
+func (g *GroupNodeDB) inSharedSubGroup(groupID string, row GroupNode) (bool, error) {
+	for _, subGroupID := range row.subGroups() {
+		if subGroupID == "" {
+			continue
+		}
+		match, err := g.Ctx.IsConditionMatch(utils.GroupListSubEntities, groupID, subGroupID)
+		if err != nil || match {
+			return match, err
+		}
 	}
-	if groupNode == nil {
-		return NodesGroups{}, nil
-	}
-	return groupNode.ToNodesGroups(), nil
+	return false, nil
 }
 
 // ListGroupNodesWithDBEntry returns nodes, subgroups, and the entire group_device_mapping Item for all nodes in the group.
@@ -348,13 +474,6 @@ func (g *GroupNodeDB) ListGroupNodesWithDBEntry(groupID string) (map[string]*Gro
 		return nil, nil, rmerror.NewRMError(err, "failed to query group_device_mapping in DynamoDB")
 	}
 
-	isLimitedAccess := false
-	if err := g.Ctx.IsAuthorized(utils.GroupGet, groupID); err != nil {
-		// This implies the user does not have full access to the parent group, as we could list subentities, but not do a GroupGet on the parent group
-		isLimitedAccess = true
-	}
-
-	// Filter out the sub-groups that the user does not have access to
 	for subgrpID := range subgrpNodes {
 		match, err := g.Ctx.IsConditionMatch(utils.GroupListSubEntities, groupID, subgrpID)
 		if err != nil {
@@ -365,15 +484,16 @@ func (g *GroupNodeDB) ListGroupNodesWithDBEntry(groupID string) (map[string]*Gro
 		}
 	}
 
-	if isLimitedAccess {
-		// Only include nodes that are in accessible sub-groups
-		filteredEntries := make(map[string]*GroupNode)
-		for _, nodes := range subgrpNodes {
-			for nodeID, entry := range nodes {
-				filteredEntries[nodeID] = entry
+	if g.Ctx.IsAuthorized(utils.GroupGet, groupID) != nil {
+		for nodeID, row := range grpNodes {
+			shared, err := g.inSharedSubGroup(groupID, *row)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !shared {
+				delete(grpNodes, nodeID)
 			}
 		}
-		grpNodes = filteredEntries
 	}
 
 	// Set allow for the nodes that are accessible to the user
@@ -398,12 +518,9 @@ func (g *GroupNodeDB) UpdateSubGroup(groupID, nodeID, subGroupID string, operati
 		return NodesGroups{}, err
 	}
 
-	current, err := g.getGroupNodeEntry(groupID, nodeID)
+	current, err := g.GetGroupNode(groupID, nodeID)
 	if err != nil {
-		return NodesGroups{}, err
-	}
-	if current == nil {
-		return NodesGroups{}, rmerror.NewRMError(nil, "node is not in the group")
+		return NodesGroups{}, rmerror.NewRMError(err, "node is not in the group")
 	}
 
 	var update expression.UpdateBuilder
@@ -436,61 +553,85 @@ func (g *GroupNodeDB) UpdateSubGroup(groupID, nodeID, subGroupID string, operati
 	return updated.ToNodesGroups(), nil
 }
 
-// GetNodeIDByAlias resolves an alias to a node_id by querying the group_device_mapping table.
-// Uses the alias GSI for efficient lookups.
-func (g *GroupNodeDB) GetNodeIDByAlias(alias string) (string, error) {
-	page, err := g.nodes.Query(g.Ctx.Context, expression.Key("alias").Equal(expression.Value(alias)), ddbu.QueryOpts{
-		Index: GroupDeviceMappingByAliasIndex,
-		Limit: 1,
-	})
+// ErrAliasNamedTwice means more than one row names the plugin's id, so neither is resolved.
+var ErrAliasNamedTwice = errors.New("more than one group row names the plugin's device")
+
+// RowByAlias is the row naming id as cloudTransport's own, read off that plugin's by-alias index, which projects ALL; nil when no row names it. The index is eventually consistent.
+func (g *GroupNodeDB) RowByAlias(cloudTransport, id string) (*GroupNode, error) {
+	alias := transport.AliasFor(cloudTransport)
+	rows := ddbu.NewTable[GroupNode](g.client, withAliasIndex(alias))
+	// Two are read so a duplicate, such as a move whose delete has not propagated, is refused rather than resolved to either row.
+	page, err := rows.Query(g.Ctx.Context, expression.Key(alias.Attribute).Equal(expression.Value(id)), ddbu.QueryOpts{Index: alias.Index, Limit: 2})
 	if err != nil {
-		return "", rmerror.NewRMError(err, "failed to query group_device_mapping by alias")
+		return nil, rmerror.NewRMError(err, "failed to query group_device_mapping by alias")
 	}
-
 	if len(page.Items) == 0 {
-		return "", nil
+		return nil, nil
 	}
-
-	nodeID := page.Items[0].NodeID
-	if nodeID == "" {
-		return "", rmerror.NewRMError(nil, "node_id missing from group_device_mapping item")
+	if len(page.Items) > 1 {
+		return nil, ErrAliasNamedTwice
 	}
-	return nodeID, nil
+	row := page.Items[0]
+	if err := g.Ctx.IsAuthorized(utils.NodeGet, row.NodeID); err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
-// UpdateNodeCapability updates capability data for a node in the group_device_mapping table.
-// It appends capabilityName to the capabilities list and sets additional attributes from attributeUpdates.
-// attributeUpdates holds attribute names to SET; use JSON-compatible values (e.g. map from json.Unmarshal).
-// Keys group_id, node_id, and capabilities are ignored in attributeUpdates.
-func (g *GroupNodeDB) UpdateNodeCapability(groupID, nodeID, capabilityName string, attributeUpdates map[string]interface{}) error {
+// SetAlias copies a plugin's id onto the node's row when the row is on that plugin, so RowByAlias finds it; a node in no group, or on another transport, has nothing to copy to.
+func (g *GroupNodeDB) SetAlias(nodeID, cloudTransport, id string) error {
+	row, err := g.GetGroupNodeByNodeID(nodeID)
+	if err != nil || row == nil || row.CloudTransport != cloudTransport || row.Alias == id {
+		return err
+	}
 	if err := g.Ctx.IsAuthorized(utils.NodeEditGroups, nodeID); err != nil {
 		return err
 	}
-	if err := g.Ctx.IsAuthorized(utils.GroupEditNodes, groupID); err != nil {
+	update := expression.Set(expression.Name(transport.AliasFor(cloudTransport).Attribute), expression.Value(id))
+	cond := expression.Name("cloud_transport").Equal(expression.Value(cloudTransport))
+	if _, err := g.nodes.Update(g.Ctx.Context, g.nodes.Key(row.GroupID, nodeID), update, ddbu.WriteOpts{If: cond}); err != nil && !ddbu.IsConditionFailed(err) {
+		return rmerror.NewRMError(err, "failed to copy the plugin's id to the node's group row")
+	}
+	return nil
+}
+
+// SetTransportDetails stores a plugin's details for one of the node's transports on its row, which GET groups returns verbatim; a node in no group, or a row not listing that transport, is left alone.
+func (g *GroupNodeDB) SetTransportDetails(nodeID, name string, details map[string]interface{}) error {
+	row, err := g.GetGroupNodeByNodeID(nodeID)
+	if err != nil || row == nil || !slices.Contains(row.Transports, name) {
 		return err
 	}
-
-	emptyList := &types.AttributeValueMemberL{Value: []types.AttributeValue{}}
-	capNameList := &types.AttributeValueMemberL{Value: []types.AttributeValue{&types.AttributeValueMemberS{Value: capabilityName}}}
-	updateExpr := expression.Set(
-		expression.Name("capabilities"),
-		expression.ListAppend(
-			expression.IfNotExists(expression.Name("capabilities"), expression.Value(emptyList)),
-			expression.Value(capNameList),
-		),
-	)
-
-	for attrName, val := range attributeUpdates {
-		av, err := attributevalue.Marshal(val)
-		if err != nil {
-			return rmerror.NewRMError(err, fmt.Sprintf("failed to marshal attribute %q", attrName))
-		}
-		updateExpr = updateExpr.Set(expression.Name(attrName), expression.Value(av))
+	if err := g.Ctx.IsAuthorized(utils.NodeEditGroups, nodeID); err != nil {
+		return err
 	}
-
-	if _, err := g.nodes.Update(g.Ctx.Context, g.nodes.Key(groupID, nodeID), updateExpr); err != nil {
-		return rmerror.NewRMError(err, "failed to update node capability in DynamoDB")
+	all := maps.Clone(row.TransportDetails)
+	if all == nil {
+		all = map[string]map[string]interface{}{}
 	}
+	all[name] = details
+	update := expression.Set(expression.Name("transport_details"), expression.Value(all))
+	// Only the row just read: a node that left the group meanwhile must not get its row back.
+	cond := expression.Name("node_id").AttributeExists()
+	if _, err := g.nodes.Update(g.Ctx.Context, g.nodes.Key(row.GroupID, nodeID), update, ddbu.WriteOpts{If: cond}); err != nil && !ddbu.IsConditionFailed(err) {
+		return rmerror.NewRMError(err, "failed to store the plugin's transport details on the node's group row")
+	}
+	return nil
+}
 
+// RemoveAlias drops a plugin's id from the node's row when the row still names it.
+func (g *GroupNodeDB) RemoveAlias(nodeID, id string) error {
+	row, err := g.GetGroupNodeByNodeID(nodeID)
+	if err != nil || row == nil || row.Alias != id {
+		return err
+	}
+	if err := g.Ctx.IsAuthorized(utils.NodeEditGroups, nodeID); err != nil {
+		return err
+	}
+	attribute := expression.Name(transport.AliasFor(row.CloudTransport).Attribute)
+	update := expression.Remove(attribute)
+	cond := attribute.Equal(expression.Value(id))
+	if _, err := g.nodes.Update(g.Ctx.Context, g.nodes.Key(row.GroupID, nodeID), update, ddbu.WriteOpts{If: cond}); err != nil && !ddbu.IsConditionFailed(err) {
+		return rmerror.NewRMError(err, "failed to clear the plugin's id on the node's group row")
+	}
 	return nil
 }

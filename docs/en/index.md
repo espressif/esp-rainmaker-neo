@@ -74,6 +74,7 @@ specs/timeseries
 specs/s3-device-file-storage
 specs/kvs-camera-streaming
 specs/controller
+specs/sidewalk
 ```
 
 ```{toctree}
@@ -216,7 +217,9 @@ behind that overview:
 ## Node Control
 
 - [Node Parameters & Messaging](specs/node_params_messaging.md) — device↔cloud
-  messaging: shadow vs. `to_cloud`/`from_cloud` vs. indexed params.
+  messaging: shadow vs. `to_cloud`/`from_cloud` vs. indexed params, and the
+  transports that reach a node with no MQTT session: the `Transport` interface,
+  the built-ins and the modules, with their layering and lifecycle hooks.
 - [Bridge](specs/bridge.md) — bridged children behind a bridge node: the topic
   rewrites that let a child speak through its parent, and the lifecycle that
   keeps the two in step.
@@ -240,6 +243,9 @@ behind that overview:
   storage in S3.
 - [Camera Streaming](specs/kvs-camera-streaming.md) — Kinesis Video Streams
   camera streaming.
+- [Amazon Sidewalk](specs/sidewalk.md) — Sidewalk support as a plugin transport:
+  setup through the phone app, a cloud-written shadow, and to-node messages encoded for a
+  19-byte radio.
 - [Controller](specs/controller.md) — a node that reads and controls the other
   nodes in its group, with no user credentials on the device.
 

@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	mcpserver "mcp-server"
 
 	scopepkg "github.com/espressif/esp-rainmaker-neo/src/espuser/scope"

@@ -50,20 +50,23 @@ func HandleNodeDataReset(ctx context.Context, event node.NodeDataResetEvent) err
 	}
 
 	// Delete node services (triggers, schedules, timeseries) for each node in parallel.
-	_, _, err := parallel.ProcessParallel(rmngCtx, event.NodeIDs, func(nodeID string) error {
+	_, failed, _, err := parallel.ProcessParallel(rmngCtx, event.NodeIDs, func(_ context.Context, nodeID string) (struct{}, error) {
 		for name, svc := range service.Registry().GetAllNodeServices() {
 			if name == "config" {
 				continue
 			}
 			if err := svc.Delete(rmngCtx, nodeID); err != nil {
-				rlog.Warn(rmngCtx).Err(err).Str("nodeID", nodeID).Str("service", name).Msg("failed to delete node service data")
+				rlog.Error(rmngCtx).Err(err).Str("nodeID", nodeID).Str("service", name).Msg("failed to delete node service data")
 			}
 		}
 
-		return nil
+		return struct{}{}, nil
 	})
+	if ctx.Err() != nil {
+		return rmerror.NewRMError(err, "ran out of time deleting node service data")
+	}
 	if err != nil {
-		return err
+		rlog.Error(rmngCtx).Err(err).Strs("nodeIDs", failed).Msg("failed to delete node service data")
 	}
 
 	// Automations are group-scoped, so the whole batch is cleaned in one pass rather than inside the fan-out above — concurrent per-node writes to one shared automation would overwrite each other's target removal. Group deletion is not handled here either: group.DeleteGroup wipes the group's automations synchronously, since a deletable group may have no node removals to ride along with.

@@ -377,11 +377,25 @@ def test_group_scoped_assume_role_for_shared_subgroup_member(test_user1, test_us
         group_api.delete_group(group_id, warn_error=True)
 
 
+def test_unscoped_assume_role_covers_five_groups(test_user1):
+    """docs/en/specs/limits.md promises five groups in one session, and only STS can say whether their policy fits."""
+    group_api = Group(test_user1)
+    group_ids = []
+    try:
+        for i in range(5):
+            group_ids.append(group_api.create_group(f"unscoped-assume-role-{i}"))
+
+        assert test_user1.assume_role() is not None, "STS refused the session policy of five groups"
+    finally:
+        for group_id in group_ids:
+            group_api.delete_group(group_id, warn_error=True)
+
+
 def test_group_scoped_assume_role_past_the_unscoped_ceiling(test_user1):
     """The scoped route still issues credentials once the unscoped one cannot.
 
     /v1/assumed-roles encodes every accessible group into one 2048-char STS
-    session policy and fails as a whole beyond roughly four groups; the scoped
+    session policy and fails as a whole beyond five groups; the scoped
     route encodes one group, so it keeps working.
     """
     group_api = Group(test_user1)

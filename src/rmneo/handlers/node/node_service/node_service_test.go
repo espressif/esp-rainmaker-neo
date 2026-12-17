@@ -7,8 +7,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	dynamodb_types "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
+	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
@@ -42,6 +51,44 @@ var _ = Describe("NodeService", func() {
 		groupID    string
 	)
 
+	lightConfig := map[string]interface{}{
+		"devices": []interface{}{map[string]interface{}{
+			"id": "Light",
+			"params": []interface{}{
+				map[string]interface{}{"id": "Power", "type": "esp.param.power", "data_type": "bool"},
+				map[string]interface{}{"id": "Name", "type": "esp.param.name", "data_type": "string"},
+			},
+		}},
+		"services": []interface{}{map[string]interface{}{
+			"id":     "Time",
+			"params": []interface{}{map[string]interface{}{"id": "TZ", "type": "esp.param.tz", "data_type": "string"}},
+		}},
+		"info": map[string]interface{}{"fw_version": "1.0"},
+	}
+	storedConfigOf := func(nodeID string) interface{} {
+		details, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).GetNodeDetails(nodeID)
+		Expect(err).To(BeNil())
+		if details == nil {
+			return nil
+		}
+		data, err := details.GetServiceData("config")
+		Expect(err).To(BeNil())
+		return data
+	}
+	storedConfig := func() interface{} { return storedConfigOf(testNodeID) }
+	// swapDynamoDB routes DynamoDB calls through wrap until the spec ends.
+	swapDynamoDB := func(wrap func(awscommon.DynamoDBClientInterface) awscommon.DynamoDBClientInterface) {
+		original := awscommon.GetDynamoDBClient()
+		awscommon.SetDynamoDBClient(wrap(original))
+		DeferCleanup(func() { awscommon.SetDynamoDBClient(original) })
+	}
+	// seedPluginNodeIn places a plugin node: its record typed, its row in the group.
+	seedPluginNodeIn := func(group, nodeID, transport string) {
+		sysCtx := rmngctx.NewRmngContext(utils.NewSystemActor())
+		Expect(node_details_db.NewNodeDetailsDB(sysCtx).ClaimForCloudTransportAsRead(nodeID, transport, nil)).To(Succeed())
+		Expect(group_node_db.NewGroupNodeDB(sysCtx).AddNode(group, nodeID, group_node_db.PluginNode(transport, false), nil)).To(Succeed())
+	}
+
 	BeforeEach(func() {
 		// Initialize service registry and register services
 		service.Initialize()
@@ -50,6 +97,7 @@ var _ = Describe("NodeService", func() {
 
 		// Setup test environment
 		test_utils.TestSetup()
+		DeferCleanup(test_utils.UseTransports(test_utils.FakeTransport{NoFromCloud: true, UserWrites: transport.UserDirectWrite{Config: true, Params: true}, Subscribed: []transport.Hook{transport.HookNodeConfigUploaded}}))
 
 		testNodeID = "test-node-id"
 		groupID = "test-group-id"
@@ -85,7 +133,7 @@ var _ = Describe("NodeService", func() {
 			SubGroupID: "NONE",
 		}
 		groupDB := group_db.NewGroupDB(rmngctx.NewRmngContext(testUser))
-		err := groupDB.CreateGroup(groupID, groupData.GroupName)
+		err := groupDB.CreateGroupWithCapabilities(groupID, groupData.GroupName, nil, nil)
 		Expect(err).To(BeNil())
 
 		// Map user to group
@@ -114,7 +162,7 @@ var _ = Describe("NodeService", func() {
 		// Store test data
 		rmngCtx := rmngctx.NewRmngContext(testUser)
 		nodeDetailsDB := node_details_db.NewNodeDetailsDB(rmngCtx)
-		err := nodeDetailsDB.UpdateServiceDataWithVersion(testNodeID, "schedule", scheduleData)
+		_, err := nodeDetailsDB.UpdateServiceDataWithVersion(testNodeID, "schedule", scheduleData)
 		Expect(err).To(BeNil())
 
 		// Make request
@@ -152,7 +200,7 @@ var _ = Describe("NodeService", func() {
 
 		BeforeEach(func() {
 			test_utils.ManuallyAddNodeToGroup(testCtx, groupID, controllerID)
-			Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(testUser)).UpdateServiceDataWithVersion(testNodeID, "schedule", map[string]interface{}{"schedule": map[string]interface{}{}})).To(Succeed())
+			Expect(node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(testUser)).UpdateServiceDataWithVersion(testNodeID, "schedule", map[string]interface{}{"schedule": map[string]interface{}{}})).Error().To(Succeed())
 
 			deviceRequest = request
 			deviceRequest.RequestContext.Identity = test_utils.DeviceIdentity(controllerID)
@@ -169,7 +217,7 @@ var _ = Describe("NodeService", func() {
 			mover.SetAllow(utils.NodeEditGroups, controllerID)
 			mover.SetAllow(utils.GroupEditNodes, "another-group-id")
 			mover.SetAllow(utils.NodeGet, controllerID)
-			_, err := group.AddNode(mover, "another-group-id", controllerID, nil)
+			_, err := group.AddNode(mover, "another-group-id", controllerID, group_node_db.MQTTNode)
 			Expect(err).To(BeNil())
 
 			response, err := HandleRequest(testCtx, deviceRequest)
@@ -322,7 +370,7 @@ var _ = Describe("NodeService", func() {
 		})
 
 		It("returns 200 when writing config for a pure Matter node", func() {
-			test_utils.ManuallyAddNodeToGroupWithCapabilities(testCtx, groupID, testNodeID, group.MatterCapabilityName)
+			test_utils.ManuallyAddLegacyNodeToGroup(testCtx, groupID, testNodeID, transport.TransportMatter)
 
 			response, err := HandleRequest(testCtx, putConfigRequest)
 			Expect(err).To(BeNil())
@@ -330,11 +378,158 @@ var _ = Describe("NodeService", func() {
 		})
 
 		It("returns 403 for a RainMaker (non-pure-matter) node", func() {
-			test_utils.ManuallyAddNodeToGroupWithCapabilities(testCtx, groupID, testNodeID, group.NodeCapabilityRMNG)
+			test_utils.ManuallyAddLegacyNodeToGroup(testCtx, groupID, testNodeID, "rmng")
 
 			response, err := HandleRequest(testCtx, putConfigRequest)
 			Expect(err).To(BeNil())
 			Expect(response.StatusCode).To(Equal(http.StatusForbidden))
 		})
+
+		It("gates on the node's row in the caller's group, not on the by-node-id index", func() {
+			test_utils.ManuallyAddLegacyNodeToGroup(testCtx, groupID, testNodeID, transport.TransportMatter)
+			db := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+			db.ProfileReset()
+			index := &nodeIndexQueries{}
+			swapDynamoDB(func(client awscommon.DynamoDBClientInterface) awscommon.DynamoDBClientInterface {
+				index.DynamoDBClientInterface = client
+				return index
+			})
+
+			response, err := HandleRequest(testCtx, putConfigRequest)
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+			Expect(storedConfig()).NotTo(BeNil())
+			Expect(index.count).To(BeZero())
+			Expect(db.ProfileGet().Accesses[group_node_db.GroupDeviceMappingTable].ReadCount).To(Equal(1), "the access check's read of the node's row")
+		})
+
+		It("refuses a node the listing still shows once its row has left the group, storing nothing", func() {
+			test_utils.ManuallyAddLegacyNodeToGroup(testCtx, groupID, testNodeID, transport.TransportMatter)
+			swapDynamoDB(func(client awscommon.DynamoDBClientInterface) awscommon.DynamoDBClientInterface {
+				return rowGone{DynamoDBClientInterface: client}
+			})
+
+			response, err := HandleRequest(testCtx, putConfigRequest)
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusForbidden), response.Body)
+			Expect(storedConfig()).To(BeNil())
+		})
+
+		Context("for a plugin node", func() {
+			var lambdaMock *mock.LambdaMock
+
+			putLightConfig := func() events.APIGatewayProxyResponse {
+				raw, err := json.Marshal(lightConfig)
+				Expect(err).To(BeNil())
+				putConfigRequest.Body = string(raw)
+				response, err := HandleRequest(testCtx, putConfigRequest)
+				Expect(err).To(BeNil())
+				return response
+			}
+
+			BeforeEach(func() {
+				lambdaMock = awscommon.GetLambdaClient().(*mock.LambdaMock)
+				lambdaMock.InvokeCalls = nil
+			})
+
+			It("returns 403 for a plugin node of another group, storing nothing", func() {
+				otherGroupID, otherNodeID := "other-group-id", "node-in-other-group"
+				seedPluginNodeIn(otherGroupID, otherNodeID, "fake")
+				putConfigRequest.PathParameters["nodeId"] = otherNodeID
+
+				response := putLightConfig()
+				Expect(response.StatusCode).To(Equal(http.StatusForbidden), response.Body)
+				Expect(storedConfigOf(otherNodeID)).To(BeNil())
+			})
+
+			Context("in the caller's group", func() {
+				BeforeEach(func() { seedPluginNodeIn(groupID, testNodeID, "fake") })
+
+				It("stores the body exactly as sent and fires the hook", func() {
+					db := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+					db.ProfileReset()
+
+					response := putLightConfig()
+					Expect(response.StatusCode).To(Equal(http.StatusOK), response.Body)
+					profile := db.ProfileGet()
+					Expect(profile.Accesses[group_node_db.GroupDeviceMappingTable].ReadCount).To(Equal(1), "the access check's read of the node's row")
+					Expect(profile.Accesses[node_details_db.NodeDetailsTable].ReadCount).To(BeZero())
+					Expect(storedConfig()).To(Equal(lightConfig))
+					Expect(lambdaMock.InvokeCalls).To(HaveLen(1))
+				})
+
+				DescribeTable("returns 403 and stores nothing for a member who is not the group's primary user",
+					func(accessType utils.GroupAccessType) {
+						member, _ := test_utils.SetupTestUser(testCtx, "member-user-id", "member@example.com")
+						member.Permissions.SetAllow(utils.NodeGet.String(), testNodeID)
+						member.Permissions.SetAllow(utils.NodePutConfig.String(), testNodeID)
+						_, err := awscommon.GetDynamoDBClient().PutItem(testCtx, &dynamodb.PutItemInput{
+							TableName: aws.String(user_group_db.UserGroupMappingTable),
+							Item: map[string]dynamodb_types.AttributeValue{
+								"user_id":     &dynamodb_types.AttributeValueMemberS{Value: member.GetID()},
+								"group_id":    &dynamodb_types.AttributeValueMemberS{Value: groupID},
+								"access_type": &dynamodb_types.AttributeValueMemberS{Value: string(accessType)},
+							},
+						})
+						Expect(err).To(BeNil())
+						memberCtx := rmngctx.NewRmngContext(member)
+						row, err := group.GetUserNodeAccess(memberCtx, groupID, testNodeID)
+						Expect(err).To(BeNil())
+
+						response := utils.APIErrorRespJSON(config.NewConfigService().Put(memberCtx, testNodeID, lightConfig, row))
+						Expect(response.StatusCode).To(Equal(http.StatusForbidden))
+						Expect(response.Body).To(ContainSubstring("Only the group's primary user can write this node's config"))
+						Expect(storedConfig()).To(BeNil())
+					},
+					Entry("secondary user of the whole group", utils.GroupSecondaryAccess),
+				)
+
+				It("returns 500 with the config stored when the hook cannot be invoked, so the app repeats the PUT", func() {
+					lambdaMock.InvokeError = errors.New("TooManyRequestsException")
+					DeferCleanup(func() { lambdaMock.InvokeError = nil })
+
+					response := putLightConfig()
+					Expect(response.StatusCode).To(Equal(http.StatusInternalServerError), response.Body)
+					Expect(storedConfig()).To(Equal(lightConfig))
+				})
+			})
+		})
+	})
+
+	It("serves no PUT .../params", func() {
+		putParamsRequest := request
+		putParamsRequest.HTTPMethod = "PUT"
+		putParamsRequest.PathParameters["serviceName"] = "params"
+		putParamsRequest.Body = `{"Light": {"Power": false}}`
+		response, err := HandleRequest(testCtx, putParamsRequest)
+		Expect(err).To(BeNil())
+		Expect(response.StatusCode).NotTo(Equal(http.StatusOK), response.Body)
+		Expect(awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock).Shadows[testNodeID]).To(BeEmpty())
 	})
 })
+
+// nodeIndexQueries counts the Queries on the group rows' by-node-id index and answers each with no items, as an index that has not caught up with an association.
+type nodeIndexQueries struct {
+	awscommon.DynamoDBClientInterface
+	count int
+}
+
+func (n *nodeIndexQueries) Query(ctx context.Context, params *dynamodb.QueryInput, optFns ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	if aws.ToString(params.IndexName) == group_node_db.GroupDeviceMappingByNodeIDIndex {
+		n.count++
+		return &dynamodb.QueryOutput{}, nil
+	}
+	return n.DynamoDBClientInterface.Query(ctx, params, optFns...)
+}
+
+// rowGone answers every consistent GetItem on the group rows with no item, as after the node moved out while the group's listing still showed it.
+type rowGone struct {
+	awscommon.DynamoDBClientInterface
+}
+
+func (r rowGone) GetItem(ctx context.Context, params *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	if aws.ToString(params.TableName) == group_node_db.GroupDeviceMappingTable {
+		return &dynamodb.GetItemOutput{}, nil
+	}
+	return r.DynamoDBClientInterface.GetItem(ctx, params, optFns...)
+}

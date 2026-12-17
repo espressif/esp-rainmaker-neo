@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 
+	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
+
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
 
@@ -46,7 +48,7 @@ func handleTimeseriesIngest(ctx context.Context, event TimeseriesIngestEvent) er
 	}
 
 	rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())
-	return timeseries.NewTimeseriesService().Put(rmngCtx, event.NodeID, payload)
+	return timeseries.NewTimeseriesService().Put(rmngCtx, event.NodeID, payload, nil)
 }
 
 // handle accepts both the direct IoT-rule payload and an SQS event so the
@@ -67,7 +69,7 @@ func handle(ctx context.Context, raw json.RawMessage) (interface{}, error) {
 	return nil, handleTimeseriesIngest(ctx, event)
 }
 
-// handleSQSBatch processes each MQTT batch report independently and returns
+// handleSQSBatch processes each MQTT timeseries batch independently and returns
 // partial failures so Lambda retries only the failed SQS messages.
 func handleSQSBatch(ctx context.Context, sqsEvent events.SQSEvent) (events.SQSEventResponse, error) {
 	var failures []events.SQSBatchItemFailure
