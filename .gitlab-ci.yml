@@ -177,6 +177,20 @@ license_headers:
       "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
 
 # -------------------------
+# Diagram gate. Blocking: fails when a docs/diagrams/*.mmd source changed and its SVG,
+# which ARCHITECTURE.md shows, was not rendered again with `make diagrams`.
+# -------------------------
+diagrams_in_sync:
+  stage: lint
+  image: $CI_REGISTRY_IMAGE/rmng:go1.26.12_node24
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - python3 scripts/render_architecture_diagrams.py --check
+
+# -------------------------
 # Commit-message gate. Blocking: a Co-authored-by trailer for anyone outside @espressif.com
 # fails the pipeline. Same range as license_headers, so it sees exactly the MR's commits.
 # -------------------------

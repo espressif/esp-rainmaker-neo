@@ -1,0 +1,27 @@
+flowchart LR
+    APP["Apps and CLI"]
+    MCPC["MCP clients"]
+    VA["Voice assistants<br/>Alexa, Google Home, SmartThings"]
+    ADM["Admin dashboard"]
+    APIGW["API Gateway"]
+    L["Lambda functions"]
+    FG["ECS Fargate<br/>bulk Node registration"]
+    DDB[("DynamoDB")]
+    IOT["AWS IoT Core<br/>publish, shadow update"]
+    S3["S3<br/>files"]
+    KMS["KMS<br/>claim CA"]
+    WEB["S3 and CloudFront<br/>dashboard assets"]
+    AWS["AWS services, called directly<br/>IoT, Lambda, S3, SNS, SES, Cognito, CloudFormation"]
+    APP -->|HTTPS| APIGW
+    MCPC -->|HTTPS| APIGW
+    ADM -->|HTTPS| APIGW
+    VA -->|"Google: HTTPS"| APIGW
+    VA -->|"Alexa, SmartThings: invoke"| L
+    ADM -->|loads from| WEB
+    ADM -->|"AWS SDK, admin credentials"| AWS
+    APIGW -->|invokes| L
+    L --> DDB
+    L --> IOT
+    L --> S3
+    L --> KMS
+    L -->|starts| FG

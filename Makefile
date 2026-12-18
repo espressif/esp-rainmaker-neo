@@ -469,8 +469,8 @@ itest-setup: go_build  ## Deploy the itest webhook mock and seed test data
 test-infra-destroy:  ## Destroy the itest webhook mock
 	cdk destroy --all --app "python3 cdk/apps/test_infra.py" --force
 
-plantuml:  ## Render misc/aws_resources.puml to PNG
-	plantuml -tpng misc/aws_resources.puml
+diagrams:  ## Render docs/diagrams/*.mmd to SVG for ARCHITECTURE.md (needs Node.js)
+	python3 scripts/render_architecture_diagrams.py
 
 # cdk/cdk.out is cdk.json's "output". Deploys now write per-group assemblies under
 # build/cdk/cdk.out.<group>, but a bare `cdk` invocation still lands there, and nothing
@@ -490,6 +490,6 @@ githooks:  ## Point git at .githooks so the pre-commit secret scan runs
 # `deploy-%` there did nothing. They are phony in practice because no such file is produced.
 .PHONY: all help go_build optional-build admin-dashboard-build hosted-ui-build hosted-ui-test \
 	deploy setup diff destroy synth publish outputs \
-	lint go-lint go-fmt py-lint vulncheck test py-test itest itest-setup test-infra-destroy plantuml clean githooks \
+	lint go-lint go-fmt py-lint vulncheck test py-test itest itest-setup test-infra-destroy diagrams clean githooks \
 	update-mcp-schema \
 	$(TEST_SUBMODULES:%=%-test)

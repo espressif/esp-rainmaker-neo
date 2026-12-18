@@ -53,6 +53,9 @@ The conventions this codebase is written to live in [`.claude/rules/`](.claude/r
 | [aws-rules.md](.claude/rules/aws-rules.md) | Resource naming, CDK stacks, IAM | `cdk/`, stacks, DB packages, `src/awsutils/`, `src/utils/` |
 | [api-rules.md](.claude/rules/api-rules.md) | Wire format, HTTP status codes, OpenAPI | `docs/api/` |
 | [admin-dashboard.md](dashboard/.claude/rules/admin-dashboard.md) | The admin dashboard | `dashboard/` |
+
+How the system fits together is in [ARCHITECTURE.md](ARCHITECTURE.md), and the product's terms are in [docs/GLOSSARY.md](docs/GLOSSARY.md).
+
 Two that come up in review often enough to repeat here:
 
 - **Comment the *why*, not the *what*.** Only when it is non-obvious.
