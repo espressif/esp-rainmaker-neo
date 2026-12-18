@@ -124,12 +124,14 @@ Authorization: Bearer <access_token>
 | `is_admin` | `false` | always; `false` for an ESP User token |
 | `is_super_admin` | `false` | always; `false` for an ESP User token |
 | `email` | `user@example.com` | `email` or `profile` scope |
+| `email_verified` | `true` | with `email` |
 | `phone_number` | `+15551234567` | `phone` or `profile` scope |
+| `phone_number_verified` | `true` | with `phone_number` |
 | `name` | `Jane Doe` | `profile` scope |
 | `locale` | `en-US` | `profile` scope |
 | `picture` | `https://example.com/jane.png` | `profile` scope |
 
-> A scope-gated claim appears only when the token's scope authorizes it and the account had the value when the token was minted. Contacts are verified at sign-in, so no `email_verified` / `phone_number_verified` flags are emitted.
+> A scope-gated claim appears only when the token's scope authorizes it and the account had the value when the token was minted. Contacts are verified at sign-in, so each one present comes with its `*_verified` flag set to `true`.
 
 **Errors** — this is a bearer-protected resource endpoint, so failures use the RFC 6750 `WWW-Authenticate` challenge, not the OAuth token-endpoint error body:
 

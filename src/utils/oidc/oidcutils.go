@@ -80,7 +80,7 @@ var (
 
 	SupportedScopes = []string{scopeOpenID, scopeEmail, scopeProfile, scopePhone, scopeSessions, scopeOfflineAccess}
 
-	SupportedClaims = []string{"sub", "email", "phone_number", "name", "locale", "picture", "amr", "idp"}
+	SupportedClaims = []string{"sub", "email", "email_verified", "phone_number", "phone_number_verified", "name", "locale", "picture", "amr", "idp"}
 )
 
 func IsSupportedGrant(grant string) bool { return collections.Contains(SupportedGrantTypes, grant) }

@@ -649,7 +649,7 @@ paths:
     get:
       summary: OIDC UserInfo endpoint
       description: |
-        Returns the claims carried in the presented access token: `sub`, `user_id`, `is_admin` and `is_super_admin` always; `email` with the `email` or `profile` scope; `phone_number` with the `phone` or `profile` scope; `name`, `locale` and `picture` with the `profile` scope. A `client_credentials` token is refused with `401`.
+        Returns the claims carried in the presented access token: `sub`, `user_id`, `is_admin` and `is_super_admin` always; `email` and `email_verified` with the `email` or `profile` scope; `phone_number` and `phone_number_verified` with the `phone` or `profile` scope; `name`, `locale` and `picture` with the `profile` scope. A `client_credentials` token is refused with `401`.
       tags:
         - OAuth2 / OIDC Core
       security:

@@ -130,7 +130,7 @@ token is reuse and revokes the family ([auth-flows.md](auth-flows.md#refresh-tok
 The id token is unaffected. Its audience is the client, by OpenID Connect Core definition: it
 identifies the user to the application that asked, and is not a credential for a resource server.
 
-Scope-gated profile claims (`email`, `phone_number`, `name`, `locale`, `picture`) are stamped on
+Scope-gated profile claims (`email` with `email_verified`, `phone_number` with `phone_number_verified`, `name`, `locale`, `picture`) are stamped on
 the access token as well as the id token, so the API named in `aud` receives them.
 
 ### Errors

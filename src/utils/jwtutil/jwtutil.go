@@ -80,11 +80,13 @@ const (
 )
 
 type Contact struct {
-	Email       string `json:"email,omitempty"`
-	PhoneNumber string `json:"phone_number,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Locale      string `json:"locale,omitempty"`
-	Picture     string `json:"picture,omitempty"`
+	Email               string `json:"email,omitempty"`
+	EmailVerified       bool   `json:"email_verified,omitempty"`
+	PhoneNumber         string `json:"phone_number,omitempty"`
+	PhoneNumberVerified bool   `json:"phone_number_verified,omitempty"`
+	Name                string `json:"name,omitempty"`
+	Locale              string `json:"locale,omitempty"`
+	Picture             string `json:"picture,omitempty"`
 }
 
 // UserClaims are the claims a user's tokens carry beyond the registered ones; each json tag is the claim's name, and a zero field is left out.

@@ -69,9 +69,11 @@ var _ = Describe("OIDC userinfo endpoint", func() {
 		contact := jwtutil.Contact{}
 		if strings.Contains(scope, "email") || strings.Contains(scope, "profile") {
 			contact.Email = email
+			contact.EmailVerified = email != ""
 		}
 		if strings.Contains(scope, "phone") || strings.Contains(scope, "profile") {
 			contact.PhoneNumber = phone
+			contact.PhoneNumberVerified = phone != ""
 		}
 		minter := jwtutil.NewMinter(backend.Issuer, backend.SigningKey, oidc.SigningKeyID)
 		token, err := minter.AccessToken(userID, testClientID, scope, "https://api.example.com", jwtutil.UserClaims{Contact: contact})
@@ -88,7 +90,9 @@ var _ = Describe("OIDC userinfo endpoint", func() {
 		body := decodeBody[map[string]any](resp)
 		Expect(body["sub"]).To(Equal("user-123"))
 		Expect(body["email"]).To(Equal("a@example.com"))
+		Expect(body["email_verified"]).To(BeTrue())
 		Expect(body["phone_number"]).To(Equal("+15551230000"))
+		Expect(body["phone_number_verified"]).To(BeTrue())
 	})
 
 	It("omits email when email scope is absent (negative, scope-gated)", func() {
