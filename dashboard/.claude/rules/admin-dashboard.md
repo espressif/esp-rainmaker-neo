@@ -150,6 +150,10 @@ The `{ labelKey, fallback }` pair is the standard shape — see `src/config/side
 
 ## Best Practices
 
+### AWS SDK or a backend API
+- Use the AWS SDK from `src/aws/services/` directly by adding permissions to the admin's role.
+- Add a backend API instead only when the operation is complex or spans several tables or services, so its logic and rollback stay in the backend.
+
 ### Component Design
 - Keep components small and focused. A component should not exceed 300 lines.
 - Extract reusable logic into custom hooks
@@ -176,6 +180,11 @@ The `{ labelKey, fallback }` pair is the standard shape — see `src/config/side
 - Use `ErrorBoundary` for component error boundaries
 - Handle errors gracefully with user-friendly messages
 - Use i18next for error messages
+
+### Minimal UI
+- Keep the UI minimal: no step, control, label or section the task does not need.
+- Add no explanatory text where the screen already makes the action clear.
+- Put extra detail behind a small info icon (`InfoIcon` from `lucide-react`) that opens a `Tooltip` from `@espressif/dashboard-ui-components`, not in a paragraph on the page. The icon's button carries an `aria-label`.
 
 ### Accessibility
 - Use semantic HTML elements
@@ -221,23 +230,16 @@ const userDevices = data?.devices;
 
 ## Promise Safety
 
-`eslint.config.js` enables type-aware promise rules (`no-floating-promises`,
-`no-misused-promises`). `npm run lint` runs at `--max-warnings 0`, so these gate
-CI. Four conventions cover every case in the app — follow them and the rules
-never fire.
+`eslint.config.js` enables type-aware promise rules (`no-floating-promises`, `no-misused-promises`). `npm run lint` runs at `--max-warnings 0`, so these gate CI. Four conventions cover every case in the app — follow them and the rules never fire.
 
-**1. `navigate()` is fire-and-forget — mark it `void`.** TanStack's `navigate`
-returns a promise that resolves when the transition settles; nothing awaits it.
+**1. `navigate()` is fire-and-forget — mark it `void`.** TanStack's `navigate` returns a promise that resolves when the transition settles; nothing awaits it.
 
 ```tsx
 void navigate({ to: "/home/ota/jobs" });                       // statement
 onRowClick={(row) => void navigate({ to: "...", params })}     // concise arrow body
 ```
 
-**2. `invalidateQueries` in a mutation's `onSuccess` — `return` it.** Returning
-the promise keeps the mutation `isPending` until the refetch settles, so submit
-buttons stay in their loading state until the list actually shows fresh data.
-This removes the stale-data flash; do not `void` it.
+**2. `invalidateQueries` in a mutation's `onSuccess` — `return` it.** Returning the promise keeps the mutation `isPending` until the refetch settles, so submit buttons stay in their loading state until the list actually shows fresh data. This removes the stale-data flash; do not `void` it.
 
 ```ts
 onSuccess: () => {
@@ -245,27 +247,17 @@ onSuccess: () => {
 },
 ```
 
-Exception: a fire-and-forget invalidation (inside a `setTimeout`, or any
-void-returning callback) takes `void` — returning a promise there would just
-trade one rule violation for the other.
+Exception: a fire-and-forget invalidation (inside a `setTimeout`, or any void-returning callback) takes `void` — returning a promise there would just trade one rule violation for the other.
 
-**3. A form's `submit` must return `void`, not a promise.** `handleSubmit(fn)`
-returns `(e?) => Promise<void>`; passing it straight to `<form onSubmit>` drops
-any rejection escaping `fn`. Wrap with
-[`voidFormSubmit`](../../src/lib/void-form-submit.ts) — inside the `use-*-form`
-hook when there is one, so the form component needs no wrapper of its own:
+**3. A form's `submit` must return `void`, not a promise.** `handleSubmit(fn)` returns `(e?) => Promise<void>`; passing it straight to `<form onSubmit>` drops any rejection escaping `fn`. Wrap with [`voidFormSubmit`](../../src/lib/void-form-submit.ts) — inside the `use-*-form` hook when there is one, so the form component needs no wrapper of its own:
 
 ```ts
 const submit = voidFormSubmit(form.handleSubmit((values) => { /* ... */ }));
 ```
 
-For a form nested inside another form's React tree, use
-`isolateNestedFormSubmit` instead — it voids the promise *and* stops the event
-reaching the ancestor form.
+For a form nested inside another form's React tree, use `isolateNestedFormSubmit` instead — it voids the promise *and* stops the event reaching the ancestor form.
 
-**4. Async handlers in `void`-typed props get wrapped at the call site.** Never
-widen a library prop to accept `Promise<void>` — that pushes the unhandled
-rejection into the component.
+**4. Async handlers in `void`-typed props get wrapped at the call site.** Never widen a library prop to accept `Promise<void>` — that pushes the unhandled rejection into the component.
 
 ```tsx
 onClick={() => void handleCopyJson()}                    // bare async reference
@@ -274,10 +266,7 @@ onFilesChange={(files) => void handleFileChange(files)}  // keep the arguments
 
 ### Route params
 
-Routes are built at runtime from `routesConfig`, so `useParams` cannot be typed
-from a static route tree. Use
-[`useRouteParams`](../../src/lib/navigation/use-route-params.ts) — never
-`useParams({ strict: false }) as { … }` in a page:
+Routes are built at runtime from `routesConfig`, so `useParams` cannot be typed from a static route tree. Use [`useRouteParams`](../../src/lib/navigation/use-route-params.ts) — never `useParams({ strict: false }) as { … }` in a page:
 
 ```ts
 const { groupName } = useRouteParams<{ groupName?: string }>();

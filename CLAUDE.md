@@ -8,4 +8,4 @@ The dashboard has its own rules at [dashboard/.claude/rules/](dashboard/.claude/
 
 ## Conflict resolution
 
-If a rule in one file conflicts with another, the more specific rule wins (`go-rules.md` over `backend.md` for `.go` files; `aws-rules.md` over `backend.md` for CDK code).
+Where existing code breaks a rule, follow the rule, not the code. If a rule in one file conflicts with another, the more specific rule wins (`go-rules.md` over `backend.md` for `.go` files and where Go code lives; `aws-rules.md` over `backend.md` for CDK code).

@@ -43,6 +43,16 @@ See [BUILD.md](BUILD.md) for the rest of the setup.
 
 The conventions this codebase is written to live in [`.claude/rules/`](.claude/rules/) and apply to human and AI-assisted contributions alike:
 
+| Rule file | Covers | Applies to |
+|---|---|---|
+| [code-quality.md](.claude/rules/code-quality.md) | Simplicity, reuse, smallest change, readable code, comments | Everything |
+| [git-flow.md](.claude/rules/git-flow.md) | Branches, commits, pull requests, what must not be committed | Everything |
+| [assistant-behaviour.md](.claude/rules/assistant-behaviour.md) | How an AI assistant communicates | AI assistants |
+| [backend.md](.claude/rules/backend.md) | Architecture, testing, compatibility, lifecycle, cost | `src/`, `test/`, `cli/` |
+| [go-rules.md](.claude/rules/go-rules.md) | Helpers, layers, errors and logging, DynamoDB access, RBAC | Go files |
+| [aws-rules.md](.claude/rules/aws-rules.md) | Resource naming, CDK stacks, IAM | `cdk/`, stacks, DB packages, `src/awsutils/`, `src/utils/` |
+| [api-rules.md](.claude/rules/api-rules.md) | Wire format, HTTP status codes, OpenAPI | `docs/api/` |
+| [admin-dashboard.md](dashboard/.claude/rules/admin-dashboard.md) | The admin dashboard | `dashboard/` |
 Two that come up in review often enough to repeat here:
 
 - **Comment the *why*, not the *what*.** Only when it is non-obvious.

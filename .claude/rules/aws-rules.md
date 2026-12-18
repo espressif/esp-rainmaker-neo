@@ -57,13 +57,24 @@ Opt into S3 Account-Regional Namespace via [`create_s3_bucket`](../../cdk/utils/
 ### SSM paths
 Kebab path segments under family roots: `/rmng/base/...`, `/espuser/base/...`, `/rmng-alexa/...`. No region in the path — SSM is regional.
 
+### Stackfile
+- A new stack is listed in `cdk/Stackfile.yaml` under the group it belongs to. A new group sets `mandatory: true` only when the core platform cannot work without it; an optional group such as assisted claiming (`claim`) is `false`.
+- Stacks with no `depends_on` path between them deploy in parallel. A stack that uses anything another stack creates (an SSM parameter, a CloudFormation export, a role, an IoT rule target) lists that stack under `depends_on`.
+
+### Cloud installer
+A change deploys both with `make deploy` and through the cloud installer:
+- The `CDK_PUBLISH=true` synth reads no deployed state (no `rmng-outputs.json`, no SSM or AWS calls); deployment values come in as stack parameters or are read from SSM at run time.
+- A stack deployed to several regions puts `${APP_REGION}` in its name.
+- A new stack parameter has a default, a `Stackfile.yaml` entry, or is an SSM-typed parameter with a default.
+- No Docker image assets: Lambda code ships as zip or file assets.
+
 ### Glossary terms (canonical spellings)
 See [docs/GLOSSARY.md](../../docs/GLOSSARY.md).
 
 ## CDK Resource Creation
 
-### Layout and imports
-The CDK entry points live in `cdk/apps/` (one per `--stack-group`: `rmng`, `espuser`, `claim`, `alexa`, plus `test_infra`), and the shared helper library in `cdk/utils/`. Each app's first statement is `import _bootstrap`, which puts the repo root, `cdk/utils`, the `src/esp-cloud-common/cdk_go` submodule and the add-on parent dir on `sys.path`. Because `cdk/utils` is on the path, helpers are imported by bare module name — `from app_common import ...`, `from arn_utils import ...` — from anywhere in the tree; do **not** write `from cdk.libs.app_common import ...`. Keeping these import names stable is what lets the separately-distributed `addon_modules/` packages consume the library unchanged.
+### Layers
+The CDK entry points live in `cdk/apps/` (one per `--stack-group`), and the shared helper library in `cdk/utils/`. Each app's first statement is `import _bootstrap`, which puts the repo root, `cdk/utils`, the `src/esp-cloud-common/cdk_go` submodule and the add-on parent dir on `sys.path`. Do **not** write `from cdk.libs.app_common import ...`. Keeping these import names stable is what lets the separately-distributed `addon_modules/` packages consume the library unchanged.
 
 - Create reusable functions with standard defaults in [app_common.py](../../cdk/utils/app_common.py) for resources — always prefer extending `app_common.py` over duplicating CDK boilerplate across stacks
 - Use high level constructs for resources wherever possible
@@ -71,6 +82,9 @@ The CDK entry points live in `cdk/apps/` (one per `--stack-group`: `rmng`, `espu
 - Add stateless resources like Compute, API, etc. in the corresponding `core.py` files. Services: Lambda, Container services, API resources, SNS Topics, SQS Queues, CloudWatch Log Group, Step functions, CloudWatch Alarms. These abstractions will need to be further added to <stackname>-core_stack.py
 - Add lambdas to a folder and have a **dedicated `stack.py` per lambda**. The main file should be called <lambda_name>_main.go. The corresponding unit test file should be called <lambda_name>_main_test.go.
 - Multiple lambdas can be clubbed logically in a single folder with it's base.py and core.py files.
+- Add a pytest unit test in `test/unittest/` (`make py-test`) for new or changed CDK logic, such as a helper in `cdk/utils/`, some inline python lambda or a value a stack computes.
+- Store an SSM parameter as `SecureString` only when it is a secret.
+- An IoT rule that feeds a Lambda goes through `setup_sqs_lambda_infra`. A handler behind `report_batch_item_failures=True` returns `BatchItemFailures` for exactly the records that failed, and is safe to run twice on one record.
 
 ### Stable logical IDs and "Resource already exists"
 
@@ -115,7 +129,7 @@ A row lands here when ANY of:
 | `AWS::S3::BucketPolicy` | aux L1 of L2 | `bucket.grant_*()` / `add_to_resource_policy()` / OAC wiring; also auto-created by `auto_delete_objects=True` | per-bucket (one policy per bucket; `PutBucketPolicy` idempotent) | **Silent deletion.** Put-then-Delete asymmetry: Create-new overwrites, Delete-old fires `DeleteBucketPolicy` → bucket loses its policy → OAC / cross-account producers break silently | pinned inside `create_s3_bucket`; where an OAC creates it lazily (after the helper has already looked for it), pinned at the callsite after the distribution — `admin_dashboard_stack.py`, `app_assets.py` | none |
 | `AWS::SQS::QueuePolicy` | aux L1 of L2 | `queue.add_to_resource_policy(...)` | per-queue (`SetQueueAttributes` idempotent) | **Silent deletion.** Create-new sets the Policy attribute; Delete-old clears it → cross-account SNS/event-source loses publish access silently | pinned inline at its callsite | none |
 | `AWS::Cognito::IdentityPoolRoleAttachment` | L1 | `cognito.CfnIdentityPoolRoleAttachment` in `rmng_base_stack.py` | per-pool (`SetIdentityPoolRoles` idempotent) | **Silent deletion.** Create-new sets roles; Delete-old clears them → every device's `GetCredentialsForIdentity` silently returns no role | pinned inline | none |
-| `Custom::CDKBucketDeployment` | aux L1 of L3 | `s3deploy.BucketDeployment` — `src/rmneo/stacks/admin_dashboard_stack.py:105` | per-deployment | **Defensive pin — no current data risk.** With `retain_on_delete=True` (default) Delete is a no-op; today's only effect is wasted re-upload + CloudFront invalidation. Pinned because a CDK upgrade or `retain_on_delete=False` flip would turn it destructive | pinned inline | none |
+| `Custom::CDKBucketDeployment` | aux L1 of L3 | `s3deploy.BucketDeployment` — `src/rmneo/stacks/admin_dashboard_stack.py` | per-deployment | **Defensive pin — no current data risk.** With `retain_on_delete=True` (default) Delete is a no-op; today's only effect is wasted re-upload + CloudFront invalidation. Pinned because a CDK upgrade or `retain_on_delete=False` flip would turn it destructive | pinned inline | none |
 | `Custom::DescribeCognitoUserPoolClient` | aux L1 of L2 | created lazily when `cognito.UserPoolClient.user_pool_client_secret` is accessed | per-client | **Defensive pin — no current data risk.** Read-only handler, Delete is a no-op. Pinned to eliminate the invocation pair and future-proof against CDK adding Delete-time side effects | pinned inline (the L2 wraps another L2 inside; need `.node.default_child.node.default_child`) | none |
 | `Custom::AWS` (`AwsCustomResource`) | L2 | 5 callsites: IoTEndpoint, FleetIndexing, IoTCredentialProvider, ApiGatewayDeploy, UpdateIoTUserRoleAssumePolicy | per-callsite | **Defensive pin.** None of the 5 callsites set `on_delete=` today, so Delete is a no-op. A future edit adding `on_delete=AwsSdkCall(...)` would fire that call on every rename → silent data loss | each callsite pins via `.node.default_child.node.default_child.override_logical_id(stable_logical_id("CustomAwsSdk", "<purpose>"))` | none |
 | `AWS::SQS::Queue` | L2 | `QueueName` | account-region | **CFN conflict or silent deletion.** `CreateQueue` is idempotent on identical attributes (helper-created queues do match → silent deletion path); on attribute mismatch returns `QueueNameExists` (rollback) | `create_sqs_queue_with_dlq` / `setup_sqs_lambda_infra` | none — companion `QueuePolicy` pinned at its callsite |
@@ -156,7 +170,7 @@ A row lands here when ALL of: no physical name (or name auto-derived from logica
 | CFN type | CDK level | Source / callsite | AWS identity mechanism | Why safe (no rename conflict) | Rename caveat |
 |---|---|---|---|---|---|
 | `AWS::IAM::Policy` (inline `DefaultPolicy`) | aux L1 | `Role.add_to_policy()` | `PolicyName` per role; CDK sets `PolicyName == LogicalId` | Renames lockstep with the logical ID — never two CFN policies wanting the same `PolicyName` on the same role. Scoped to a single `Roles: [...]` | none |
-| `AWS::IAM::Policy` (standalone L2, no `policy_name=`) | L2 | `iam.Policy(self, ...)` — `src/nodeadmin/bulk_container_main/stack.py:15` | Same mechanism as DefaultPolicy | Identical to DefaultPolicy. Becomes Table 1 if a `policy_name=` is added | none |
+| `AWS::IAM::Policy` (standalone L2, no `policy_name=`) | L2 | `iam.Policy(self, ...)` — `src/rmneo/handlers/nodeadmin/bulk_container/stack.py` | Same mechanism as DefaultPolicy | Identical to DefaultPolicy. Becomes Table 1 if a `policy_name=` is added | none |
 | `AWS::Lambda::Permission` | aux L1 | `Lambda.add_permission()` / API Gateway wiring | `(FunctionName, StatementId)` — AWS allows multiple permissions per function | `StatementId` path-derived; transient overlap during rename produces no conflict | none |
 | `AWS::Lambda::EventSourceMapping` | aux L1 | `Lambda.add_event_source(SqsEventSource(...))` etc. | Auto-allocated UUID; AWS allows multiple mappings per `(EventSourceArn, FunctionName)` | Fresh UUID on rename, old one torn down after CREATE | SQS-specific: old + new mapping briefly split queue throughput (no duplicate delivery) |
 | `AWS::EC2::{Subnet,RouteTable,IGW,Route,VPCGatewayAttachment,SubnetRouteTableAssociation}` | aux L1 | `ec2.Vpc` L2 inside `create_container` | Auto-allocated AWS IDs; composite types collide only on `(parent, target)` which CDK never duplicates | No physical-name field on any of these | AWS-side IDs (`subnet-…`, `rtb-…`) regenerate on rename. The parent VPC's pinning (Table 1) is what prevents this cascade |
@@ -169,7 +183,7 @@ A row lands here when ALL of: no physical name (or name auto-derived from logica
 | `s3_assets.Asset` (CDK manifest entry, **not** a CFN resource) | L2 | `app_common.create_container` (Fargate binary), `lambda.Code.from_asset(...)`, `lambda.Code.from_inline(...)` | Content-hash key in CDK asset manifest (`cdk.out/*.assets.json`) | Not a CFN resource — uploaded to staging by `cdk deploy` before CFN runs. Same hash → same upload; rename of consumer doesn't touch it | none |
 | `Custom::LogRetention` | aux L1 (CDK stack-root singleton) | `lambda.Function(log_retention=...)` — 6 callsites | Logical ID **fixed** by CDK class-version hash (`LogRetentionaae0aa3c…`), not path | Singleton key is stable across user refactors regardless of where the lambdas live | CDK **upgrades** can change the hash → Delete handler resets every log group's retention to "never expire". Watch for it on CDK version bumps |
 | `Custom::VpcRestrictDefaultSG` | aux L1 (CDK stack-root singleton) | `ec2.Vpc(restrict_default_security_group=True)` (CDK 2.198 default) | CDK class-version hash, not path | Singleton key is stable across user refactors. Delete handler would restore default SG rules but doesn't re-fire | none on user-driven path |
-| `s3deploy.BucketDeployment` (L3 — not a CFN type) | L3 | `src/rmneo/stacks/admin_dashboard_stack.py:105` | n/a — composite of the rows above | All children individually safe / pinned. Destination bucket and CloudFront distribution are Table 1 | S3 upload re-executes on rename; CloudFront cache re-invalidated |
+| `s3deploy.BucketDeployment` (L3 — not a CFN type) | L3 | `src/rmneo/stacks/admin_dashboard_stack.py` | n/a — composite of the rows above | All children individually safe / pinned. Destination bucket and CloudFront distribution are Table 1 | S3 upload re-executes on rename; CloudFront cache re-invalidated |
 
 Table 2 callsites carry an inline one-liner: `# <Type> has no physical name → safe to move`. Helpers that emit known aux L1s list them in the helper docstring.
 
@@ -211,9 +225,13 @@ Walk in order — first "yes" wins.
 4. **`make synth`** and grep template for `<LogicalId>"`. Correct when the ID does NOT end with an 8-char hex hash.
 5. **Construct-tree refs** — if rename forces adjacent resources to rename too, enumerate them in the Aux L1s column.
 
-## DynamoDB access
-- **A listing reads every page.** Use `dynamodbutil` (`Table.Query` with `Limit: 0`, `Table.QueryEach`, `Table.Scan`), never a single raw-client `Query` or `Scan` — DynamoDB caps a single call at 1 MB whether or not a `Limit` is set, so a bare call silently truncates as the data grows. The exceptions and the test coverage a listing needs are in [go-rules.md](go-rules.md).
-
 ## IAM permissions
-- Use `base_res_constants.py` to get the resource names and arns.
+- Use `base_res_constants.py` to get the resource names, and build ARNs with `cdk/utils/arn_utils.py` (`get_table_arn`, `get_table_index_arn`, `get_ssm_parameter_arn`), never an `f"arn:aws:..."` string.
+- Grant by ARN, not through a construct from another stack: `table.grant_*()` across stacks creates a CloudFormation export (a cross-stack output) that blocks later changes to the base stack.
+- Grant the exact actions on the exact table or index ARNs, in that Lambda's `stack.py`. A wildcard carries a comment saying why. Delete a grant when the code that needed it goes.
 - **Whenever a new AWS SDK call is added to a lambda**, grant the matching IAM permission on that lambda's role in the same change — never defer IAM updates to a later PR.
+- In an IoT policy, `*` matches across topic levels: scope each topic and shadow to the caller's own Groups or Node, and add a negative integration test that a forbidden publish is refused.
+- A policy passed to `AssumeRole` stays under STS's 2,048-character limit; check it when adding to one.
+
+## Dead-letter queues and alarms
+- Add a dead-letter queue (DLQ) or an alarm only for a real failure path, with someone who acts on it, email sent or notification on the admin dashboard. 
