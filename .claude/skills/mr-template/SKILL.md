@@ -10,11 +10,11 @@ Generate a merge-request description for the **current branch** relative to `mai
 
 Read the full branch-to-main delta before writing:
 
-1. `git rev-parse --abbrev-ref HEAD`: confirm the current branch (never operate on `main`).
-2. `git log HEAD --not main --pretty=format:%s`: commit subjects unique to this branch (the "what changed" spine).
-3. `git diff main...HEAD --stat`: which files changed and the change size.
-4. `git diff main...HEAD`: the actual hunks. Base the description solely on these.
-5. If the branch has no commits ahead of `main` (empty step 2), stop and tell the user there is nothing to describe.
+1. `git rev-parse --abbrev-ref HEAD`: confirm the current branch (never operate on `main`), then `git fetch origin main`.
+2. `git log HEAD --not origin/main --pretty=format:%s`: commit subjects unique to this branch (the "what changed" spine).
+3. `git diff origin/main...HEAD --stat`: which files changed and the change size.
+4. `git diff origin/main...HEAD`: the actual hunks. Base the description solely on these.
+5. If the branch has no commits ahead of `origin/main` (empty step 2), stop and tell the user there is nothing to describe.
 
 Do not run `git add`, `git commit`, `git push`, or any MR/PR-creation command. Output text only.
 
@@ -34,27 +34,7 @@ Active voice, present tense, full scope. Match the `type(scope):` vocabulary fro
 
 ## Template
 
-Emit exactly these sections. Drop a section only when the branch has nothing for it (e.g. no tests changed: keep Testing but state what was run).
-
-```
-[Title]
-
-## TL;DR
-
-One or two sentences. What changed and why, at a glance.
-
-## Problem/Task
-
-The problem or task this branch addresses. If a ticket fully explains it, link it and write one sentence.
-
-## Change Overview
-
-The design of the change: the shape of the solution, key decisions, and where to start reading. Not a file list.
-
-## Testing
-
-How the change was verified: commands run, cases covered, manual checks.
-```
+Write the title (see above), then fill the sections of `.gitlab/merge_request_templates/Default.md` in order, each as its comment says, and keep its `## Reviewer checklist` unchanged; the reviewer fills it in. Leave the work-item line and `## Wingman` for `raise-mr`; when writing the description alone, put `No work item` or the work item there and drop `## Wingman`.
 
 ## Writing rules
 
@@ -100,4 +80,4 @@ Re-read the draft and revise until clean:
 
 ## Output
 
-Print the final MR description in a fenced code block, ready to paste. Do not create commits or open an MR unless the user explicitly asks. Even then, per `.claude/rules/git-flow.md`, all changes land via MRs off `main`. Never commit directly to `main`.
+Print the final MR description in a fenced code block, ready to paste. Opening the MR is `raise-mr`'s job.

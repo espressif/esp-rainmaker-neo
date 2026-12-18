@@ -36,7 +36,6 @@ dist/
 !src/espuser/hosted-ui/dist/
 src/espuser/hosted-ui/dist/*
 !src/espuser/hosted-ui/dist/.gitkeep
-misc/plans/IMPLEMENTATION_PLAN.md
 
 
 # Alexa setup configs (hold secrets) — copy from cli/src/esp_morpheus/data/examples/alexa_skills_*config.example.json
