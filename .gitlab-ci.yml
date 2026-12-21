@@ -359,8 +359,8 @@ cli_test:
         - tools/**/*
         - test/helpers/**/*
   before_script:
-    # The image strips editable entries, so ./cli is installed here, with its test extra.
-    - pip3 install -e "./cli[test]"
+    # The image strips editable entries, so ./cli is installed here, with its test extra and the camera extra the camera-stream tests import.
+    - pip3 install -e "./cli[test,camera]"
   script:
     - pytest cli/tests -q
     # Build + metadata check on every MR, so a packaging break surfaces here and not in the
