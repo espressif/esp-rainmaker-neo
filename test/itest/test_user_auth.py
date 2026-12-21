@@ -39,7 +39,7 @@ def _new_user(email):
     """A bare, unauthenticated User helper bound to an email (no signin)."""
     user = User(email, "unused", REGION, IDENTITY_POOL_ID,
                 API_GATEWAY_URL, USER_API_GATEWAY_URL, IOT_ENDPOINT)
-    user.mailosaur_email = email
+    user.test_email = email
     return user
 
 

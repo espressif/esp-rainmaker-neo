@@ -314,11 +314,11 @@ _NOTIFY_DATA_SOURCES = describe_sources(NOTIFY_DATA_REL_PATH, NOTIFY_DATA_ENV_VA
 
 
 @pytest.fixture
-def require_mailosaur():
-    """Skip when Mailosaur email credentials are not configured."""
-    from test.itest.email_utils import _get_mailosaur_credentials
-    if _get_mailosaur_credentials() is None:
-        pytest.skip(f"Mailosaur credentials not configured ({_ITEST_CONFIG_SOURCES})")
+def require_mailpit():
+    """Skip when no Mailpit server is configured."""
+    from test.itest.email_utils import _get_mailpit_connection
+    if _get_mailpit_connection() is None:
+        pytest.skip(f"Mailpit not configured ({_ITEST_CONFIG_SOURCES})")
 
 
 @pytest.fixture
@@ -408,7 +408,7 @@ class ResourcePool:
 def _init_user(email=None, password=None):
     """Initialize a regular end user, provisioned via Cognito (AdminCreateUser) and signed in
     through the Native /v1/user/auth/token converting API. This needs no SES/OTP —
-    a unique non-Mailosaur email suffices. OTP-specific tests use their own SES-verified fixture.
+    a unique non-Mailpit email suffices. OTP-specific tests use their own SES-verified fixture.
     Tries to authenticate an existing user first, only provisioning a new one if that fails.
 
     A fixed `email` keeps one identity across runs; provisioning an existing user resets its password, so pass the
@@ -418,7 +418,7 @@ def _init_user(email=None, password=None):
 
     user = User(email, password or generate_test_password(), REGION, IDENTITY_POOL_ID, API_GATEWAY_URL, USER_API_GATEWAY_URL, IOT_ENDPOINT, end_user_pool_id=END_USER_POOL_ID,
                 user_api_resource=ESPUSER_RESOURCE)
-    user.mailosaur_email = email
+    user.test_email = email
 
     # Try to authenticate first - if successful, user already exists and we can reuse it
     try:
@@ -447,7 +447,7 @@ def _init_user(email=None, password=None):
 
     # User doesn't exist yet - provision via the passwordless email OTP login, which
     # JIT-creates the user on first verify. register_user_via_lambda reads the OTP code
-    # from this user's Mailosaur inbox (user.mailosaur_email set above).
+    # from this user's Mailpit inbox (user.test_email set above).
     print(f"[User] Creating new user: {email}")
     user.register_user_via_lambda(email=user.username, password=user.password)
     creds = user.get_aws_credentials()
@@ -482,16 +482,16 @@ def _reset_user(user):
             except Exception:
                 break
 
-    # Delete Mailosaur messages for this user
+    # Delete Mailpit messages for this user
     try:
-        from test.itest.email_utils import delete_mailosaur_messages_for_email
-        deleted_count = delete_mailosaur_messages_for_email(
-            user.mailosaur_email
+        from test.itest.email_utils import delete_mailpit_messages_for_email
+        deleted_count = delete_mailpit_messages_for_email(
+            user.test_email
         )
         if deleted_count > 0:
-            print(f"Cleaned up {deleted_count} Mailosaur message(s) for {user.mailosaur_email}")
+            print(f"Cleaned up {deleted_count} Mailpit message(s) for {user.test_email}")
     except Exception as e:
-        print(f"Warning: Could not clean up Mailosaur messages for {user.mailosaur_email}: {e}")
+        print(f"Warning: Could not clean up Mailpit messages for {user.test_email}: {e}")
 
 
 def _init_admin_user():
@@ -499,13 +499,13 @@ def _init_admin_user():
     Tries to authenticate with existing admin user first, only creates new user if authentication fails.
 
     The backend lambda force-creates and confirms the user in Cognito, so no emailed
-    verification code is read here — a unique (non-Mailosaur) email is all that is needed.
+    verification code is read here — a unique (non-Mailpit) email is all that is needed.
     """
     email = generate_random_email()
 
     password = generate_test_password()
     user = User(email, password, REGION, IDENTITY_POOL_ID, API_GATEWAY_URL, USER_API_GATEWAY_URL, IOT_ENDPOINT, admin_user_pool_id=ADMIN_USER_POOL_ID, admin_client_id=ADMIN_CLIENT_ID, is_admin=True)
-    user.mailosaur_email = email
+    user.test_email = email
 
     # Try to authenticate first - if successful, admin user already exists and we can reuse it
     try:
@@ -1044,13 +1044,13 @@ def verified_email_sender():
     espuser-admin-config table (config_name=email-sender, subtype=global). The auto-fallback the
     code uses when the row is absent only fires when exactly one SES identity is verified; a shared
     test account carries many, so it never fires and dispatch fails. This selects a dedicated
-    verified Mailosaur sender, then restores the prior row (or deletes it) on teardown. Mutates
+    verified Mailpit sender, then restores the prior row (or deletes it) on teardown. Mutates
     shared account config, so callers must carry @pytest.mark.xdist_group("env_mut").
     """
-    from test.itest.email_utils import ensure_ses_verified, generate_mailosaur_email
-    sender = generate_mailosaur_email(user_index="sender")
+    from test.itest.email_utils import ensure_ses_verified, generate_mailpit_email
+    sender = generate_mailpit_email(user_index="sender")
     if not sender or not ensure_ses_verified(sender):
-        pytest.skip("no SES-verifiable Mailosaur sender available")
+        pytest.skip("no SES-verifiable Mailpit sender available")
 
     table = boto3.resource("dynamodb", region_name=REGION).Table("espuser-admin-config")
     prior = table.get_item(Key=_EMAIL_SENDER_CONFIG).get("Item")

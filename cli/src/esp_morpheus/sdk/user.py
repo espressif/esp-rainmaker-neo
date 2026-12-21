@@ -3492,7 +3492,7 @@ class User:
         """No-op shim retained for signature compatibility.
 
         Provisioning now happens atomically inside `signup()`/`signin()` (the OTP
-        verify step is driven there against the Mailosaur inbox), so a separate
+        verify step is driven there against the Mailpit inbox), so a separate
         verify call is unnecessary. Returns the already-established token set.
         """
         return _CognitoResponse(200, {

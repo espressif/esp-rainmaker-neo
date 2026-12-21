@@ -48,8 +48,8 @@ from test.itest.conftest import (
     requires_espuser,
 )
 from test.itest.email_utils import (
-    delete_mailosaur_messages_for_email,
-    generate_mailosaur_email_specific,
+    delete_mailpit_messages_for_email,
+    generate_mailpit_email_specific,
     generate_random_email,
     generate_test_password,
     get_verification_code_from_server,
@@ -642,7 +642,7 @@ ISSUER = (esp_user_base_outputs.get("EspUserDiscoveryIssuer") or "").rstrip("/")
 LIFECYCLE_REDIRECT = "https://example.com/itest-login-journeys/lifecycle/callback"
 SECOND_POOL_REDIRECT = "https://example.com/itest-login-journeys/second-pool/callback"
 
-# Long enough for Cognito to mail a code and Mailosaur to receive it.
+# Long enough for Cognito to mail a code and Mailpit to receive it.
 CODE_WAIT = {"max_retries": 6, "retry_delay": 3.0, "timeout": 45.0}
 
 # The page's copy for invalid_credentials (hosted-ui/src/api/errors.ts).
@@ -705,11 +705,11 @@ def lifecycle_client(register_espuser_client):
 
 # Opt-in: Cognito really mails both codes, which the sandbox and the account's email quota limit.
 def test_an_account_made_on_our_page_signs_in_and_resets_its_password(
-        lifecycle_client, chromium_browser, require_mailosaur):
+        lifecycle_client, chromium_browser, require_mailpit):
     """Sign up, verify with the mailed code, sign in; then reset the password with the mailed code, after which only the new one signs in."""
-    email = generate_mailosaur_email_specific(f"itest-signup-{uuid.uuid4().hex[:12]}")
+    email = generate_mailpit_email_specific(f"itest-signup-{uuid.uuid4().hex[:12]}")
     if not email:
-        pytest.skip("Mailosaur address unavailable")
+        pytest.skip("Mailpit address unavailable")
     password, new_password = generate_test_password(), generate_test_password()
     # Named so a concurrent test's extra pool never decides which pool the account is made in.
     hint = {"idp": INBUILT_PROVIDER}
@@ -766,7 +766,7 @@ def test_an_account_made_on_our_page_signs_in_and_resets_its_password(
         first.close()
         second.close()
         remove_end_users(END_USER_POOL_ID, [(email, email, None)])
-        delete_mailosaur_messages_for_email(email)
+        delete_mailpit_messages_for_email(email)
 
 
 def _attempt(step, **kwargs):

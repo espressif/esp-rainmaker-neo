@@ -434,7 +434,7 @@ py_unittest:
     - git submodule update --init --recursive
     # make deploy gathers Stackfile prompt inputs (e.g. AdminEmails) from the environment.
     - export RMNG_ADMIN_EMAILS="${RMNG_ADMIN_EMAILS}"
-    # itest creds as single JSON blobs (masked CI/CD variables): Mailosaur + APNs/Firebase push.
+    # itest creds as single JSON blobs (masked CI/CD variables): Mailpit + APNs/Firebase push.
     - export RMNG_ITEST_CONFIG_JSON="${RMNG_ITEST_CONFIG_JSON}"
     - export RMNG_NOTIFY_DATA_JSON="${RMNG_NOTIFY_DATA_JSON}"
     - make setup

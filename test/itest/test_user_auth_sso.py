@@ -57,7 +57,7 @@ from test.itest.conftest import (
     requires_espuser,
 )
 from test.itest.email_utils import (
-    generate_mailosaur_email,
+    generate_mailpit_email,
     get_verification_code_from_server,
 )
 
@@ -1043,11 +1043,11 @@ def test_sso_disconnecting_a_native_app_ends_its_own_session_too(apps, register_
 
 
 def test_sso_a_password_reset_ends_every_session_and_keeps_connected_apps(
-        apps, native_apps, offline_app, provision_end_user, require_mailosaur):
+        apps, native_apps, offline_app, provision_end_user, require_mailpit):
     """A reset signs out every browser and app, and a connected app stays, because forgetting a password says nothing about who else holds it."""
-    email = generate_mailosaur_email()
+    email = generate_mailpit_email()
     if not email:
-        pytest.skip("Mailosaur address unavailable")
+        pytest.skip("Mailpit address unavailable")
     password = generate_test_password()
     provision_end_user(email, {"email": email, "email_verified": "true"}, password)
     person = SimpleNamespace(email=email, password=password)
