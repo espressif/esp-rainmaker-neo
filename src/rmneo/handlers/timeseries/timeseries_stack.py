@@ -47,6 +47,7 @@ class TimeseriesBase(Construct):
                 type=dynamodb.AttributeType.NUMBER
             ),
             stream=dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
+            time_to_live_attribute="expires_on",
             removal_policy=RemovalPolicy.DESTROY,
         )
 
@@ -153,7 +154,7 @@ class TimeseriesCore(Construct):
             resources=[log_group.log_group_arn + ":*"]
         ))
 
-        # Legacy single-point ingestion rule.
+        # Legacy single-point ingestion rule. In expires_on, `d + 0 = d` rejects a string d: comparisons coerce "30" to a number, but + concatenates it ("30" + 0 = "300").
         node_ts_rule = create_iot_topic_rule(
             self, "NodeTsRule",
             rule_name="node_ts_rule",
@@ -167,6 +168,9 @@ class TimeseriesCore(Construct):
                     t as ts,
                     v as value,
                     cumulative,
+                    CASE d >= 1 AND d <= 65535 AND floor(d) = d AND d + 0 = d
+                        WHEN true THEN floor(t / 1000) + d * 86400
+                    END as expires_on,
                     concat(topic(3), '.', k, '.', dt) as node_key_dt
                 FROM 'rainmaker/nodes/+/ts/+'
                 """,

@@ -115,6 +115,28 @@ var _ = ginkgo.Describe("Timeseries ingestion", func() {
 		gomega.Expect(getStoredPoint("node-sqs", "temperature", "float").Value).To(gomega.Equal(25.5))
 	})
 
+	ginkgo.It("stores each batch point with its own expiry", func() {
+		event := TimeseriesIngestEvent{
+			NodeID:  "node-ttl",
+			Payload: json.RawMessage(`{"data":[{"k":"ttl_a","dt":"float","t":1760860800000,"v":1,"d":30},{"k":"ttl_b","dt":"float","t":1760860800000,"v":2}]}`),
+		}
+
+		gomega.Expect(handleTimeseriesIngest(context.Background(), event)).To(gomega.Succeed())
+		gomega.Expect(getStoredPoint("node-ttl", "ttl_a", "float").ExpiresOn).To(gomega.Equal(int64(1763452800)))
+		gomega.Expect(getStoredPoint("node-ttl", "ttl_b", "float").ExpiresOn).To(gomega.BeZero())
+	})
+
+	ginkgo.It("ignores a non-numeric d without rejecting the batch", func() {
+		event := TimeseriesIngestEvent{
+			NodeID:  "node-ttl-bad",
+			Payload: json.RawMessage(`{"data":[{"k":"ttl_a","dt":"float","t":1760860800000,"v":1,"d":true},{"k":"ttl_b","dt":"float","t":1760860800000,"v":2,"d":{}}]}`),
+		}
+
+		gomega.Expect(handleTimeseriesIngest(context.Background(), event)).To(gomega.Succeed())
+		gomega.Expect(getStoredPoint("node-ttl-bad", "ttl_a", "float").ExpiresOn).To(gomega.BeZero())
+		gomega.Expect(getStoredPoint("node-ttl-bad", "ttl_b", "float").ExpiresOn).To(gomega.BeZero())
+	})
+
 	ginkgo.It("dispatches direct and SQS payload shapes", func() {
 		direct, err := json.Marshal(TimeseriesIngestEvent{
 			NodeID:  "node-direct",

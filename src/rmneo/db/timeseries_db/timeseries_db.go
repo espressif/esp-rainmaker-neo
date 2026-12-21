@@ -19,6 +19,7 @@ Schema:
 - tz (String): Timezone identifier (IANA name, e.g. "UTC", "Asia/Kolkata") (optional)
 - value (Mixed): The actual value
 - cumulative (Boolean): Whether value is cumulative (optional)
+- expires_on (Number): DynamoDB TTL attribute, expiry in Unix seconds, set only when the node sends a valid d (retention in days) (optional)
 
 Example Records:
 1. Temperature sensor:
@@ -66,6 +67,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -78,6 +80,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/processed_ts_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
@@ -129,6 +132,7 @@ type TimeseriesEntry struct {
 	Timezone   string      `dynamodbav:"tz,omitempty"`
 	Value      interface{} `dynamodbav:"value"`
 	Cumulative bool        `dynamodbav:"cumulative,omitempty"`
+	ExpiresOn  int64       `dynamodbav:"expires_on,omitempty"` // In seconds
 }
 
 // NodeTimeseriesPayload is the wire representation of one point published by
@@ -140,6 +144,33 @@ type NodeTimeseriesPayload struct {
 	Value      json.RawMessage `json:"v"`
 	Timezone   string          `json:"tz,omitempty"`
 	Cumulative bool            `json:"cumulative,omitempty"`
+	// RawMessage so a malformed d cannot fail the batch decode.
+	TTLDays json.RawMessage `json:"d,omitempty"`
+}
+
+const (
+	maxTTLDays    = 65535
+	secondsPerDay = 86400
+)
+
+// ExpiresOnFromTTLDays converts a point's retention period d (days) into its expires_on in Unix seconds: (1760860800000, `30`) -> (1763452800, true). Anything but an integral number in [1, 65535] returns (0, false).
+func ExpiresOnFromTTLDays(timestampMs int64, rawDays json.RawMessage) (int64, bool) {
+	if isAbsentJSON(rawDays) {
+		return 0, false
+	}
+	var days float64
+	if err := json.Unmarshal(rawDays, &days); err != nil {
+		return 0, false
+	}
+	if days != math.Trunc(days) || days < 1 || days > maxTTLDays {
+		return 0, false
+	}
+	return timestampMs/1000 + int64(days)*secondsPerDay, true
+}
+
+func isAbsentJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
 // UnMarshalNodePayloadToTimeseriesEntry validates a node payload and converts
@@ -154,7 +185,7 @@ func (db *TimeseriesDB) UnMarshalNodePayloadToTimeseriesEntry(nodeID string, poi
 	if point.Timestamp <= 0 {
 		return nil, rmerror.NewRMError(nil, "t must be a positive Unix timestamp in milliseconds")
 	}
-	if len(bytes.TrimSpace(point.Value)) == 0 || bytes.Equal(bytes.TrimSpace(point.Value), []byte("null")) {
+	if isAbsentJSON(point.Value) {
 		return nil, rmerror.NewRMError(nil, "missing required field: v")
 	}
 
@@ -188,6 +219,11 @@ func (db *TimeseriesDB) UnMarshalNodePayloadToTimeseriesEntry(nodeID string, poi
 		return nil, rmerror.NewRMError(nil, fmt.Sprintf("unsupported dt %q", point.DataType))
 	}
 
+	expiresOn, validTTL := ExpiresOnFromTTLDays(point.Timestamp, point.TTLDays)
+	if !validTTL && !isAbsentJSON(point.TTLDays) {
+		rlog.Warn(db.Ctx).Str("node_id", nodeID).Str("key", point.Key).RawJSON("d", point.TTLDays).Msg("Ignoring invalid timeseries retention d")
+	}
+
 	return &TimeseriesEntry{
 		Timestamp:  point.Timestamp,
 		NodeID:     nodeID,
@@ -196,6 +232,7 @@ func (db *TimeseriesDB) UnMarshalNodePayloadToTimeseriesEntry(nodeID string, poi
 		Timezone:   point.Timezone,
 		Value:      value,
 		Cumulative: point.Cumulative,
+		ExpiresOn:  expiresOn,
 	}, nil
 }
 

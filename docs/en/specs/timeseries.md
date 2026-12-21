@@ -35,7 +35,7 @@ The feature has two independent halves that never call each other directly:
    invoke the Lambda with batches. MQTT remains the only ingress.
 
 2. **Raw and aggregated data live in separate tables.** `raw_ts_data`
-   is an append-only log of individual samples; `processed_ts_data`
+   is an append-only log of individual samples (apart from TTL expiry); `processed_ts_data`
    holds the running and historical window aggregates. The split lets each
    table carry a key schema tuned to its own query pattern and lets the
    stream fan the raw table into the processed one asynchronously.
@@ -77,6 +77,7 @@ node at one instant. As stored in the raw table it carries:
 | `ts` | Sample timestamp (see §2.4 on units) |
 | `tz` | Optional IANA timezone identifier (e.g. `UTC`, `Asia/Kolkata`) |
 | `cumulative` | Optional; `true` for monotonically-increasing counters |
+| `expires_on` | Present only when `d` was valid; epoch seconds at which DynamoDB TTL may delete the item (see §2.6) |
 
 `value` is coerced to a floating-point number for aggregation: numbers pass
 through, numeric strings are parsed, and booleans map to `1.0` / `0.0`. A
@@ -171,6 +172,40 @@ one partial/misaligned window at the switch and historical keys that keep the
 first-seen zone. (Weekly windows are additionally Monday-aligned regardless of
 `week_start`; see §4.6.)
 
+### 2.6 Retention (`d`)
+
+A point may carry `d`, the number of days to keep it, on both the single-point
+and the batch topic. The raw table stores the expiry as `expires_on`, its
+DynamoDB TTL attribute:
+
+```
+expires_on = floor(t / 1000) + d * 86400
+```
+
+`t` is epoch milliseconds, `expires_on` epoch seconds. Example: `t =
+1760860800000`, `d = 30` gives `expires_on = 1763452800`.
+
+- **Valid `d`** is a JSON number, integral (`30.0` counts as `30`), from 1 to
+  65535. Both write paths compute the same `expires_on` for the same `(t, d)`.
+- **Absent or invalid `d`** (zero, negative, fractional, above 65535, or not a
+  number: a string, bool or object) stores the point with no `expires_on`
+  attribute, so it is kept forever. A bad `d` never rejects a point or a batch.
+- **Per point.** `d` is never inferred from another point.
+- **Expiry counts from `t`**, not from arrival. DynamoDB TTL only considers
+  `expires_on` values up to five years in the past: a backfilled point whose
+  expiry is already past is still written and deleted soon if within that
+  window, and kept forever if older.
+- **Expiry lag.** DynamoDB deletes expired items in the background, typically
+  within a few days. Until then `/raw` and `/latest` can still return a point
+  past its `expires_on`; they do not filter on it.
+- **`latest` after expiry.** `/latest` reads the raw table, so once every raw
+  point of a parameter has expired it returns "no timeseries data found" while
+  the parameter's aggregates still exist.
+- **Aggregates are unaffected.** TTL deletions never reach the stream
+  processor, so `processed_ts_data` keeps its windows after raw points expire.
+- Existing items have no `expires_on` and are kept forever; nothing is
+  backfilled.
+
 ---
 
 ## 3. Design — ingestion (write path)
@@ -197,16 +232,24 @@ SELECT
     t as ts,
     v as value,
     cumulative,
+    CASE d >= 1 AND d <= 65535 AND floor(d) = d AND d + 0 = d
+        WHEN true THEN floor(t / 1000) + d * 86400
+    END as expires_on,
     concat(topic(3), '.', k, '.', dt) as node_key_dt
 FROM 'rainmaker/nodes/+/ts/+'
 ```
 
 The message payload therefore supplies `k` (key), `dt` (data type), `t`
-(timestamp), `v` (value), and optionally `tz` and `cumulative`; the node ID
+(timestamp), `v` (value), and optionally `tz`, `cumulative` and `d`; the node ID
 and topic name are lifted from the topic itself. The rule's single action is
 a `DynamoDBv2` `PutItem` into the raw table (`raw_ts_data`), assuming an IoT
 rule role granted only `dynamodb:PutItem` and `dynamodb:UpdateItem` on that
 table. A CloudWatch Logs error action captures rule-level failures.
+
+The rule also projects `expires_on` from `t` and `d` with the formula in §2.6,
+leaving it unset for an absent or invalid `d`. IoT SQL comparisons coerce a
+numeric string, so `"30"` passes `floor(d) = d`; `d + 0 = d` rejects it because
+`+` concatenates a string (`"30" + 0` is `"300"`).
 
 Because the rule uses `DynamoDBv2` with a computed `node_key_dt` and the
 message's own `t` as the sort key, each published sample becomes exactly one
@@ -237,8 +280,8 @@ The `node_ts_batch_rule` subscribes to
 }
 ```
 
-Each point uses the same `k`, `dt`, `t`, `v`, optional `tz`, and optional
-`cumulative` fields as a single-point message, with `t` in Unix
+Each point uses the same `k`, `dt`, `t`, `v`, optional `tz`, optional
+`cumulative`, and optional `d` (§2.6) fields as a single-point message, with `t` in Unix
 **milliseconds** like the firmware sends it (§2.4). `dt` must be `bool`, `int`,
 `float`, or `string`, and `v` must match it. The Lambda validates the whole
 MQTT batch before writing, so a validation error does not partially persist
@@ -270,12 +313,14 @@ a concurrent Lambda invocation.
 - **Partition key:** `node_key_dt` (String).
 - **Sort key:** `ts` (Number).
 - **Stream:** `NEW_AND_OLD_IMAGES` — this is what feeds aggregation.
+- **TTL:** DynamoDB TTL is enabled on the `expires_on` attribute (§2.6). The
+  processed table has no TTL.
 - The stream ARN is published to SSM Parameter Store
   (`RAW_TS_DATA_STREAM_ARN`) because a stream ARN embeds a
   creation-time suffix and cannot be hardcoded; the stream-processor stack
   reads it back from SSM.
 
-Items are append-only in normal operation; writers are the single-point IoT
+Items are append-only in normal operation, apart from TTL expiry; writers are the single-point IoT
 rule and the batch ingestion Lambda.
 
 ### 3.4 Stream processor Lambda
@@ -570,8 +615,9 @@ no API Gateway change is needed to keep the purge off the public API.
 - **Backfill / recomputation.** Aggregates are computed incrementally as
   samples stream in. There is no batch job to recompute historical windows
   from the raw table after the fact.
-- **Retention / TTL.** Neither table sets a TTL in this design; raw and
-  processed data are retained until explicitly deleted (per-node via
+- **Retention / TTL.** Retention is set per point by the device (`d`) on the
+  raw table only; there is no cloud-side default, cap or admin control.
+  Processed data is retained until explicitly deleted (per-node via
   `Delete`).
 - **Custom or sub-hourly windows.** Only the four fixed windows (hourly,
   daily, weekly, monthly) exist.
@@ -587,8 +633,8 @@ no API Gateway change is needed to keep the purge off the public API.
   historical weekly query respects it, and ingestion is hardcoded to Monday.
 - **Parameter listing via GSI.** A `node_id` GSI would let clients enumerate a
   node's timeseries parameters instead of having to know them a priori.
-- **Retention controls.** A configurable TTL (especially on `raw_ts_data`,
-  the highest-volume table) would bound storage growth.
+- **Retention controls.** A cloud-side default, cap or admin control over the
+  per-point retention would bound storage growth.
 - **Backfill tooling.** A path to replay or recompute processed aggregates
   from the raw table would help recover from processor bugs or window-config
   changes without data loss.

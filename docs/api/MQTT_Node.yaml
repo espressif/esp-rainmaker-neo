@@ -1566,6 +1566,12 @@ components:
           type: string
           description: Timezone identifier (IANA name, e.g. "UTC", "Asia/Kolkata") for timestamp context
           example: "Asia/Kolkata"
+        d:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: "Default: none; without `d` the point is kept indefinitely. Days to keep this raw point, counted from `t`; it is deleted some time after that (typically within a few days). Aggregates computed from it are kept. Invalid values are ignored."
+          example: 30
 
     nodeConfig:
       type: object
