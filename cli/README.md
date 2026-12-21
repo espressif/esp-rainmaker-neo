@@ -310,7 +310,7 @@ nodes bulk-register nodes.csv --tags created_by:ci
 iot-event-mode set sqs
 claiming enable
 ses setup-sender otp@company.com           # SES mails a link; the owner opens it
-ses setup-sender --mailosaur               # mint a test address and open the link for you
+ses setup-sender --mailpit                  # mint a test address and open the link for you
 test-data setup
 bot-user create
 sidewalk-sim light1 --init                 # an unprovisioned Sidewalk device; app-sim sidewalk-prov provisions it

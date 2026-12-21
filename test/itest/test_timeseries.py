@@ -511,7 +511,7 @@ def test_timeseries_comprehensive(associated_device, basic_ingest):
 
     from test.itest.conftest import END_USER_POOL_ID
     # register_user_via_lambda force-creates the user (no emailed code is ever read), so a
-    # random no-Mailosaur address suffices — see generate_random_email's docstring.
+    # random no-Mailpit address suffices — see generate_random_email's docstring.
     unauthorized_email = generate_random_email()
     test_user2 = User(unauthorized_email, generate_test_password(), REGION, IDENTITY_POOL_ID, API_GATEWAY_URL, USER_API_GATEWAY_URL, IOT_ENDPOINT, end_user_pool_id=END_USER_POOL_ID)
     test_user2.register_user_via_lambda(email=test_user2.username, password=test_user2.password)

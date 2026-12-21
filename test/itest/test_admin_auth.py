@@ -7,7 +7,7 @@
 The admin pool advertises EMAIL_OTP as a first authentication factor, so an admin
 signs in by proving control of their inbox rather than with a shared password. This
 suite drives the real choice-based flow end to end — USER_AUTH, SELECT_CHALLENGE,
-EMAIL_OTP — and reads the real code out of a Mailosaur inbox.
+EMAIL_OTP — and reads the real code out of a Mailpit inbox.
 
 Two admin shapes are covered because both exist in every upgraded deployment:
 
@@ -38,7 +38,7 @@ from test.itest.conftest import (
     USER_API_GATEWAY_URL,
 )
 from test.itest.email_utils import (
-    generate_mailosaur_email,
+    generate_mailpit_email,
     generate_test_password,
     get_verification_code_from_server,
 )
@@ -79,14 +79,14 @@ def _provision_admin(email, password):
 
 
 @pytest.fixture
-def passwordless_admin(require_mailosaur):
+def passwordless_admin(require_mailpit):
     # password=False, not None: None would fall back to the provisioner's own password.
-    yield from _provision_admin(generate_mailosaur_email(is_admin=True), password=False)
+    yield from _provision_admin(generate_mailpit_email(is_admin=True), password=False)
 
 
 @pytest.fixture
-def admin_with_password(require_mailosaur):
-    yield from _provision_admin(generate_mailosaur_email(is_admin=True), generate_test_password())
+def admin_with_password(require_mailpit):
+    yield from _provision_admin(generate_mailpit_email(is_admin=True), generate_test_password())
 
 
 def _start(cognito, email):
@@ -166,7 +166,7 @@ def test_a_wrong_code_is_rejected(cognito, passwordless_admin):
         )
 
 
-def test_an_unknown_address_is_not_distinguishable(cognito, require_mailosaur):
+def test_an_unknown_address_is_not_distinguishable(cognito, require_mailpit):
     """PreventUserExistenceErrors makes Cognito fabricate a challenge for unknown users.
 
     The masking is the point: if an unknown address errored (or came back shaped
@@ -190,7 +190,7 @@ def test_an_unknown_address_is_not_distinguishable(cognito, require_mailosaur):
     usable challenge rather than an error, and that challenge is one Cognito also
     hands out for real accounts.
     """
-    unknown = _start(cognito, generate_mailosaur_email(is_admin=True))
+    unknown = _start(cognito, generate_mailpit_email(is_admin=True))
 
     assert unknown["ChallengeName"] in {"SELECT_CHALLENGE", "EMAIL_OTP"}
     assert unknown["Session"]

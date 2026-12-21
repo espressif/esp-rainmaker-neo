@@ -4,7 +4,7 @@
 
 """Credential-blob resolution for the itest suite.
 
-Each blob (Mailosaur creds, APNs/Firebase push creds) resolves from three sources,
+Each blob (Mailpit connection, APNs/Firebase push creds) resolves from three sources,
 first hit wins:
 
 1. this repo's copy under ``test/`` — gitignored; what a developer drops in by hand

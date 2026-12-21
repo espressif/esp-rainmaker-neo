@@ -57,7 +57,7 @@ from test.itest.conftest import (
     providers_table,
 )
 from test.itest.email_utils import (
-    generate_mailosaur_email,
+    generate_mailpit_email,
     generate_random_email,
     generate_test_password,
     get_verification_code_from_server,
@@ -90,7 +90,7 @@ PROVIDER_ROW = {
 # The scope every legacy access token is issued for (legacyScope in legacyauth); its client is HomeAppClientId, the Home app, and its audience that client's default API, neo.
 LEGACY_SCOPE = "openid email phone"
 
-# Long enough for Cognito to mail a code and Mailosaur to receive it.
+# Long enough for Cognito to mail a code and Mailpit to receive it.
 CODE_WAIT = {"max_retries": 6, "retry_delay": 3.0, "timeout": 45.0}
 # Asserting a code does NOT arrive: short, because it must fail fast to be worth running.
 NO_CODE_WAIT = {"max_retries": 2, "retry_delay": 5.0, "timeout": 20.0}
@@ -379,7 +379,7 @@ def unconfirmed_user(cognito_pool):
     at both /token and /signup/verify.
     """
     _, pool_id = cognito_pool
-    email = generate_mailosaur_email() or generate_random_email()
+    email = generate_mailpit_email() or generate_random_email()
     password = generate_test_password()
     created = requests.post(_auth_url("signup"), json={"email": email, "password": password})
     if created.status_code != 201:
@@ -431,14 +431,14 @@ def test_signup_answers_alike_for_new_and_existing(cognito_pool, confirmed_user)
     )
 
 
-def test_signup_delivers_a_code_to_a_new_address(cognito_pool, require_mailosaur):
+def test_signup_delivers_a_code_to_a_new_address(cognito_pool, require_mailpit):
     """The success this endpoint claims is real: a first-time signup does mail a code, and
     that code verifies the account. Without this, the no-code assertions below would also
     pass on a pool that never mails anything."""
     label, pool_id = cognito_pool
-    email = generate_mailosaur_email()
+    email = generate_mailpit_email()
     if not email:
-        pytest.skip("Mailosaur address unavailable")
+        pytest.skip("Mailpit address unavailable")
     cognito = boto3.client("cognito-idp", region_name=REGION)
 
     started = time.time()
@@ -461,7 +461,7 @@ def test_signup_delivers_a_code_to_a_new_address(cognito_pool, require_mailosaur
             pass
 
 
-def test_signup_of_a_confirmed_owner_is_routed_to_signin(cognito_pool, require_mailosaur):
+def test_signup_of_a_confirmed_owner_is_routed_to_signin(cognito_pool, require_mailpit):
     """A duplicate signup whose password authenticates a confirmed account is told to sign in,
     and NO code is mailed.
 
@@ -471,9 +471,9 @@ def test_signup_of_a_confirmed_owner_is_routed_to_signin(cognito_pool, require_m
     they could not use, and this proves it no longer does.
     """
     label, pool_id = cognito_pool
-    email = generate_mailosaur_email()
+    email = generate_mailpit_email()
     if not email:
-        pytest.skip("Mailosaur address unavailable")
+        pytest.skip("Mailpit address unavailable")
     password = generate_test_password()
     cognito = boto3.client("cognito-idp", region_name=REGION)
     cognito.admin_create_user(
@@ -498,14 +498,14 @@ def test_signup_of_a_confirmed_owner_is_routed_to_signin(cognito_pool, require_m
             pass
 
 
-def test_signup_resends_a_code_to_an_unconfirmed_account(cognito_pool, require_mailosaur):
+def test_signup_resends_a_code_to_an_unconfirmed_account(cognito_pool, require_mailpit):
     """The other half of the rule above: an account that exists but never verified is
     entitled to another code, because that is the legitimate retry path for a lost mail.
     Suppressing it here would be the enumeration fix breaking real signups."""
     label, pool_id = cognito_pool
-    email = generate_mailosaur_email()
+    email = generate_mailpit_email()
     if not email:
-        pytest.skip("Mailosaur address unavailable")
+        pytest.skip("Mailpit address unavailable")
     password = generate_test_password()
     cognito = boto3.client("cognito-idp", region_name=REGION)
 
@@ -685,7 +685,7 @@ def test_signin_of_an_unconfirmed_account_asks_for_a_password_reset(cognito_pool
     is asserted here too, because it is the boundary the whole enumeration story rests on.
     """
     label, pool_id = cognito_pool
-    email = generate_mailosaur_email() or generate_random_email()
+    email = generate_mailpit_email() or generate_random_email()
     password = generate_test_password()
     cognito = boto3.client("cognito-idp", region_name=REGION)
 
@@ -801,15 +801,15 @@ def test_recovery_answers_alike_for_existing_and_absent(cognito_pool, confirmed_
     )
 
 
-def test_recovery_mails_a_code_only_to_a_real_account(cognito_pool, require_mailosaur):
+def test_recovery_mails_a_code_only_to_a_real_account(cognito_pool, require_mailpit):
     """The masked 200 hides a real difference in side effect, which is correct: a real
     account gets a code it asked for, an address with no account gets no mail at all.
     Reading both inboxes is the only way to see that the masking is response-only."""
     label, pool_id = cognito_pool
-    real_email = generate_mailosaur_email()
-    absent_email = generate_mailosaur_email()
+    real_email = generate_mailpit_email()
+    absent_email = generate_mailpit_email()
     if not real_email or not absent_email or real_email == absent_email:
-        pytest.skip("two distinct Mailosaur addresses unavailable")
+        pytest.skip("two distinct Mailpit addresses unavailable")
 
     cognito = boto3.client("cognito-idp", region_name=REGION)
     cognito.admin_create_user(
@@ -839,13 +839,13 @@ def test_recovery_mails_a_code_only_to_a_real_account(cognito_pool, require_mail
             pass
 
 
-def test_recovery_completes_with_the_mailed_code(cognito_pool, require_mailosaur):
+def test_recovery_completes_with_the_mailed_code(cognito_pool, require_mailpit):
     """End to end: the code that arrives resets the password, and the new password signs in.
     This is what makes the confirmation-failure assertions below meaningful."""
     label, pool_id = cognito_pool
-    email = generate_mailosaur_email()
+    email = generate_mailpit_email()
     if not email:
-        pytest.skip("Mailosaur address unavailable")
+        pytest.skip("Mailpit address unavailable")
     cognito = boto3.client("cognito-idp", region_name=REGION)
     cognito.admin_create_user(
         UserPoolId=pool_id, Username=email, MessageAction="SUPPRESS",

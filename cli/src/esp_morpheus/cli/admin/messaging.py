@@ -19,52 +19,56 @@ def ses():
     """Simple Email Service, which delivers the OTP emails."""
 
 
-def _mailosaur_credentials(session):
-    """Mailosaur server ID and API key from the CLI config; fails when either is missing."""
-    server_id = session.config.get('mailosaur_server_id')
-    api_key = session.config.get('mailosaur_api_key')
-    if not server_id or not api_key:
-        output.fail('Set mailosaur_server_id and mailosaur_api_key in '
-                    f"{session.config_path()} to use --mailosaur.")
-    return server_id, api_key
+def _mailpit_connection(session):
+    """Mailpit connection from the CLI config; fails when the URL or the domain is missing."""
+    from ...sdk import mailpit
+
+    base_url = session.config.get('mailpit_url')
+    domain = session.config.get('mailpit_domain')
+    if not base_url or not domain:
+        output.fail('Set mailpit_url and mailpit_domain in '
+                    f"{session.config_path()} to use --mailpit.")
+    return mailpit.Mailpit(base_url.rstrip('/'), domain,
+                           session.config.get('mailpit_user', ''),
+                           session.config.get('mailpit_pass', ''))
 
 
 @ses.command('setup-sender')
 @click.argument('email', required=False)
-@click.option('--mailosaur', 'use_mailosaur', is_flag=True,
-              help='Mint a Mailosaur address and follow its verification link automatically.')
+@click.option('--mailpit', 'use_mailpit', is_flag=True,
+              help='Mint a Mailpit address and follow its verification link automatically.')
 @click.option('--wait', 'wait_seconds', type=float, default=300.0, show_default=True,
               help='Seconds to wait for the address to become verified.')
 @pass_session
-def ses_setup_sender(session, email, use_mailosaur, wait_seconds):
+def ses_setup_sender(session, email, use_mailpit, wait_seconds):
     """Verify the address the OTP emails are sent from, then select it.
 
     SES mails a verification link to EMAIL, which its owner opens; re-run this afterwards to select
-    the address. --mailosaur instead mints a test address and opens the link for you.
+    the address. --mailpit instead mints a test address and opens the link for you.
     """
-    from ...sdk import mailosaur, ses as ses_sdk
+    from ...sdk import mailpit, ses as ses_sdk
 
-    if bool(email) == use_mailosaur:
-        output.fail('Name the address to verify, or pass --mailosaur to mint one.')
+    if bool(email) == use_mailpit:
+        output.fail('Name the address to verify, or pass --mailpit to mint one.')
 
     settings = session.require_aws()
     confirm = None
 
-    if use_mailosaur:
-        server_id, api_key = _mailosaur_credentials(session)
+    if use_mailpit:
+        conn = _mailpit_connection(session)
         # The local part is scoped by account and region so concurrent accounts each verify and read
         # their own inbox; SES identities are per account and region.
         prefix = session.config.get('otp_ses_sender_prefix', 'ses-sender')
-        email = mailosaur.address(f"{prefix}-{settings.account_id}-{settings.region}", server_id)
+        email = mailpit.address(f"{prefix}-{settings.account_id}-{settings.region}", conn)
 
         def confirm(since):
-            return mailosaur.follow_link(server_id, api_key, ses_sdk.VERIFICATION_LINK_PATTERN,
-                                         recipient_email=email, since_timestamp=since)
+            return mailpit.follow_link(conn, ses_sdk.VERIFICATION_LINK_PATTERN,
+                                       recipient_email=email, since_timestamp=since)
 
     if ses_sdk.is_verified(email, settings.region):
         output.info(f"{email} is already verified.")
     else:
-        if not use_mailosaur:
+        if not use_mailpit:
             output.info(f"SES is mailing a verification link to {email}; open it to finish.")
         if not ses_sdk.ensure_verified(email, settings.region, confirm=confirm,
                                        timeout=wait_seconds):

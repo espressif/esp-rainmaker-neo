@@ -1,5 +1,7 @@
 {
-  "_comment": "Template for itest_config.json (gitignored).",
-  "mailosaur_server_id": "",
-  "mailosaur_api_key": ""
+  "_comment": "Template for itest_config.json (gitignored). mailpit_url is the server's web UI/API base URL and mailpit_domain the catch-all domain whose MX points at it; mailpit_user/mailpit_pass are only needed when it runs behind basic auth. Without a url and a domain every test that reads mail skips.",
+  "mailpit_url": "",
+  "mailpit_domain": "",
+  "mailpit_user": "",
+  "mailpit_pass": ""
 }
