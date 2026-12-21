@@ -6,6 +6,7 @@
 Common utility functions for testing.
 """
 
+import calendar
 import json
 import time
 
@@ -47,8 +48,10 @@ def wait_until(predicate, description, retries=10, interval=2):
     raise AssertionError(f"Timed out waiting for: {description}")
 
 
-def seed_node_data(user, group_id, node_id):
-    """Seed schedule, trigger, and two automations (trigger-ref and action-ref) for a node in a group.
+def seed_node_data(user, group_id, device):
+    """Seed schedule, trigger, user tag, timeseries, and two automations (trigger-ref and action-ref) for a node in a group.
+
+    The device must be connected, and must have connected after its association: see _seed_node_timeseries.
 
     Both a condition trigger node and an action target node MUST be members of
     the automation's group: creation rejects either outside the group (the
@@ -64,11 +67,14 @@ def seed_node_data(user, group_id, node_id):
 
     Returns (trigger_auto_id, action_auto_id).
     """
+    node_id = device.node_thing_name
     schedule_data = {"schedules": [{"id": "s1", "name": "Morning", "enabled": True}]}
     assert user.set_node_schedule(group_id, "", node_id, schedule_data), "Failed to set schedule"
 
     trigger_data = json.dumps({"triggers": [{"id": "t1", "name": "TempHigh"}]})
     assert user.set_node_trigger(group_id, node_id, trigger_data), "Failed to set trigger"
+
+    assert user.put_node_tags(group_id, node_id, {"env": "test"}) is not None, "Failed to set user tag"
 
     # node_id appears in the trigger conditions -> whole automation deleted on removal.
     trigger_auto = user.create_automation(group_id, {
@@ -89,6 +95,8 @@ def seed_node_data(user, group_id, node_id):
         ]},
     })
     assert action_auto is not None, "Failed to create action automation"
+
+    _seed_node_timeseries(user, group_id, device)
 
     return trigger_auto["automation_id"], action_auto["automation_id"]
 
@@ -127,3 +135,96 @@ def assert_node_data_deleted(user, group_id, node_id, trigger_auto_id, action_au
         ),
         f"Automation '{action_auto_id}' (sole action target) should be deleted",
     )
+
+
+def assert_user_tags_cleared(device):
+    """Assert the iparams shadow survived leaving the group but lost its user tags.
+
+    Read from the shadow rather than the tags API: through the group the node left, that read is denied.
+    """
+    def cleared():
+        iparams = device.get_shadow("iparams")
+        assert iparams is not None, "iparams shadow should still exist"
+        return not iparams.get("state", {}).get("reported", {}).get("data", {}).get("user", {}).get("t")
+
+    wait_until(cleared, f"iparams user tags of node {device.node_thing_name} to be cleared")
+
+
+TIMESERIES_PARAM = "resetparam"
+TIMESERIES_DT = "float"
+# Backdated midday samples, oldest first: each later sample archives the previous day's window, so the open current row and archived rows both exist.
+TIMESERIES_DAYS = ["2024-05-10", "2024-05-11", "2024-05-12"]
+TIMESERIES_WINDOWS = ("hourly", "daily", "weekly", "monthly")
+
+
+def _seed_node_timeseries(user, group_id, device):
+    """Give the node a time_series param with samples on three backdated days, then wait until the API serves its raw points, open window and archived windows.
+
+    The device must have connected after its association: IoT policy variables, including the group in the ts topic, resolve at connect time. Aggregation can take up to 180s.
+    """
+    node_id = device.node_thing_name
+    # The purge finds parameters through the node config, so without the time_series property it deletes nothing.
+    assert device.set_node_config({
+        "node_id": node_id,
+        "info": {"fw_version": "1.0", "type": "test.reset"},
+        "devices": [{
+            "id": "sensor",
+            "type": "esp.device.sensor",
+            "params": [{
+                # NodeCfgDeviceParam.ID is json "id"; "name" leaves it empty and the purge then targets an empty partition key.
+                "id": TIMESERIES_PARAM,
+                "type": "esp.param.temperature",
+                "data_type": TIMESERIES_DT,
+                "properties": ["read", "time_series"],
+            }],
+        }],
+    }), "Failed to set a node config declaring a time_series param"
+
+    for date_str in TIMESERIES_DAYS:
+        y, m, d = (int(p) for p in date_str.split("-"))
+        assert device.publish_timeseries_data(
+            k=TIMESERIES_PARAM, data_type=TIMESERIES_DT, value=1.0,
+            timestamp=calendar.timegm((y, m, d, 12, 0, 0, 0, 0, 0)), timezone="UTC",
+        ), f"Failed to publish the {date_str} timeseries sample"
+        time.sleep(1)
+
+    def seeded():
+        ts = read_node_timeseries(user, group_id, node_id)
+        return ts is not None and bool(ts["raw"]) and ts["current"] and bool(ts["archived"]["daily"])
+
+    wait_until(seeded, f"timeseries for node {node_id} to reach the raw and processed tables", retries=18, interval=10)
+
+
+def read_node_timeseries(user, group_id, node_id):
+    """Read the seeded param through the API: {"raw": [...], "current": bool, "archived": {window: [...]}}.
+
+    Returns None when any read fails, which is what a user without access to the node gets.
+    """
+    args = (group_id, node_id, TIMESERIES_PARAM, TIMESERIES_DT)
+    raw = user.get_node_timeseries_raw(*args, start_time=0)
+    current = user.get_node_timeseries_current_aggregates(*args, window="daily")
+    archived = {
+        window: user.get_node_timeseries_historical_aggregates_range(
+            *args, window=window, start_date=TIMESERIES_DAYS[0], end_date=TIMESERIES_DAYS[-1])
+        for window in TIMESERIES_WINDOWS
+    }
+    if raw is None or current is None or None in archived.values():
+        return None
+    return {
+        "raw": raw["data"],
+        # An absent current row comes back as {"message": ...} with no aggregate fields.
+        "current": "count" in current["aggregates"][0],
+        "archived": {window: resp["aggregates"] for window, resp in archived.items()},
+    }
+
+
+def assert_node_timeseries_deleted(user, group_id, node_id):
+    """Assert the node reset purged the seeded param from both timeseries tables, read through the API.
+
+    `user` must be able to read the node through `group_id` now, as its new owner or after re-associating it: through the group it left every read is denied, which would pass with no purge at all.
+    """
+    def purged():
+        ts = read_node_timeseries(user, group_id, node_id)
+        return ts is not None and not ts["raw"] and not ts["current"] and not any(ts["archived"].values())
+
+    wait_until(purged, f"node reset to purge node {node_id}'s raw points and aggregates")

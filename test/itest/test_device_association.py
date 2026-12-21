@@ -13,6 +13,8 @@ from py_sdk.test_device import Device
 from py_sdk.test_group import Group
 from py_sdk.test_util import (
     assert_node_data_deleted,
+    assert_node_timeseries_deleted,
+    assert_user_tags_cleared,
     describe_thing_attributes,
     seed_node_data,
     wait_until,
@@ -24,6 +26,7 @@ from test.itest.conftest import (
     REGION,
     accept_sharing_request_for,
     assert_node_listed,
+    connect_device_with_retry,
     reported_state,
     wait_for_shadow_absent,
 )
@@ -205,6 +208,19 @@ def test_user_node_assoc_secondary_same_group(test_user1, test_user2, valid_devi
     })
     user2_group_api.delete_group(group_id)
 
+def _seed_node_data(user, group_id, device):
+    """Seed over a fresh connection, so the IoT policy re-resolves the new group_id attribute, and drop it after, since the device is session-scoped."""
+    device.disconnect()
+    device.clear_queues()
+    assert connect_device_with_retry(device), "Failed to reconnect device after association"
+    try:
+        device.get_group_info()
+        assert device.group_id, "Device did not receive group info"
+        return seed_node_data(user, group_id, device)
+    finally:
+        device.disconnect()
+
+
 def test_remove_node_from_group(test_user1, valid_device):
     """Scenario 1: Remove node from group (disassociate).
 
@@ -215,6 +231,7 @@ def test_remove_node_from_group(test_user1, valid_device):
       Thing Attributes     : group_id cleared
       Schedules            : deleted for node (async)
       Triggers             : deleted for node (async)
+      Timeseries           : raw and processed deleted for node (async)
       Automations (trigger): deleted for node (async)
       Automations (action) : updated / deleted if empty (async)
     """
@@ -230,7 +247,7 @@ def test_remove_node_from_group(test_user1, valid_device):
         "node_ids": [node_id],
     })
 
-    trigger_auto_id, action_auto_id = seed_node_data(test_user1, group_id, node_id)
+    trigger_auto_id, action_auto_id = _seed_node_data(test_user1, group_id, valid_device)
 
     # --- Act: disassociate ---
     user1_group_api.remove_node_from_group(group_id, node_id)
@@ -246,9 +263,8 @@ def test_remove_node_from_group(test_user1, valid_device):
     assert valid_device.get_shadow(f"params-{group_id}") is None, \
         "Group shadow should be deleted after disassociation"
 
-    # User Tags: iparams shadow still exists but user section cleared
-    iparams = valid_device.get_shadow("iparams")
-    assert iparams is not None, "iparams shadow should still exist"
+    # User Tags: deleted
+    assert_user_tags_cleared(valid_device)
 
     # Thing Attributes: group_id cleared
     attrs = describe_thing_attributes(node_id, REGION)
@@ -257,6 +273,10 @@ def test_remove_node_from_group(test_user1, valid_device):
 
     # --- Assert: async side-effects (node_data_reset Lambda) ---
     assert_node_data_deleted(test_user1, group_id, node_id, trigger_auto_id, action_auto_id)
+
+    # Re-associate last: the timeseries read needs access back, and every assertion above needs the node removed.
+    assert test_user1.do_user_node_assoc(valid_device, group_id) is None, "Re-association failed"
+    assert_node_timeseries_deleted(test_user1, group_id, node_id)
 
     user1_group_api.delete_group(group_id)
 
@@ -482,6 +502,7 @@ def test_cross_user_reassociation(test_user1, test_user2, valid_device):
       Thing Attributes     : replaced with new group id
       Schedules            : deleted for node (async, old group data)
       Triggers             : deleted for node (async, old group data)
+      Timeseries           : raw and processed deleted for node (async, unreadable by the new owner)
       Automations (trigger): deleted for node in old group (async)
       Automations (action) : updated / deleted if empty in old group (async)
       New group            : node present, new getGroupInfo notification sent
@@ -497,10 +518,16 @@ def test_cross_user_reassociation(test_user1, test_user2, valid_device):
     result = test_user1.do_user_node_assoc(valid_device, group_id_1)
     assert result is None, f"Association by user1 failed: {result}"
 
-    trigger_auto_id, action_auto_id = seed_node_data(test_user1, group_id_1, node_id)
+    trigger_auto_id, action_auto_id = _seed_node_data(test_user1, group_id_1, valid_device)
 
-    # --- Act: user2 re-associates ---
-    result = test_user2.do_user_node_assoc(valid_device, group_id_2)
+    # --- Act: user2 re-associates, with the device connected to receive the getGroupInfo push ---
+    assert connect_device_with_retry(valid_device), "Failed to connect device before re-association"
+    valid_device.clear_queues()
+    try:
+        result = test_user2.do_user_node_assoc(valid_device, group_id_2)
+        got_group_info = valid_device.wait_for_group_info()
+    finally:
+        valid_device.disconnect()
     assert result is None, f"Cross-user re-association failed: {result}"
 
     # --- Assert: synchronous side-effects ---
@@ -510,6 +537,11 @@ def test_cross_user_reassociation(test_user1, test_user2, valid_device):
     grp2 = next((g for g in groups_2["groups"] if g["group_id"] == group_id_2), None)
     assert grp2 is not None, "User2's group not found"
     assert node_id in grp2.get("node_ids", []), "Node should be in user2's group"
+
+    # New group: getGroupInfo pushed to the device with the new group
+    assert got_group_info, "Device did not receive a getGroupInfo notification after re-association"
+    assert valid_device.group_id == group_id_2, \
+        f"getGroupInfo should carry {group_id_2}, got {valid_device.group_id!r}"
 
     # Node group entry: old mapping removed
     groups_1 = user1_group_api.list_groups()
@@ -526,12 +558,12 @@ def test_cross_user_reassociation(test_user1, test_user2, valid_device):
     assert valid_device.get_shadow(f"params-{group_id_1}") is None, \
         "Old group shadow should be deleted after re-association"
 
-    # User Tags: iparams shadow still exists but user section cleared
-    iparams = valid_device.get_shadow("iparams")
-    assert iparams is not None, "iparams shadow should still exist"
+    # User Tags: deleted for node in old group
+    assert_user_tags_cleared(valid_device)
 
     # --- Assert: async side-effects (node_data_reset Lambda on old group) ---
     assert_node_data_deleted(test_user1, group_id_1, node_id, trigger_auto_id, action_auto_id)
+    assert_node_timeseries_deleted(test_user2, group_id_2, node_id)
 
     user1_group_api.delete_group(group_id_1)
     user2_group_api.delete_group(group_id_2)

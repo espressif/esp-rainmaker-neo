@@ -381,10 +381,21 @@ timeseries query service. Query-string parameters are stashed on the context
 the three `GET` paths is documented under the `Node Timeseries` tag in
 `docs/api/Api_Swagger.yaml`.
 
-`Put` is unsupported (data enters only via MQTT). `Delete` removes all raw
-and processed data for the node — it reads the node config to learn the
-parameter list, then batch-deletes each `(key, data_type)` from both tables —
-but no API Gateway method exposes it, so only `GET` is reachable in practice.
+`Put` is unsupported (data enters only via MQTT). `Delete` is an
+internal-only purge, not a user API: it removes all raw and processed data
+for the node — it reads the node config to learn the parameter list, then
+batch-deletes each `(key, data_type)` from both tables — and runs only from
+the `node_data_reset` Lambda when a node is removed from its group or reset
+(see [node_assoc.md](node_assoc.md#async-cleanup-node_data_reset-lambda)).
+
+The generic route rejects timeseries on purpose. The literal `/timeseries`
+resource exists only to hold the three sub-resources and has no methods of
+its own, so API Gateway sends any method on it to the sibling
+`/v1/groups/{groupId}/nodes/{nodeId}/{serviceName}` resource with
+`serviceName = timeseries`. The handler answers that with the same `404` as
+an unknown service (`service not found: timeseries`) for `GET`, `PUT` and
+`DELETE` alike, so the three `GET` sub-resources above are the only public
+timeseries routes.
 
 All read paths independently enforce `NodeGet` authorization on the node,
 and the DB layer re-checks it on every query.
@@ -540,8 +551,10 @@ The query endpoints run inside the shared node service Lambda and reuse its
 existing role and group/`NodeGet` authorization; the timeseries feature adds
 no dedicated query Lambda or query-specific IAM. The routes are wired in the
 node service API Gateway as **`GET`-only** methods on
-the `raw` / `latest` / `aggregates` sub-resources. The handler also implements
-`Delete`, but no API Gateway method exposes it, so it is not a reachable route.
+the `raw` / `latest` / `aggregates` sub-resources. `Delete` is internal-only
+and runs from node reset; requests that fall through to the generic
+`{serviceName}` route as `timeseries` get a `404` from the handler (§4.1), so
+no API Gateway change is needed to keep the purge off the public API.
 
 ---
 

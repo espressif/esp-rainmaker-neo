@@ -6,7 +6,12 @@ import time
 from queue import Empty
 
 from py_sdk.test_group import Group
-from py_sdk.test_util import assert_node_data_deleted, seed_node_data
+from py_sdk.test_util import (
+    assert_node_data_deleted,
+    assert_node_timeseries_deleted,
+    assert_user_tags_cleared,
+    seed_node_data,
+)
 from test.itest.conftest import connect_device_with_retry
 
 
@@ -62,10 +67,7 @@ def test_node_reset_disassociates_node(test_user1, valid_device):
 
         # Seed schedule, trigger, and automations so we can assert the async
         # node_data_reset cleanup actually fires (not just the disassociation).
-        trigger_auto_id, action_auto_id = seed_node_data(test_user1, group_id, node_id)
-
-        assert test_user1.put_node_tags(group_id, node_id, {"env": "test"}) is not None, \
-            "Failed to seed user tag before reset"
+        trigger_auto_id, action_auto_id = seed_node_data(test_user1, group_id, valid_device)
 
         # Firmware announces it factory-reset itself.
         assert valid_device.send_direct_notification({"node_reset": True}), \
@@ -90,13 +92,11 @@ def test_node_reset_disassociates_node(test_user1, valid_device):
         # test_remove_node_from_group.
         assert_node_data_deleted(test_user1, group_id, node_id, trigger_auto_id, action_auto_id)
 
-        iparams = valid_device.get_shadow("iparams")
-        user_tags = (
-            (iparams or {}).get("state", {}).get("reported", {})
-            .get("data", {}).get("user", {}).get("t")
-        )
-        assert not user_tags, \
-            f"iparams user tags should be cleared after node_reset, got {user_tags!r}"
+        assert_user_tags_cleared(valid_device)
+
+        # Re-associate last: the timeseries read needs access back, and re-association also clears the user tags checked above.
+        assert test_user1.do_user_node_assoc(valid_device, group_id) is None, "Re-association failed"
+        assert_node_timeseries_deleted(test_user1, group_id, node_id)
 
     finally:
         try:
