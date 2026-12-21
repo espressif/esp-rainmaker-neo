@@ -1023,7 +1023,7 @@ class Device:
         return None
 
     @requires('mqtt', 'group_info', blocked=False)
-    def publish_timeseries_data(self, k, data_type, value, cumulative=False, timezone="UTC", timestamp=None, basic_ingest=True):
+    def publish_timeseries_data(self, k, data_type, value, cumulative=False, timezone="UTC", timestamp=None, basic_ingest=True, d=None):
         """Publish timeseries data to the device's timeseries topic.
 
         Args:
@@ -1036,6 +1036,7 @@ class Device:
             basic_ingest (bool): When True (default), publish via the Basic
                 Ingest form `$aws/rules/node_ts_rule/<topic>` to save
                 messaging costs. Pass False to publish on the direct topic.
+            d: Optional TTL in days; sent as-is so tests can send invalid values.
 
         Returns:
             bool: True if successful, False otherwise
@@ -1061,6 +1062,8 @@ class Device:
             "v": value,
             "cumulative": cumulative
         }
+        if d is not None:
+            payload["d"] = d
 
         return self._publish_to_topic(topic, payload, "timeseries data")
 

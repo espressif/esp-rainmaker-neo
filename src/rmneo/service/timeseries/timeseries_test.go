@@ -499,6 +499,43 @@ var _ = Describe("TimeseriesDB", func() {
 		mockDB.ProfileReset()
 	})
 
+	Describe("ExpiresOnFromTTLDays", func() {
+		DescribeTable("valid d",
+			func(raw string, want int64) {
+				got, ok := timeseries_db.ExpiresOnFromTTLDays(1760860800000, json.RawMessage(raw))
+				Expect(ok).To(BeTrue())
+				Expect(got).To(Equal(want))
+			},
+			Entry("30 days", `30`, int64(1763452800)),
+			Entry("integral decimal", `30.0`, int64(1763452800)),
+			Entry("lower bound", `1`, int64(1760860800+86400)),
+			Entry("upper bound", `65535`, int64(1760860800+65535*86400)),
+		)
+		DescribeTable("invalid or absent d",
+			func(raw string) {
+				_, ok := timeseries_db.ExpiresOnFromTTLDays(1760860800000, json.RawMessage(raw))
+				Expect(ok).To(BeFalse())
+			},
+			Entry("absent", ``), Entry("null", `null`), Entry("zero", `0`), Entry("negative", `-1`),
+			Entry("fractional", `1.5`), Entry("too large", `65536`), Entry("string", `"30"`),
+			Entry("bool", `true`), Entry("object", `{}`),
+		)
+		It("sets ExpiresOn only for a valid d", func() {
+			point := timeseries_db.NodeTimeseriesPayload{Key: "temperature", DataType: "float", Timestamp: 1760860800000, Value: json.RawMessage("25.5"), TTLDays: json.RawMessage("30")}
+			entry, err := timeseriesDB.UnMarshalNodePayloadToTimeseriesEntry("node-1", point)
+			Expect(err).To(BeNil())
+			Expect(entry.ExpiresOn).To(Equal(int64(1763452800)))
+
+			point.TTLDays = json.RawMessage("true")
+			entry, err = timeseriesDB.UnMarshalNodePayloadToTimeseriesEntry("node-1", point)
+			Expect(err).To(BeNil())
+			Expect(entry.ExpiresOn).To(BeZero())
+			item, err := attributevalue.MarshalMap(entry)
+			Expect(err).To(BeNil())
+			Expect(item).ToNot(HaveKey("expires_on"))
+		})
+	})
+
 	Describe("GetTimeseriesData", func() {
 		Context("when no data exists", func() {
 			It("should return empty array", func() {

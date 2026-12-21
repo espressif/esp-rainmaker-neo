@@ -6,6 +6,7 @@ import calendar
 import os
 import time
 from datetime import datetime
+from uuid import uuid4
 
 import boto3
 import pytest
@@ -740,3 +741,100 @@ def test_a_refused_batch_write_stores_nothing_after_it(associated_device):
     # The two messages are not ordered, so the refused one gets as long again as a queued message takes.
     time.sleep(20)
     assert _row_count(RAW_TABLE, node_id, "behindrefused") == 0, "points after the refused write were stored"
+
+
+TTL_DAY_SECONDS = 86400
+
+# (label, d, expected retention in days); d=None publishes no d, and None days means no expires_on.
+TTL_CASES = [
+    ("int", 30, 30),
+    ("integral_float", 30.0, 30),
+    ("absent", None, None),
+    ("zero", 0, None),
+    ("negative", -1, None),
+    ("fractional", 1.5, None),
+    ("too_large", 65536, None),
+    ("string", "30", None),
+    ("bool", True, None),
+    ("object", {}, None),
+]
+
+
+def _wait_for_raw_item(node_id, key, dt, ts_ms, timeout_s=60):
+    table = _table(RAW_TABLE)
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        item = table.get_item(Key={"node_key_dt": f"{node_id}.{key}.{dt}", "ts": ts_ms}, ConsistentRead=True).get("Item")
+        if item:
+            return item
+        time.sleep(2)
+    return None
+
+
+def _expiry_mismatches(node_id, cases_by_key, ts_ms):
+    """Every case whose stored expires_on differs from what its d should produce, so one failure lists them all."""
+    timestamp = ts_ms // 1000
+    mismatches = []
+    for key, (label, d, days) in cases_by_key.items():
+        item = _wait_for_raw_item(node_id, key, "float", ts_ms)
+        if item is None:
+            mismatches.append(f"{label} (d={d!r}): point not stored")
+            continue
+        expected = "absent" if days is None else timestamp + days * TTL_DAY_SECONDS
+        actual = item.get("expires_on", "absent")
+        if actual is None:
+            actual = "NULL"
+        elif actual != "absent":
+            actual = int(actual)
+        if actual != expected:
+            mismatches.append(f"{label} (d={d!r}): expires_on {actual}, expected {expected}")
+    return mismatches
+
+
+def _ttl_key():
+    return f"ttl_{uuid4().hex[:8]}"
+
+
+def _ready_device(associated_device):
+    device, _, _, _ = associated_device
+    assert connect_device_with_retry(device), "Failed to connect device"
+    device.get_group_info()
+    return device
+
+
+def test_ttl_single_point_expiry(associated_device):
+    """Each TTL case through the single-point rule, on both the Basic Ingest and the direct topic."""
+    device = _ready_device(associated_device)
+    ts_ms = int(time.time()) * 1000
+
+    cases_by_key = {}
+    for basic_ingest in (True, False):
+        for label, d, days in TTL_CASES:
+            key = _ttl_key()
+            topic = "basic_ingest" if basic_ingest else "direct_topic"
+            cases_by_key[key] = (f"{topic}/{label}", d, days)
+            assert device.publish_timeseries_data(key, "float", 1.5, timestamp=ts_ms // 1000, basic_ingest=basic_ingest, d=d)
+
+    mismatches = _expiry_mismatches(device.node_thing_name, cases_by_key, ts_ms)
+    assert not mismatches, "single-point expiry mismatches:\n" + "\n".join(mismatches)
+
+
+def test_ttl_batch_point_expiry(associated_device):
+    """Each TTL case as one point of a single batch; the expected values are the single-point test's, so passing both proves the paths agree."""
+    device = _ready_device(associated_device)
+    ts_ms = int(time.time()) * 1000
+
+    cases_by_key = {}
+    points = []
+    for label, d, days in TTL_CASES:
+        key = _ttl_key()
+        cases_by_key[key] = (label, d, days)
+        point = {"k": key, "dt": "float", "t": ts_ms, "v": 1.5}
+        if d is not None:
+            point["d"] = d
+        points.append(point)
+
+    assert device.publish_timeseries_batch(points)
+
+    mismatches = _expiry_mismatches(device.node_thing_name, cases_by_key, ts_ms)
+    assert not mismatches, "batch expiry mismatches:\n" + "\n".join(mismatches)
