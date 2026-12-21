@@ -109,10 +109,10 @@ All boundary math is done in the sample's own timezone (`tz`), so a "day"
 means the device's local day, not a UTC day.
 
 Windows are named by a stable `interval_key` string, e.g.
-`hourly#2025-01-04T14`, `daily#2025-01-04`, `weekly#2025-01-04`,
+`hourly#2025-01-04T14`, `daily#2025-01-04`, `weekly#2024-12-30`,
 `monthly#2025-01`. The `interval_key` doubles as the processed table's sort
 key, which makes range queries over history a direct key-condition query
-rather than a scan-and-filter (§4.2).
+rather than a scan-and-filter (§4.5).
 
 ### 2.4 Timestamp units (a cross-layer subtlety)
 
@@ -342,12 +342,12 @@ aggregate *consumption* — the delta between successive readings:
   as the new window's baseline, so consumption is continuous across
   boundaries.
 
-### 3.5 Processed table — `processed_ts_data`
+### 3.6 Processed table — `processed_ts_data`
 
 - **Partition key:** `node_key_dt` (String).
 - **Sort key:** `interval_key` (String) — `"current"` for the live rollup, or
   a window key like `hourly#2025-01-04T14` / `daily#2025-01-04` /
-  `weekly#2025-01-04` / `monthly#2025-01` for archived windows.
+  `weekly#2024-12-30` / `monthly#2025-01` for archived windows.
 - **No stream** — this is a terminal
   destination table, not a trigger for further processing.
 

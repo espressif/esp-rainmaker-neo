@@ -63,20 +63,6 @@ func Register() {
 	service.Registry().RegisterNodeService(NewTimeseriesService())
 }
 
-// TimeseriesQueryRequest represents the request structure for querying timeseries data
-type TimeseriesQueryRequest struct {
-	DataKey   string `json:"key"`
-	DataType  string `json:"data_type"`
-	StartTime int64  `json:"start_time,omitempty"`
-	EndTime   int64  `json:"end_time,omitempty"`
-	Limit     int32  `json:"limit,omitempty"`
-}
-
-// TimeseriesQueryResponse represents the response structure for timeseries queries
-type TimeseriesQueryResponse struct {
-	Data []TimeseriesDataPoint `json:"data"`
-}
-
 // TimeseriesDataPoint represents a single timeseries data point
 type TimeseriesDataPoint struct {
 	Timestamp  int64       `json:"ts"`
