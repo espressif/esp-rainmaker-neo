@@ -82,6 +82,9 @@ func HandleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 			serviceName = "schedule"
 		case "triggers":
 			serviceName = "trigger"
+		case "timeseries":
+			// API Gateway falls back to {serviceName} for DELETE/PUT/GET on the literal /timeseries resource; Delete is the internal node-reset purge, so users must not reach it.
+			return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("service not found: "+serviceName)), nil
 		}
 
 	default:

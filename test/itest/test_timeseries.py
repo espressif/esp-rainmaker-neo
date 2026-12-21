@@ -186,7 +186,8 @@ def test_timeseries_comprehensive(associated_device, basic_ingest):
                 group_id=group_id,
                 node_id=device_thing_name,
                 key=path,
-                data_type=data_type
+                data_type=data_type,
+                start_time=0
             )
 
             # Validate response structure
@@ -385,6 +386,7 @@ def test_timeseries_comprehensive(associated_device, basic_ingest):
         node_id=device_thing_name,
         key=first_param["name"],
         data_type=first_param["dt"],
+        start_time=0,
         page_size=1
     )
 
@@ -400,6 +402,7 @@ def test_timeseries_comprehensive(associated_device, basic_ingest):
                 node_id=device_thing_name,
                 key=first_param["name"],
                 data_type=first_param["dt"],
+                start_time=0,
                 page_size=1,
                 start_key=paginated_response["next_key"]
             )
@@ -428,6 +431,7 @@ def test_timeseries_comprehensive(associated_device, basic_ingest):
                 node_id=device_thing_name,
                 key="temperature",
                 data_type="float",
+                start_time=0,
                 page_size=3,
                 start_key=start_key
             )
@@ -518,7 +522,8 @@ def test_timeseries_comprehensive(associated_device, basic_ingest):
             group_id=group_id,
             node_id=device_thing_name,
             key="temperature",
-            data_type="float"
+            data_type="float",
+            start_time=0
         )
     print("✅ Unauthorized access properly blocked")
 
@@ -559,29 +564,11 @@ def test_timeseries_cross_tenant_read_denied(two_tenants):
     )
 
 
-# Deleting a node's timeseries data must actually delete it, from both tables.
-#
-# The purge names the sort key explicitly when batch-deleting. Naming the raw table's `ts` against
-# the processed-aggregate table matched no attribute, which aborted the purge on its first
-# parameter: processed aggregates were never removed and raw data past the first parameter was left
-# behind.
-#
-# This test asserts on the TABLE CONTENTS rather than the API response, because the defect's
-# signature is precisely that the API answers 200 while deleting nothing.
-#
-# The suite has no other coverage of this path: `GetTimeSeriesParams` only returns parameters whose
-# config carries the `time_series` property, and no other test device declares one, so for every
-# other node the purge is a no-op before it reaches the code under test. This test sets a real
-# config first for that reason.
 RAW_TABLE = "rmng-raw-ts-data"
 PROCESSED_TABLE = "rmng-processed-ts-data"
 
 PARAM_KEY = "purgeparam"
 PARAM_DT = "float"
-
-# Backdated days, oldest first, so the processed table holds archived windows as well as the open
-# "current" row — a purge has to take both, and only a later sample closes a window.
-DAYS = ["2024-05-10", "2024-05-11", "2024-05-12"]
 
 AGGREGATION_TIMEOUT_S = 180
 AGGREGATION_POLL_S = 10
@@ -606,83 +593,6 @@ def _row_count(table_name, node_id, param_key=PARAM_KEY):
         ConsistentRead=True,
     )
     return resp["Count"]
-
-
-@pytest.fixture
-def node_with_timeseries_history(associated_device):
-    """A node whose config declares a time_series param, with data in both tables."""
-    device, group_id, test_user1, _ = associated_device
-    assert connect_device_with_retry(device), "failed to connect device"
-    device.get_group_info()
-
-    # Without the time_series property the purge finds no parameters and never reaches the
-    # code under test, so this config is load-bearing, not decoration.
-    assert device.set_node_config({
-        "node_id": device.node_thing_name,
-        "info": {"fw_version": "1.0", "type": "test.purge"},
-        "devices": [{
-            "id": "sensor",
-            "type": "esp.device.sensor",
-            "params": [{
-                # NodeCfgDeviceParam.ID is json "id"; "name" leaves it empty and the purge then
-                # targets an empty partition key, deleting nothing while still returning 200.
-                "id": PARAM_KEY,
-                "type": "esp.param.temperature",
-                "data_type": PARAM_DT,
-                "properties": ["read", "time_series"],
-            }],
-        }],
-    }), "failed to set a node config declaring a time_series param"
-
-    for date_str in DAYS:
-        assert device.publish_timeseries_data(
-            k=PARAM_KEY, data_type=PARAM_DT, value=1.0,
-            timestamp=_midday_epoch_seconds(date_str), timezone="UTC",
-        ), f"failed to publish the {date_str} sample"
-        time.sleep(1)
-
-    node_id = device.node_thing_name
-
-    # Precondition: both tables must actually hold rows, or a passing purge proves nothing.
-    deadline = time.time() + AGGREGATION_TIMEOUT_S
-    while time.time() < deadline:
-        if _row_count(RAW_TABLE, node_id) > 0 and _row_count(PROCESSED_TABLE, node_id) > 0:
-            break
-        time.sleep(AGGREGATION_POLL_S)
-    else:
-        pytest.skip(
-            f"timeseries data never landed in both tables within {AGGREGATION_TIMEOUT_S}s "
-            f"(raw={_row_count(RAW_TABLE, node_id)}, processed={_row_count(PROCESSED_TABLE, node_id)}) "
-            "— ingest or stream-processor problem, not the purge defect"
-        )
-
-    return device, group_id, test_user1, node_id
-
-
-def test_purge_empties_both_timeseries_tables(node_with_timeseries_history):
-    """DELETE .../timeseries must leave neither raw samples nor processed aggregates behind."""
-    _, group_id, test_user1, node_id = node_with_timeseries_history
-
-    raw_before = _row_count(RAW_TABLE, node_id)
-    processed_before = _row_count(PROCESSED_TABLE, node_id)
-    assert raw_before > 0 and processed_before > 0, "precondition: both tables should hold rows"
-
-    response = test_user1.make_api_request(
-        "DELETE", f"/v1/groups/{group_id}/nodes/{node_id}/timeseries"
-    )
-    assert response.status_code == 200, f"purge returned {response.status_code}: {response.text}"
-
-    # Assert on the tables, not the response: the defect is a 200 that deleted nothing.
-    raw_after = _row_count(RAW_TABLE, node_id)
-    processed_after = _row_count(PROCESSED_TABLE, node_id)
-
-    assert raw_after == 0, (
-        f"{raw_after} of {raw_before} raw rows survived the purge for node {node_id}"
-    )
-    assert processed_after == 0, (
-        f"{processed_after} of {processed_before} processed aggregate rows survived the purge "
-        f"for node {node_id}"
-    )
 
 
 # Historical-aggregate queries must return the window that was asked for.

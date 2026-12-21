@@ -27,6 +27,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/schedule"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/timeseries"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
@@ -327,6 +328,32 @@ var _ = Describe("NodeService", func() {
 		deletedScheduleData, err := nd.GetServiceData("schedule")
 		Expect(err).To(BeNil())
 		Expect(deletedScheduleData).To(BeNil())
+	})
+
+	Context("generic service route with serviceName timeseries", func() {
+		BeforeEach(func() {
+			// Registered so a 404 proves the route rejects timeseries, not that the registry lacks it.
+			timeseries.Register()
+			request.PathParameters["serviceName"] = "timeseries"
+		})
+
+		DescribeTable("returns 404 like an unknown service",
+			func(method string) {
+				request.HTTPMethod = method
+				request.Body = "{}"
+
+				response, err := HandleRequest(testCtx, request)
+				Expect(err).To(BeNil())
+				Expect(response.StatusCode).To(Equal(http.StatusNotFound))
+
+				var responseData map[string]interface{}
+				Expect(json.Unmarshal([]byte(response.Body), &responseData)).To(Succeed())
+				Expect(responseData["message"]).To(Equal("service not found: timeseries"))
+			},
+			Entry("GET", "GET"),
+			Entry("PUT", "PUT"),
+			Entry("DELETE", "DELETE"),
+		)
 	})
 
 	Context("config service PUT", func() {

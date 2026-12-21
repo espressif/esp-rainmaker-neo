@@ -2927,12 +2927,12 @@ class User:
             node_id (str): Node ID
             key (str): Data point key
             data_type (str): Data type (int, float, bool, string)
-            start_time (int): Start timestamp (optional)
+            start_time (int): Start timestamp in ms; required for raw, 0 means no lower bound
             end_time (int): End timestamp (optional)
             page_size (int): Maximum number of records per page (optional)
             start_key (str): Pagination token from a previous response's next_key (optional)
-            type (str): Data type - raw (default), latest, aggregates (optional)
-            window (str): Specific window for aggregates (hourly, daily, weekly, monthly)
+            type (str): Sub-resource to query - raw (default), latest, aggregates (optional)
+            window (str): Window for aggregates (hourly, daily, weekly, monthly); required for aggregates
             date (str): Specific date for historical aggregates (YYYY-MM-DD format)
             start_date (str): Start date for historical aggregates date range (YYYY-MM-DD format)
             end_date (str): End date for historical aggregates date range (YYYY-MM-DD format)
@@ -2953,8 +2953,6 @@ class User:
             params['page_size'] = page_size
         if start_key is not None:
             params['start_key'] = start_key
-        if type is not None:
-            params['type'] = type
         if window is not None:
             params['window'] = window
         if date is not None:
@@ -2964,7 +2962,7 @@ class User:
         if end_date is not None:
             params['end_date'] = end_date
 
-        response = self.make_api_request('GET', f'/v1/groups/{group_id}/nodes/{node_id}/timeseries', params=params)
+        response = self.make_api_request('GET', f'/v1/groups/{group_id}/nodes/{node_id}/timeseries/{type or "raw"}', params=params)
         if response.status_code in (200, 201):
             return response.json()
         elif response.status_code == 401 or response.status_code == 403:
@@ -2989,8 +2987,8 @@ class User:
         Returns:
             dict: API response containing latest timeseries data
         """
-        response = self.make_api_request('GET', f'/v1/groups/{group_id}/nodes/{node_id}/timeseries',
-                                       params={'key': key, 'data_type': data_type, 'type': 'latest'})
+        response = self.make_api_request('GET', f'/v1/groups/{group_id}/nodes/{node_id}/timeseries/latest',
+                                       params={'key': key, 'data_type': data_type})
         if response.status_code in (200, 201):
             return response.json()
         elif response.status_code == 401 or response.status_code == 403:
@@ -3001,7 +2999,7 @@ class User:
 
     # Wrapper methods for comprehensive timeseries API testing
     def get_node_timeseries_api_info(self, group_id, node_id):
-        """Get timeseries API information by calling the endpoint with no parameters.
+        """Get timeseries API information by calling the raw endpoint with no parameters.
 
         Args:
             group_id (str): Group ID
@@ -3010,7 +3008,7 @@ class User:
         Returns:
             dict: API response containing service information and examples
         """
-        response = self.make_api_request('GET', f'/v1/groups/{group_id}/nodes/{node_id}/timeseries')
+        response = self.make_api_request('GET', f'/v1/groups/{group_id}/nodes/{node_id}/timeseries/raw')
         if response.status_code in (200, 201):
             return response.json()
         else:
