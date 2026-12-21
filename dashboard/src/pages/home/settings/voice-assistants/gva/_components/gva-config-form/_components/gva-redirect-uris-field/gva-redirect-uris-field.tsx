@@ -15,9 +15,9 @@ import type { GvaRedirectUrisFieldProps } from "./gva-redirect-uris-field.props"
 const noop = () => {};
 
 /**
- * Read-only display of the server-computed redirect URIs, with an info note
- * explaining they are derived from the project ID. The note lives here (above
- * the list), not inside the reusable {@link UrlListManager}.
+ * Read-only display of the redirect URIs registered on the GVA OAuth client,
+ * with an info note on where they come from. The note lives here (above the
+ * list), not inside the reusable {@link UrlListManager}.
  */
 export default function GvaRedirectUrisField({
   uris,
@@ -51,7 +51,7 @@ export default function GvaRedirectUrisField({
       <Alert type="info" variant="soft">
         {t(
           "gva.form.redirectUris.info",
-          "Redirect URIs are automatically calculated from the project ID.",
+          "Saving registers the redirect URI calculated from the project ID. The list shows every redirect URI registered on the OAuth client.",
         )}
       </Alert>
       <UrlListManager

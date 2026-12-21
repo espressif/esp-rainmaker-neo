@@ -14,6 +14,7 @@ import (
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
+	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/clients"
 	"github.com/espressif/esp-rainmaker-neo/src/gva"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
@@ -312,6 +313,74 @@ var _ = Describe("GVA Config", func() {
 			var respBody map[string]interface{}
 			Expect(json.Unmarshal([]byte(response.Body), &respBody)).To(Succeed())
 			Expect(respBody).NotTo(HaveKey("private_key"))
+		})
+
+		storeConfig := func(sa gva.ServiceAccount) {
+			requestBody, _ := json.Marshal(sa)
+			request.Body = string(requestBody)
+			response, err := handler(ctx, request)
+			Expect(err).To(BeNil())
+			Expect(response.StatusCode).To(Equal(http.StatusOK))
+		}
+
+		getConfig := func() events.APIGatewayProxyResponse {
+			request.HTTPMethod = "GET"
+			request.Body = ""
+			response, err := handler(ctx, request)
+			Expect(err).To(BeNil())
+			return response
+		}
+
+		DescribeTable("returns the redirect URIs registered on the client row, not ones rebuilt from project_id",
+			func(setup func(), expected []string) {
+				setup()
+
+				response := getConfig()
+				Expect(response.StatusCode).To(Equal(http.StatusOK))
+				var respCfg GVAGetCfgResponse
+				Expect(json.Unmarshal([]byte(response.Body), &respCfg)).To(Succeed())
+				Expect(respCfg.RedirectURIs).To(ConsistOf(expected))
+			},
+			Entry("both projects' URIs after the project id changes", func() {
+				storeConfig(req)
+				updated := req
+				updated.ProjectID = "updated-project-id"
+				storeConfig(updated)
+			}, []string{
+				"https://oauth-redirect.googleusercontent.com/r/test-project-id",
+				"https://oauth-redirect.googleusercontent.com/r/updated-project-id",
+			}),
+			Entry("a URI registered outside the config API", func() {
+				storeConfig(req)
+				_, err := clients.NewService(rmngctx.NewRmngContextWithCtx(ctx, nil)).AddRedirectURIs(vaClientID, []string{"https://oauth-redirect-sandbox.googleusercontent.com/r/test-project-id"})
+				Expect(err).To(BeNil())
+			}, []string{
+				"https://oauth-redirect.googleusercontent.com/r/test-project-id",
+				"https://oauth-redirect-sandbox.googleusercontent.com/r/test-project-id",
+			}),
+			Entry("none when the service account is stored but its URI never registered, as after the va-client upgrade", func() {
+				body, _ := json.Marshal(req)
+				Expect(ssmutil.StoreParameter(ctx, gva.GVASSMServiceAccountJSONParam, string(body))).To(Succeed())
+			}, []string{}),
+		)
+
+		It("should fail when its OIDC client cannot be resolved", func() {
+			storeConfig(req)
+			Expect(clients.NewService(rmngctx.NewRmngContextWithCtx(ctx, nil)).Delete(vaClientID)).To(BeNil())
+
+			response := getConfig()
+			Expect(response.StatusCode).To(Equal(http.StatusInternalServerError))
+			Expect(response.Body).To(ContainSubstring("failed to get the OIDC client's redirect URIs"))
+		})
+
+		It("should fail when OIDC_VA_CLIENT_ID is not set", func() {
+			storeConfig(req)
+			os.Setenv("OIDC_VA_CLIENT_ID", "")
+			DeferCleanup(os.Setenv, "OIDC_VA_CLIENT_ID", vaClientID)
+
+			response := getConfig()
+			Expect(response.StatusCode).To(Equal(http.StatusInternalServerError))
+			Expect(response.Body).To(ContainSubstring("OIDC_VA_CLIENT_ID not configured"))
 		})
 
 		It("should return not found when GVA is not configured", func() {

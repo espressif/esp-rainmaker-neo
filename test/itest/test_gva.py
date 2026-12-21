@@ -80,8 +80,7 @@ def test_gva_configuration_is_readable(admin_user):
     assert body.get('project_id'), f"configured deployment must report a project_id: {body}"
     assert body.get('client_email'), f"configured deployment must report a client_email: {body}"
 
-    # The redirect URI Google links against is derived from the project id, so a mismatch
-    # here means account linking targets the wrong project.
+    # redirect_uris is what the GVA client row holds, so a missing project URI means Google's account linking is refused until the configuration is saved again.
     expected = f"https://oauth-redirect.googleusercontent.com/r/{body['project_id']}"
     assert expected in (body.get('redirect_uris') or []), \
         f"redirect_uris must contain {expected}: {body}"

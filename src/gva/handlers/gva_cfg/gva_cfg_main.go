@@ -133,9 +133,17 @@ func handleGetConfig(ctx context.Context, request events.APIGatewayProxyRequest)
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("failed to parse stored configuration"))
 	}
 
-	if saCfg.ProjectID != "" {
-		saCfg.RedirectURIs = []string{"https://oauth-redirect.googleusercontent.com/r/" + saCfg.ProjectID}
+	vaClientID := os.Getenv("OIDC_VA_CLIENT_ID")
+	if vaClientID == "" {
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("OIDC_VA_CLIENT_ID not configured"))
 	}
+	// Read from the client row, not rebuilt from project_id: POST only ever adds URIs, so the row can hold a previous project's URI or none at all after the va-client upgrade.
+	vaClient, err := clients.NewService(rmngctx.NewRmngContextWithCtx(ctx, nil)).Get(vaClientID)
+	if err != nil {
+		rlog.Error(ctx).Err(err).Msg("failed to get the OIDC client")
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("failed to get the OIDC client's redirect URIs"))
+	}
+	saCfg.RedirectURIs = vaClient.RedirectURIs
 
 	return utils.APIGwRespJSON(http.StatusOK, saCfg)
 }
