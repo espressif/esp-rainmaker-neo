@@ -163,7 +163,7 @@
       "submitError": "保存 GVA 配置失败。",
       "redirectUris": {
         "title": "重定向 URI",
-        "info": "重定向 URI 会根据项目 ID 自动生成。",
+        "info": "保存时会注册根据项目 ID 生成的重定向 URI。列表显示 OAuth 客户端上已注册的全部重定向 URI。",
         "emptyState": "配置保存后，重定向 URI 将显示在这里。",
         "deleteAriaLabel": "移除重定向 URI"
       },

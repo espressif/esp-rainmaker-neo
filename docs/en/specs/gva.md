@@ -133,8 +133,8 @@ The configuration is stored by calling the admin configuration API with the serv
 
 **Process**:
 1. Retrieve the service account JSON from SSM (`/rmng/gva/service_account_json`)
-2. Calculate redirect URI from `project_id`
-3. Return the full service account JSON with `redirect_uris` appended
+2. Read the redirect URIs registered on Google Home's own client (env var `OIDC_VA_CLIENT_ID`). Each POST adds to that set and nothing removes from it, so the list can hold an earlier project's URI, or be empty after the upgrade from the shared `va-client` until the configuration is saved again
+3. Return the service account JSON with `redirect_uris` set to that list
 
 **Response**:
 ```json
