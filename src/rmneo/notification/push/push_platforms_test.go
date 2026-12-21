@@ -6,6 +6,7 @@ package push
 
 import (
 	"encoding/json"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -259,6 +260,45 @@ var _ = Describe("Push Platform Formatters", func() {
 				Expect(err).To(BeNil())
 
 				Expect(msgAttrs).ToNot(HaveKey("AWS.SNS.MOBILE.APNS.PRIORITY"))
+			})
+		})
+
+		Describe("APNS collapse ID", func() {
+			It("should set the collapse ID attribute when CollapseId is given", func() {
+				_, msgAttrs, err := apnsFormatter.FormatMessage(&PushMessage{CollapseId: "node-1.connectivity"})
+				Expect(err).To(BeNil())
+
+				Expect(msgAttrs).To(HaveKey("AWS.SNS.MOBILE.APNS.COLLAPSE_ID"))
+				Expect(*msgAttrs["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"].StringValue).To(Equal("node-1.connectivity"))
+			})
+
+			// APNs rejects the whole push when apns-collapse-id exceeds 64 bytes; bridge child IDs (parent--suffix) easily do.
+			It("should hash a collapse ID longer than 64 bytes into a stable 64-char value", func() {
+				longID := "test-rsa-device-d06bd76c-e1ab-45fe-9525-b2d8fda0fbf4--light1.connectivity"
+				Expect(len(longID)).To(BeNumerically(">", 64))
+
+				_, first, err := apnsFormatter.FormatMessage(&PushMessage{CollapseId: longID})
+				Expect(err).To(BeNil())
+				_, second, err := apnsFormatter.FormatMessage(&PushMessage{CollapseId: longID})
+				Expect(err).To(BeNil())
+
+				collapseID := *first["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"].StringValue
+				Expect(collapseID).To(HaveLen(64))
+				Expect(collapseID).To(Equal(*second["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"].StringValue))
+			})
+
+			It("should keep a collapse ID of exactly 64 bytes unchanged", func() {
+				exact := strings.Repeat("a", 64)
+				_, msgAttrs, err := apnsFormatter.FormatMessage(&PushMessage{CollapseId: exact})
+				Expect(err).To(BeNil())
+				Expect(*msgAttrs["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"].StringValue).To(Equal(exact))
+			})
+
+			It("should not set the collapse ID attribute when CollapseId is empty", func() {
+				_, msgAttrs, err := apnsFormatter.FormatMessage(&PushMessage{GroupingId: "node-1.node.alert"})
+				Expect(err).To(BeNil())
+
+				Expect(msgAttrs).ToNot(HaveKey("AWS.SNS.MOBILE.APNS.COLLAPSE_ID"))
 			})
 		})
 	})

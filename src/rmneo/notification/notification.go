@@ -125,6 +125,12 @@ type ShadowUpdateNotification struct {
 	State      node.ReportedOrDesiredShadow
 }
 
+// IsConnectivityChange reports whether the update moved `online` without a notify bump: a delta of {online:false} or {online:true, params:{Light:{...}}} counts; one also carrying params.notify is a device alert and does not.
+func (s *ShadowUpdateNotification) IsConnectivityChange() bool {
+	_, notifyChanged := s.Delta.Params["notify"]
+	return s.Delta.Online != nil && !notifyChanged
+}
+
 // DirectNotification is the data that is received for a direct notification
 type DirectNotification struct {
 	NodeID     string

@@ -294,7 +294,7 @@ No GSIs today. Admin "cascade-delete on integration deletion" is not implemented
 
 ## Send path
 
-Triggered by the dispatcher when the incoming event's `notify` map contains a `"push"` key.
+Triggered by the dispatcher when the incoming event's `notify` map contains a `"push"` key, or when the node's `online` flips (see [notifications-connectivity.md](notifications-connectivity.md)).
 
 1. Stamp `type`, `ts` (unix timestamp) and the channel-agnostic event data into the outbound message.
 2. For each user in the resolved list, load **every** endpoint row (`GetUserEntries(user_id)` — one Query, no per-type filter at the DB layer). The per-row dispatch in step 4 skips rows whose `integration_id` is not a push prefix (`APNS_`, `GCM_`); they remain in the result set but no Publish is issued.
@@ -331,6 +331,7 @@ Triggered by the dispatcher when the incoming event's `notify` map contains a `"
 ```
 
 - `category` and `thread-id` are omitted if empty.
+- A collapse ID, when set, goes in the SNS message attribute `AWS.SNS.MOBILE.APNS.COLLAPSE_ID` (APNS `apns-collapse-id`), so a newer notification replaces an older one with the same ID. `thread-id` only groups them. APNS rejects a collapse ID over 64 bytes, so a longer one is sent as its SHA-256 hex.
 - `event_data` is the channel-agnostic extra data attached by the dispatch step; omitted if absent.
 - Priority is mapped to the SNS message attribute `AWS.SNS.MOBILE.APNS.PRIORITY`, not the body:
   - `low` → `1`
@@ -365,7 +366,9 @@ The push channel currently produces a payload only for **shadow update** notific
 | event name  | `node_alert`                                                                      |
 | grouping ID | `<nodeID>.node.alert` (drives APNS `thread-id` and GCM `event_data.notif_grp_id`) |
 
-Title and body are filled in afterwards by the localized-message lookup keyed on the event name. Direct notifications are not currently marshalled to push — the marshal step fails and the dispatcher continues.
+Online-only shadow updates produce `node_connected` / `node_disconnected` instead — see [notifications-connectivity.md](notifications-connectivity.md).
+
+Title and body are filled in afterwards by the localized-message lookup keyed on the event name. An event name with no configured text falls back to the `node_alert` text. Direct notifications are not currently marshalled to push — the marshal step fails and the dispatcher continues.
 
 > Known limitation: only `{nodeID}` is substitutable in push message templates today. Any other placeholder is left unsubstituted, since no other fields (shadow params, delta, notify payload) are forwarded into the substitution map.
 

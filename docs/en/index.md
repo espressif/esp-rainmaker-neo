@@ -84,6 +84,7 @@ specs/sidewalk
 
 specs/notifications
 specs/notifications-push
+specs/notifications-connectivity
 specs/notifications-webhooks
 ```
 
@@ -255,6 +256,8 @@ behind that overview:
   model that the individual channels plug into.
 - [Mobile Push Notifications](specs/notifications-push.md) — the mobile push
   channel.
+- [Online / Offline Push Notifications](specs/notifications-connectivity.md) —
+  pushing node connectivity changes to the group's users.
 - [Outbound Webhooks](specs/notifications-webhooks.md) — the outbound webhook
   channel.
 

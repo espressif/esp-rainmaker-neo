@@ -56,9 +56,19 @@ func LoadPushTextConfigFromDefaults(c *PushTextConfig) {
 		Default: PushTextLocale{
 			Title: "ESP RainMaker",
 			Event: map[string]*PushTextForEvent{
-				"node_alert": {
+				EventNodeAlert: {
 					Title:    "Node Alert",
 					Text:     "Node {nodeID} has an alert!",
+					Priority: "high",
+				},
+				EventNodeConnected: {
+					Title:    "Device online",
+					Text:     "Node {nodeID} is back online",
+					Priority: "high",
+				},
+				EventNodeDisconnected: {
+					Title:    "Device offline",
+					Text:     "Node {nodeID} is offline",
 					Priority: "high",
 				},
 				"test": {
@@ -164,8 +174,12 @@ func NewPushMessageWithEvent(name string, data map[string]string) PushMessageWit
 // LoadMessage returns a push message for the given event and data
 // We could probably populate other fields of the PushMessage here, but we don't do that for now
 func (p *PushMessageWithEvent) LoadMessage(locale string) {
-	// Default Text for the event must exist
-	pushText := *GPushTextConfig.Default.Event[p.Name]
+	defaultText := GPushTextConfig.Default.Event[p.Name]
+	if defaultText == nil {
+		// node_alert is always in the built-in defaults, so an unconfigured event still renders instead of nil-dereferencing.
+		defaultText = GPushTextConfig.Default.Event[EventNodeAlert]
+	}
+	pushText := *defaultText
 	if pushText.Title == "" {
 		// At times events may not define their own title, assign the default title
 		pushText.Title = GPushTextConfig.Default.Title

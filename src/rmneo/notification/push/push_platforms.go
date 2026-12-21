@@ -5,11 +5,25 @@
 package push
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sns/types"
 )
+
+// apnsCollapseIDMaxLen is Apple's limit for apns-collapse-id; a longer one makes APNs reject the whole push with BadCollapseId.
+const apnsCollapseIDMaxLen = 64
+
+// apnsCollapseID returns id unchanged when it fits APNs' limit, else its SHA-256 hex (exactly 64 chars), which stays stable per id: "n1.connectivity" -> "n1.connectivity".
+func apnsCollapseID(id string) string {
+	if len(id) <= apnsCollapseIDMaxLen {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:])
+}
 
 // deepCopyJSON creates a deep copy using JSON marshal/unmarshal (generic but slower)
 func deepCopyJSON[T any](original T) (T, error) {
@@ -29,6 +43,8 @@ type PushMessage struct {
 	Category  string                 `json:"category"`
 	// GroupingId allows grouping of notifications into a single thread
 	GroupingId string
+	// CollapseId makes a newer notification replace an older one with the same ID on iOS; thread-id (GroupingId) only stacks them.
+	CollapseId string
 }
 
 // MessageFormatter interface defines methods for formatting messages for different platforms
@@ -130,6 +146,13 @@ func (f *APNSFormatter) FormatMessage(originalMsg *PushMessage) (string, map[str
 
 	if msg.GroupingId != "" {
 		apsPayload["aps"].(map[string]interface{})["thread-id"] = msg.GroupingId
+	}
+
+	if msg.CollapseId != "" {
+		MsgAttrs["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"] = types.MessageAttributeValue{
+			DataType:    aws.String("String"),
+			StringValue: aws.String(apnsCollapseID(msg.CollapseId)),
+		}
 	}
 
 	jsonBytes, err := json.Marshal(apsPayload)

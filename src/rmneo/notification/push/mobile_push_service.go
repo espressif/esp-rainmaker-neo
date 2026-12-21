@@ -27,6 +27,16 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 )
 
+// ServiceName is the key that selects this service in a notify map.
+const ServiceName = "push"
+
+// Push event names; each keys a text entry in push_text_config.json.
+const (
+	EventNodeAlert        = "node_alert"
+	EventNodeConnected    = "node_connected"
+	EventNodeDisconnected = "node_disconnected"
+)
+
 // MobilePushService implements the NotificationService interface for mobile push notifications
 type MobilePushService struct{}
 
@@ -37,7 +47,7 @@ func NewMobilePushService() *MobilePushService {
 
 // GetName returns the name of the notification service
 func (s *MobilePushService) GetName() string {
-	return "push"
+	return ServiceName
 }
 
 // GetType returns the type of the notification service
@@ -239,6 +249,9 @@ func (s *MobilePushService) Marshal(notif *notification.Notification) (interface
 			return nil, rmerror.NewRMError(nil, "shadow update data is nil")
 		}
 		nodeID = notif.ShadowUpdateData.NodeID
+		if notif.ShadowUpdateData.IsConnectivityChange() {
+			return connectivityMessage(nodeID, *notif.ShadowUpdateData.Delta.Online), nil
+		}
 	case notification.NotificationTypeDirect:
 		if notif.DirectNotificationData == nil {
 			return nil, rmerror.NewRMError(nil, "direct notification data is nil")
@@ -249,15 +262,34 @@ func (s *MobilePushService) Marshal(notif *notification.Notification) (interface
 	}
 
 	return PushMessageWithEvent{
-		Name: "node_alert",
+		Name: EventNodeAlert,
 		Data: map[string]string{
 			"nodeID": nodeID,
 		},
 		PushMessage: &PushMessage{
-			Category:   "node_alert",
+			Category:   EventNodeAlert,
 			GroupingId: nodeID + ".node.alert",
 		},
 	}, nil
+}
+
+// connectivityMessage builds the online/offline push. event_type sits at the top of event_data because that is where the Android app looks before falling back to type; both events share one collapse ID so on iOS the latest replaces the earlier one.
+func connectivityMessage(nodeID string, online bool) PushMessageWithEvent {
+	name, eventType := EventNodeDisconnected, "rmaker.event.node_disconnected"
+	if online {
+		name, eventType = EventNodeConnected, "rmaker.event.node_connected"
+	}
+	connectivityID := nodeID + ".connectivity"
+	return PushMessageWithEvent{
+		Name: name,
+		Data: map[string]string{"nodeID": nodeID},
+		PushMessage: &PushMessage{
+			ExtraData:  map[string]interface{}{"event_type": eventType},
+			Category:   "node_connectivity",
+			GroupingId: connectivityID,
+			CollapseId: connectivityID,
+		},
+	}
 }
 
 // ForTestingPushToSQS is a test function to push a message to an SQS queue - so that a test utility can read and validate it

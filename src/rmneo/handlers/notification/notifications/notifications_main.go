@@ -146,6 +146,27 @@ func hasDispatchableService(notify map[string]interface{}) bool {
 	return false
 }
 
+// onlineFlipped reports whether a shadow update moved `online` from an earlier known value: prev {online:true} -> curr {online:false} is a flip; a first report (prev has no online) is not, so a newly provisioned node stays silent.
+func onlineFlipped(event NotificationEvent) bool {
+	prev, curr := event.PrevState.Online, event.CurrState.Online
+	return event.NotificationType == string(notification.NotificationTypeShadowUpdate) &&
+		prev != nil && curr != nil && *prev != *curr
+}
+
+// dispatchServiceNames lists the services to call: the notify map's keys minus "version", plus push when forcePush is set: ({"version":1,"alexa":{}}, true) -> ["alexa", "push"].
+func dispatchServiceNames(notify map[string]interface{}, forcePush bool) []string {
+	names := make([]string, 0, len(notify)+1)
+	for name := range notify {
+		if name != "version" {
+			names = append(names, name)
+		}
+	}
+	if _, listed := notify[push.ServiceName]; forcePush && !listed {
+		names = append(names, push.ServiceName)
+	}
+	return names
+}
+
 // hasConnectivityDispatchTarget gates the group-alignment DynamoDB read: a
 // connectivity-only fire no service listens for dispatches nothing.
 func hasConnectivityDispatchTarget(registry *notification.NotificationServiceRegistry, notify map[string]interface{}) bool {
@@ -183,10 +204,8 @@ func getUsersForNotification(rmngCtx *rmngctx.RmngContext, notif *notification.N
 func Handler(ctx context.Context, event NotificationEvent) error {
 	rlog.Info(ctx).Msgf("Received notification event: %+v", event)
 
-	// Dispatch iterates over event.Notify skipping "version", so a map with no
-	// service key cannot notify anyone — return before paying for construction
-	// and the group-alignment DDB read.
-	if !hasDispatchableService(event.Notify) {
+	// A map with no service key cannot notify anyone unless an online flip forces push, so return before paying for construction and the group-alignment DDB read.
+	if !hasDispatchableService(event.Notify) && !onlineFlipped(event) {
 		rlog.Debug(ctx).Msgf("No notify services in event for node %s; nothing to dispatch", event.NodeID)
 		return nil
 	}
@@ -217,6 +236,14 @@ func Handler(ctx context.Context, event NotificationEvent) error {
 		return err
 	}
 
+	// Every subscriber hears about an online flip, whether or not the node ever listed push in its notify map.
+	connectivityPush := onlineFlipped(event) && notif.ShadowUpdateData.IsConnectivityChange()
+	serviceNames := dispatchServiceNames(event.Notify, connectivityPush)
+	if len(serviceNames) == 0 {
+		rlog.Debug(ctx).Msgf("Online flip for node %s came with a notify bump naming no services; nothing to dispatch", nodeID)
+		return nil
+	}
+
 	// Create system context for database operations
 	s := utils.NewSystemActor()
 	rmngCtx := rmngctx.NewRmngContextWithCtx(ctx, s)
@@ -229,7 +256,7 @@ func Handler(ctx context.Context, event NotificationEvent) error {
 	// re-deliver their last notification on every online flip.
 	connectivityOnly := event.NotificationType == string(notification.NotificationTypeShadowUpdate) &&
 		!notifyVersionChanged(event.CurrState, event.PrevState)
-	if connectivityOnly && !hasConnectivityDispatchTarget(registry, event.Notify) {
+	if connectivityOnly && !connectivityPush && !hasConnectivityDispatchTarget(registry, event.Notify) {
 		rlog.Debug(rmngCtx).Msgf("Connectivity-only update for node %s with no connectivity-aware service; nothing to dispatch", nodeID)
 		return nil
 	}
@@ -274,19 +301,15 @@ func Handler(ctx context.Context, event NotificationEvent) error {
 		return resolvedUserIDs, resolvedUsersErr
 	}
 
-	// For keys in event.Notify, we need to get the notification service and send the notification
-	for serviceName := range event.Notify {
-		if serviceName == "version" {
-			// Version is a special case, it is used to track the version of the notification
-			continue
-		}
+	for _, serviceName := range serviceNames {
 		service, err := registry.Get(serviceName)
 		if err != nil {
 			rlog.Error(rmngCtx).Err(err).Msgf("Failed to get notification service: %s", serviceName)
 			continue
 		}
 
-		if connectivityOnly {
+		forcedPush := connectivityPush && serviceName == push.ServiceName
+		if connectivityOnly && !forcedPush {
 			if cn, ok := service.(notification.ConnectivityNotifier); !ok || !cn.NotifyOnConnectivityChange() {
 				rlog.Info(rmngCtx).Msgf("Skipping service %s for connectivity-only update", serviceName)
 				continue

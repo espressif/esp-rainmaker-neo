@@ -123,6 +123,40 @@ components:
               data:
                 nodeID: "ABCDEF1234567890"
               notif_grp_id: "ABCDEF1234567890.node.alert"
+        - name: node_disconnected
+          summary: Node went offline
+          payload:
+            aps:
+              alert:
+                title: "Device offline"
+                body: "Node ABCDEF1234567890 is offline"
+              sound: "default"
+              mutable-content: 1
+              category: "node_connectivity"
+              thread-id: "ABCDEF1234567890.connectivity"
+            event_data:
+              event_type: "rmaker.event.node_disconnected"
+              type: "node_disconnected"
+              ts: 1743656583
+              data:
+                nodeID: "ABCDEF1234567890"
+        - name: node_connected
+          summary: Node came back online
+          payload:
+            aps:
+              alert:
+                title: "Device online"
+                body: "Node ABCDEF1234567890 is back online"
+              sound: "default"
+              mutable-content: 1
+              category: "node_connectivity"
+              thread-id: "ABCDEF1234567890.connectivity"
+            event_data:
+              event_type: "rmaker.event.node_connected"
+              type: "node_connected"
+              ts: 1743656583
+              data:
+                nodeID: "ABCDEF1234567890"
         - name: test
           summary: Test notification
           payload:
@@ -159,6 +193,36 @@ components:
                 notif_grp_id: "ABCDEF1234567890.node.alert"
             android:
               priority: "high"
+        - name: node_disconnected
+          summary: Node went offline
+          payload:
+            data:
+              title: "Device offline"
+              body: "Node ABCDEF1234567890 is offline"
+              event_data:
+                event_type: "rmaker.event.node_disconnected"
+                type: "node_disconnected"
+                ts: 1743656583
+                data:
+                  nodeID: "ABCDEF1234567890"
+                notif_grp_id: "ABCDEF1234567890.connectivity"
+            android:
+              priority: "high"
+        - name: node_connected
+          summary: Node came back online
+          payload:
+            data:
+              title: "Device online"
+              body: "Node ABCDEF1234567890 is back online"
+              event_data:
+                event_type: "rmaker.event.node_connected"
+                type: "node_connected"
+                ts: 1743656583
+                data:
+                  nodeID: "ABCDEF1234567890"
+                notif_grp_id: "ABCDEF1234567890.connectivity"
+            android:
+              priority: "high"
         - name: test
           summary: Test notification
           payload:
@@ -183,6 +247,15 @@ components:
           type: string
           description: Event name; drives client-side routing.
           example: "node_alert"
+        event_type:
+          type: string
+          enum:
+            - rmaker.event.node_connected
+            - rmaker.event.node_disconnected
+          description:
+            Optional; present only when a node goes offline or comes back
+            online. Absent for every other event, which is identified by `type`.
+          example: "rmaker.event.node_disconnected"
         ts:
           type: integer
           format: int64
