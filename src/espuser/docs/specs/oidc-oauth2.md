@@ -177,7 +177,7 @@ used by the publisher at deploy and by the well-known Lambda at request time.
 | `subject_types_supported` | `["public"]` |  |
 | `id_token_signing_alg_values_supported` | `["RS256"]` |  |
 | `scopes_supported` | `["openid", "email", "profile", "phone", "account:sessions", "offline_access"]` |  |
-| `claims_supported` | `["sub", "email", "phone_number", "name", "locale", "picture"]` |  |
+| `claims_supported` | `["sub", "email", "email_verified", "phone_number", "phone_number_verified", "name", "locale", "picture", "amr", "idp"]` |  |
 | `code_challenge_methods_supported` | `["S256"]` |  |
 | `token_endpoint_auth_methods_supported` | `["client_secret_basic", "client_secret_post", "none"]` | `none` is a public client's |
 | `revocation_endpoint_auth_methods_supported` | `["client_secret_basic", "none"]` |  |

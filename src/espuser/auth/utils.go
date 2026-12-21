@@ -18,13 +18,15 @@ import (
 // decision reads. IsSuperAdmin mirrors the pool's `custom:super_admin` attribute so
 // the flag survives on existing accounts, but nothing authorises on it.
 type UserInfo struct {
-	Email           string `json:"email,omitempty"`
-	PhoneNumber     string `json:"phone_number,omitempty"`
-	CognitoUsername string `json:"cognito_username,omitempty"`
-	UserID          string `json:"user_id,omitempty"`
-	IsSuperAdmin    bool   `json:"is_super_admin"`
-	IsAdmin         bool   `json:"is_admin"`
-	Sub             string `json:"sub,omitempty"`
+	Email               string `json:"email,omitempty"`
+	EmailVerified       bool   `json:"email_verified,omitempty"`
+	PhoneNumber         string `json:"phone_number,omitempty"`
+	PhoneNumberVerified bool   `json:"phone_number_verified,omitempty"`
+	CognitoUsername     string `json:"cognito_username,omitempty"`
+	UserID              string `json:"user_id,omitempty"`
+	IsSuperAdmin        bool   `json:"is_super_admin"`
+	IsAdmin             bool   `json:"is_admin"`
+	Sub                 string `json:"sub,omitempty"`
 
 	Name    string `json:"name,omitempty"`
 	Locale  string `json:"locale,omitempty"`

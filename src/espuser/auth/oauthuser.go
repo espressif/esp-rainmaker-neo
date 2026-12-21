@@ -250,12 +250,15 @@ func (s *OAuthUserAuthService) resolveTokenContact(ctx context.Context, userID, 
 		return jwtutil.Contact{}
 	}
 
+	// An account only ever holds contacts verified at sign-in (an upstream *_verified claim or an OTP), so each one present is stamped verified (OIDC Core s5.1).
 	var contact jwtutil.Contact
 	if wantEmail {
 		contact.Email = info.Email
+		contact.EmailVerified = info.Email != ""
 	}
 	if wantPhone {
 		contact.PhoneNumber = info.PhoneNumber
+		contact.PhoneNumberVerified = info.PhoneNumber != ""
 	}
 	if wantProfile {
 		contact.Name = info.Name
@@ -579,13 +582,15 @@ func (s *OAuthUserAuthService) ParseUserInfoFromToken(ctx context.Context, token
 
 func (c TokenClaims) UserInfo() UserInfo {
 	return UserInfo{
-		UserID:      c.Subject,
-		Sub:         c.Subject,
-		Email:       c.Email,
-		PhoneNumber: c.PhoneNumber,
-		Name:        c.Name,
-		Locale:      c.Locale,
-		Picture:     c.Picture,
+		UserID:              c.Subject,
+		Sub:                 c.Subject,
+		Email:               c.Email,
+		EmailVerified:       c.EmailVerified,
+		PhoneNumber:         c.PhoneNumber,
+		PhoneNumberVerified: c.PhoneNumberVerified,
+		Name:                c.Name,
+		Locale:              c.Locale,
+		Picture:             c.Picture,
 	}
 }
 

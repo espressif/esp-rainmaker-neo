@@ -110,4 +110,34 @@ var _ = Describe("profile claims in minted tokens", func() {
 			Expect(claims).NotTo(HaveKey("picture"))
 		}
 	})
+
+	It("marks the email and phone verified when their scopes are granted", func() {
+		db := user_details_db.NewUserDetailsDB(rmngctx.NewRmngContextWithCtx(context.Background(), nil))
+		Expect(db.RecordVerifiedContacts(profileUserID, "", "+15551230000")).To(Succeed())
+
+		access, id := redeem("ac_verified", []string{"openid", "email", "phone"})
+
+		for _, claims := range []map[string]any{access, id} {
+			Expect(claims["email_verified"]).To(BeTrue())
+			Expect(claims["phone_number_verified"]).To(BeTrue())
+		}
+	})
+
+	It("omits the verified flags with their contacts when the scopes are absent (negative)", func() {
+		access, id := redeem("ac_noverified", []string{"openid"})
+
+		for _, claims := range []map[string]any{access, id} {
+			Expect(claims).NotTo(HaveKey("email_verified"))
+			Expect(claims).NotTo(HaveKey("phone_number_verified"))
+		}
+	})
+
+	It("omits phone_number_verified when the account has no phone (negative)", func() {
+		access, id := redeem("ac_nophone", []string{"openid", "email", "phone"})
+
+		for _, claims := range []map[string]any{access, id} {
+			Expect(claims["email_verified"]).To(BeTrue())
+			Expect(claims).NotTo(HaveKey("phone_number_verified"))
+		}
+	})
 })
