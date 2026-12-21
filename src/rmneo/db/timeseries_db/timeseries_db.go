@@ -153,7 +153,7 @@ func (db *TimeseriesDB) UnMarshalNodePayloadToTimeseriesEntry(nodeID string, poi
 		return nil, rmerror.NewRMError(nil, "missing required field: k")
 	}
 	if point.Timestamp <= 0 {
-		return nil, rmerror.NewRMError(nil, "t must be a positive Unix timestamp in seconds")
+		return nil, rmerror.NewRMError(nil, "t must be a positive Unix timestamp in milliseconds")
 	}
 	if len(bytes.TrimSpace(point.Value)) == 0 || bytes.Equal(bytes.TrimSpace(point.Value), []byte("null")) {
 		return nil, rmerror.NewRMError(nil, "missing required field: v")

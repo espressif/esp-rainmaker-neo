@@ -207,8 +207,8 @@ var _ = Describe("TimeseriesService", func() {
 			testUser.Permissions.SetAllow(utils.NodePutConfig.String(), testNodeID)
 			err := timeseriesService.Put(rmngCtx, testNodeID, timeseries.TimeseriesBatchPayload{
 				Data: []timeseries_db.NodeTimeseriesPayload{
-					{Key: "temperature", DataType: "float", Timestamp: 1743656583, Value: json.RawMessage(`25.5`)},
-					{Key: "online", DataType: "bool", Timestamp: 1743656583, Value: json.RawMessage(`true`)},
+					{Key: "temperature", DataType: "float", Timestamp: 1743656583000, Value: json.RawMessage(`25.5`)},
+					{Key: "online", DataType: "bool", Timestamp: 1743656583000, Value: json.RawMessage(`true`)},
 				},
 			}, nil)
 			Expect(err).ToNot(HaveOccurred())
@@ -251,6 +251,31 @@ var _ = Describe("TimeseriesService", func() {
 			for i, op := range operations {
 				Expect(op.Details).To(Equal(fmt.Sprintf("%s.energy.float:%d", testNodeID, (i+1)*1000)), "write %d out of timestamp order", i)
 			}
+		})
+
+		It("should store batch t as milliseconds that raw queries and aggregation read as the same instant", func() {
+			testUser.Permissions.SetAllow(utils.NodePutConfig.String(), testNodeID)
+			sampleTime := time.Date(2025, 4, 3, 10, 20, 0, 0, time.UTC)
+			hourStart := time.Date(2025, 4, 3, 10, 0, 0, 0, time.UTC)
+			err := timeseriesService.Put(rmngCtx, testNodeID, timeseries.TimeseriesBatchPayload{
+				Data: []timeseries_db.NodeTimeseriesPayload{
+					{Key: "temperature", DataType: "float", Timestamp: sampleTime.UnixMilli(), Value: json.RawMessage(`25.5`), Timezone: "UTC"},
+				},
+			}, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			entries, err := timeseries_db.NewTimeseriesDB(rmngCtx).GetTimeseriesData(testNodeID, "temperature", "float", hourStart.UnixMilli(), hourStart.Add(time.Hour).UnixMilli(), 0)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entries).To(HaveLen(1))
+			Expect(entries[0].Timestamp).To(Equal(sampleTime.UnixMilli()))
+
+			systemCtx := rmngctx.NewRmngContext(utils.NewSystemActor())
+			Expect(timeseries.NewTimeseriesProcessor(systemCtx).ProcessTimeseriesEntry(entries[0])).To(Succeed())
+			current, err := processed_ts_db.NewProcessedTsDB(systemCtx).GetCurrentEntry(testNodeID, "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(current.HourlyAggregates.WindowStart).To(Equal(hourStart.Unix()))
+			Expect(current.DailyAggregates.WindowStart).To(Equal(time.Date(2025, 4, 3, 0, 0, 0, 0, time.UTC).Unix()))
+			Expect(current.MonthlyAggregates.WindowStart).To(Equal(time.Date(2025, 4, 1, 0, 0, 0, 0, time.UTC).Unix()))
 		})
 	})
 

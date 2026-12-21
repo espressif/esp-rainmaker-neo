@@ -34,17 +34,17 @@ var _ = ginkgo.Describe("Timeseries ingestion", func() {
 		event := TimeseriesIngestEvent{
 			NodeID: "node-1",
 			Payload: json.RawMessage(`{"data":[
-				{"k":"temperature","dt":"float","t":1743656583,"v":25.5,"tz":"UTC"},
-				{"k":"humidity","dt":"int","t":1743656583,"v":60},
-				{"k":"online","dt":"bool","t":1743656583,"v":true},
-				{"k":"mode","dt":"string","t":1743656583,"v":"auto"}
+				{"k":"temperature","dt":"float","t":1743656583000,"v":25.5,"tz":"UTC"},
+				{"k":"humidity","dt":"int","t":1743656583000,"v":60},
+				{"k":"online","dt":"bool","t":1743656583000,"v":true},
+				{"k":"mode","dt":"string","t":1743656583000,"v":"auto"}
 			]}`),
 		}
 
 		gomega.Expect(handleTimeseriesIngest(context.Background(), event)).To(gomega.Succeed())
 		temperature := getStoredPoint("node-1", "temperature", "float")
 		gomega.Expect(temperature.Value).To(gomega.Equal(25.5))
-		gomega.Expect(temperature.Timestamp).To(gomega.Equal(int64(1743656583)))
+		gomega.Expect(temperature.Timestamp).To(gomega.Equal(int64(1743656583000)))
 		gomega.Expect(getStoredPoint("node-1", "humidity", "int").Value).To(gomega.Equal(float64(60)))
 		gomega.Expect(getStoredPoint("node-1", "online", "bool").Value).To(gomega.Equal(true))
 		gomega.Expect(getStoredPoint("node-1", "mode", "string").Value).To(gomega.Equal("auto"))
@@ -54,8 +54,8 @@ var _ = ginkgo.Describe("Timeseries ingestion", func() {
 		event := TimeseriesIngestEvent{
 			NodeID: "node-1",
 			Payload: json.RawMessage(`{"data":[
-				{"k":"temperature","dt":"float","t":1743656583,"v":25.5},
-				{"k":"humidity","dt":"int","t":1743656583,"v":"invalid"}
+				{"k":"temperature","dt":"float","t":1743656583000,"v":25.5},
+				{"k":"humidity","dt":"int","t":1743656583000,"v":"invalid"}
 			]}`),
 		}
 
@@ -89,7 +89,7 @@ var _ = ginkgo.Describe("Timeseries ingestion", func() {
 	ginkgo.It("rejects a single-point payload on the batch topic", func() {
 		err := handleTimeseriesIngest(context.Background(), TimeseriesIngestEvent{
 			NodeID:  "node-single",
-			Payload: json.RawMessage(`{"k":"temperature","dt":"float","t":1743656583,"v":25.5}`),
+			Payload: json.RawMessage(`{"k":"temperature","dt":"float","t":1743656583000,"v":25.5}`),
 		})
 		gomega.Expect(err).To(gomega.MatchError("batch data must contain at least one point"))
 	})
@@ -97,7 +97,7 @@ var _ = ginkgo.Describe("Timeseries ingestion", func() {
 	ginkgo.It("processes SQS records and reports only failed messages", func() {
 		validEvent := TimeseriesIngestEvent{
 			NodeID:  "node-sqs",
-			Payload: json.RawMessage(`{"data":[{"k":"temperature","dt":"float","t":1743656583,"v":25.5}]}`),
+			Payload: json.RawMessage(`{"data":[{"k":"temperature","dt":"float","t":1743656583000,"v":25.5}]}`),
 		}
 		validBody, err := json.Marshal(validEvent)
 		gomega.Expect(err).ToNot(gomega.HaveOccurred())
@@ -118,7 +118,7 @@ var _ = ginkgo.Describe("Timeseries ingestion", func() {
 	ginkgo.It("dispatches direct and SQS payload shapes", func() {
 		direct, err := json.Marshal(TimeseriesIngestEvent{
 			NodeID:  "node-direct",
-			Payload: json.RawMessage(`{"data":[{"k":"power","dt":"int","t":1743656583,"v":10}]}`),
+			Payload: json.RawMessage(`{"data":[{"k":"power","dt":"int","t":1743656583000,"v":10}]}`),
 		})
 		gomega.Expect(err).ToNot(gomega.HaveOccurred())
 		_, err = handle(context.Background(), direct)
