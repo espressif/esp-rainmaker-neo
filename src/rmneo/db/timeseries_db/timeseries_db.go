@@ -68,7 +68,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -271,7 +270,7 @@ func (db *TimeseriesDB) GetTimeseriesDataWithPagination(nodeID string, dataKey s
 		opts.Limit = int(limit)
 	}
 
-	// Paging resumes through the ts bound decoded above, never through StartToken, to avoid potential issues with DynamoDB pagination in the real AWS environment.
+	// Paging resumes through the ts bound decoded above, never through StartToken.
 	page, err := db.rawTS.Query(db.Ctx.Context, keyCondition, opts)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to query timeseries data")
@@ -310,11 +309,6 @@ func (db *TimeseriesDB) GetLatestTimeseriesData(nodeID string, dataKey string, d
 	}
 
 	return entries[0], nil
-}
-
-// GetTimeseriesDataByTimeRange retrieves timeseries data for a specific parameter within a time range
-func (db *TimeseriesDB) GetTimeseriesDataByTimeRange(nodeID string, dataKey string, dataType string, startTime time.Time, endTime time.Time) ([]*TimeseriesEntry, error) {
-	return db.GetTimeseriesData(nodeID, dataKey, dataType, startTime.Unix(), endTime.Unix(), 0)
 }
 
 // GetParameterList retrieves all parameters for a given node that have timeseries data

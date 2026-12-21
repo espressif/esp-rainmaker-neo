@@ -632,18 +632,6 @@ var _ = Describe("TimeseriesDB", func() {
 		})
 	})
 
-	Describe("GetTimeseriesDataByTimeRange", func() {
-		It("should convert time.Time to Unix timestamps", func() {
-			startTime := time.Unix(1640995200, 0) // 2022-01-01 00:00:00 UTC
-			endTime := time.Unix(1640995260, 0)   // 2022-01-01 00:01:00 UTC
-
-			entries, err := timeseriesDB.GetTimeseriesDataByTimeRange(testNodeID, "temperature", "float", startTime, endTime)
-			Expect(err).To(BeNil())
-			Expect(entries).ToNot(BeNil())
-			// Should work without error even with no data
-		})
-	})
-
 	Describe("PutTimeseriesData", func() {
 		It("should store timeseries data successfully", func() {
 			// Create system actor context for PutTimeseriesData operations
