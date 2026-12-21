@@ -73,7 +73,9 @@ def test_a_failure_after_the_offer_is_not_retried(monkeypatch):
 
 
 def test_camera_stream_caches_the_group_and_refreshes_a_stale_one(monkeypatch):
-    from esp_morpheus.cli import nodes  # noqa: F401  (the command module that does the lookups)
+    from esp_morpheus.cli import (
+        nodes,  # noqa: F401  (the command module that does the lookups)
+    )
 
     class User:
         region, username = 'r', 'u'
