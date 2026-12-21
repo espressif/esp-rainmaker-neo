@@ -6,6 +6,7 @@
 
 import type { TFunction } from "i18next";
 import { z } from "zod";
+import type { AlexaConfigGetResponse } from "@/api/integrations";
 import { DEFAULT_ALEXA_MANUFACTURER_NAME } from "../../alexa.constants";
 
 export interface AlexaCreateSkillFormSchemaMessages {
@@ -40,9 +41,12 @@ export type AlexaCreateSkillFormValues = z.infer<
   ReturnType<typeof buildAlexaCreateSkillFormSchema>
 >;
 
-export function buildAlexaCreateSkillFormDefaults(): AlexaCreateSkillFormValues {
+/** A rerun starts from the deployment's current skill name and brand, so submitting unchanged changes neither. */
+export function buildAlexaCreateSkillFormDefaults(
+  config: AlexaConfigGetResponse | undefined,
+): AlexaCreateSkillFormValues {
   return {
-    skill_name: "",
-    manufacturer_name: DEFAULT_ALEXA_MANUFACTURER_NAME,
+    skill_name: config?.config_status?.skill_name ?? "",
+    manufacturer_name: config?.manufacturer_name ?? DEFAULT_ALEXA_MANUFACTURER_NAME,
   };
 }

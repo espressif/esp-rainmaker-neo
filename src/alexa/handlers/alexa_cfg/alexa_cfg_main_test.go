@@ -116,7 +116,7 @@ var _ = Describe("Alexa Config", func() {
 	Describe("handleAlexaCfg", func() {
 		// Left in place, a failed automatic run would keep showing as the deployment's state, and the itest would skip.
 		It("should clear an earlier automatic setup's status", func() {
-			alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusFailed, "amzn1.ask.skill.old", "set account linking", "boom")
+			alexa_skill.PublishSetupStatus(ctx, alexa_skill.SetupStatusFailed, "amzn1.ask.skill.old", "Old Skill", "set account linking", "boom")
 			requestBody, _ := json.Marshal(req)
 			request.Body = string(requestBody)
 
@@ -499,7 +499,7 @@ var _ = Describe("Alexa Config", func() {
 
 		// A setup still running has stored no credentials, and a 404 here would hide its progress from both pollers.
 		It("should return the setup status when an automatic setup has written no credentials yet", func() {
-			const status = `{"status":"IN_PROGRESS","ref_id":"amzn1.ask.skill.pending","stage":"initial build","updated_at":"2026-10-26T00:00:00Z"}`
+			const status = `{"status":"IN_PROGRESS","ref_id":"amzn1.ask.skill.pending","skill_name":"My Skill","stage":"initial build","updated_at":"2026-10-26T00:00:00Z"}`
 			_, err := awscommon.GetSSMClient().PutParameter(ctx, &ssm.PutParameterInput{
 				Name:  aws.String(alexa_skill.AlexaSSMConfigStatusParam),
 				Value: aws.String(status),
@@ -517,7 +517,7 @@ var _ = Describe("Alexa Config", func() {
 			Expect(body).To(Equal(AlexaCfgGetResponse{
 				ManufacturerName: alexa_skill.DefaultManufacturerName,
 				ConfigStatus: &alexa_skill.SetupStatus{
-					Status: alexa_skill.SetupStatusInProgress, RefID: "amzn1.ask.skill.pending", Stage: "initial build", UpdatedAt: "2026-10-26T00:00:00Z",
+					Status: alexa_skill.SetupStatusInProgress, RefID: "amzn1.ask.skill.pending", SkillName: "My Skill", Stage: "initial build", UpdatedAt: "2026-10-26T00:00:00Z",
 				},
 			}))
 		})

@@ -93,9 +93,10 @@ export default function AlexaCreateSkillForm({
   onCreated,
 }: AlexaCreateSkillFormProps) {
   const { t } = useTranslation(["voice-assistants", "common"]);
+  const config = useGetAlexaConfig().data;
   const { form, submit, isSubmitting, submitErrorMessage } =
-    useAlexaCreateSkillForm({ onCreated });
-  const connectedClientId = useGetAlexaConfig().data?.lwa_client_id;
+    useAlexaCreateSkillForm({ onCreated, config });
+  const connectedClientId = config?.lwa_client_id;
 
   return (
     <Form {...form}>

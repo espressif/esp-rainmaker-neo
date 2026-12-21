@@ -5,7 +5,7 @@
  */
 
 import { useTranslation } from "react-i18next";
-import { ExternalLink, Unlink } from "lucide-react";
+import { CheckCircle2, ExternalLink, Unlink } from "lucide-react";
 import {
   Alert,
   Button,
@@ -19,6 +19,8 @@ import {
   InputPassword,
   Link,
   MonospaceContent,
+  StatusBadge,
+  Typography,
 } from "@espressif/dashboard-ui-components/components";
 import { CustomIcon } from "@/components/custom-icon";
 import { getLwaRedirectUri } from "@/lib/oauth";
@@ -48,6 +50,16 @@ export default function AlexaLwaConnection({ connectedClientId }: AlexaLwaConnec
   if (connectedClientId) {
     return (
       <div className="flex flex-col gap-3">
+        <StatusBadge
+          label={t("alexa.lwa.connectedStatus", "Amazon account connected")}
+          icon={CheckCircle2}
+          color="success"
+          variant="gradient"
+          className="self-start"
+        />
+        <Typography variant="body2" as="p" className="text-muted-foreground">
+          {t("alexa.lwa.connectedDescription", "Setup signs in to Amazon as this account.")}
+        </Typography>
         <MonospaceContent
           title={t("alexa.lwa.connectedTitle", "Connected Amazon account (security profile)")}
           value={connectedClientId}

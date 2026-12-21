@@ -28,19 +28,21 @@ const (
 type SetupStatus struct {
 	Status    string `json:"status"`
 	RefID     string `json:"ref_id,omitempty"`
+	SkillName string `json:"skill_name,omitempty"`
 	Stage     string `json:"stage,omitempty"`
 	Error     string `json:"error,omitempty"`
 	UpdatedAt string `json:"updated_at"`
 }
 
-// PublishSetupStatus records progress where both the dashboard and the CLI can poll it.
+// PublishSetupStatus records progress where both the dashboard and the CLI can poll it. skillName is the run's requested name, kept so a rerun can offer it again: Amazon's manifest is the only other copy.
 //
 // It never returns an error: a lost status line costs a poller its early exit, while
 // surfacing one here would replace the real failure with this one.
-func PublishSetupStatus(ctx context.Context, status, refID, stage, errMsg string) {
+func PublishSetupStatus(ctx context.Context, status, refID, skillName, stage, errMsg string) {
 	payload, err := json.Marshal(SetupStatus{
 		Status:    status,
 		RefID:     refID,
+		SkillName: skillName,
 		Stage:     stage,
 		Error:     errMsg,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),

@@ -65,7 +65,12 @@
       "secondaryText": "一步创建或更新您的 Alexa 技能，并将其接入 Neo",
       "startButton": "设置 Alexa",
       "emptyDescription": "尚未从此处创建技能。需要 Login with Amazon 安全配置文件。",
-      "title": "设置 Alexa 技能"
+      "title": "设置 Alexa 技能",
+      "configured": "已配置",
+      "reconfigureButton": "重新配置",
+      "settingUpButton": "正在设置…",
+      "retryButton": "重试设置",
+      "connectedAccount": "用于设置的 Amazon 账户（安全配置文件）"
     },
     "setupMode": {
       "manualTab": "手动",
@@ -93,7 +98,9 @@
         "timeout": "五分钟内未收到 Amazon 的响应。请重新连接。",
         "noCode": "Amazon 返回时未附带授权码。请重新连接。"
       },
-      "docsLink": "如何创建"
+      "docsLink": "如何创建",
+      "connectedStatus": "已连接 Amazon 账户",
+      "connectedDescription": "设置将以此账户登录 Amazon。"
     }
   },
   "authorizationUri": "授权端点 URI",

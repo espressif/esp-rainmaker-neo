@@ -559,6 +559,8 @@ var _ = Describe("Alexa Auto Cfg", func() {
 			status := setupStatus()
 			Expect(status.Status).To(Equal(alexa_skill.SetupStatusDone))
 			Expect(status.RefID).To(Equal(testSkillID))
+			// The dashboard prefills a rerun with it.
+			Expect(status.SkillName).To(Equal("ESP RainMaker"))
 		})
 
 		// Telling an operator to delete the skill they asked to repair would take down their live skill.

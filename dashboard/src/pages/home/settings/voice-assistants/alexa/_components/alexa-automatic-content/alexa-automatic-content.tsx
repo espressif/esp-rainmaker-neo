@@ -5,18 +5,19 @@
  */
 
 import { useTranslation } from "react-i18next";
-import { Sparkles } from "lucide-react";
+import { CheckCircle2, RefreshCw, RotateCcw, Sparkles } from "lucide-react";
 import {
   Button,
   MonospaceContent,
   SectionCard,
   Skeleton,
-  Spinner,
+  StatusBadge,
   Typography,
 } from "@espressif/dashboard-ui-components/components";
 import { CustomIcon } from "@/components/custom-icon";
 import { isNotFoundError, normalizeApiError } from "@/lib/normalize-api-error";
 import type { AlexaSetupStatus } from "@/api/integrations";
+import { isSetupConfigured } from "../../_utils/alexa-setup-status";
 import type { AlexaAutomaticContentProps } from "./alexa-automatic-content.props";
 
 function SetupFailedNote({ status }: { status: AlexaSetupStatus }) {
@@ -44,6 +45,64 @@ function SetupFailedNote({ status }: { status: AlexaSetupStatus }) {
   );
 }
 
+interface SetupActionProps {
+  isConfigured: boolean;
+  isRunning: boolean;
+  hasFailed: boolean;
+  onClick: () => void;
+}
+
+function SetupAction({ isConfigured, isRunning, hasFailed, onClick }: SetupActionProps) {
+  const { t } = useTranslation("voice-assistants");
+
+  if (isConfigured) {
+    return (
+      <div className="flex items-center gap-3">
+        <StatusBadge
+          label={t("alexa.autoCreate.configured", "Configured")}
+          icon={CheckCircle2}
+          color="success"
+          variant="gradient"
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="lg"
+          fullWidth={false}
+          onClick={onClick}
+          startIcon={<RefreshCw className="h-4 w-4" aria-hidden />}
+        >
+          {t("alexa.autoCreate.reconfigureButton", "Reconfigure")}
+        </Button>
+      </div>
+    );
+  }
+
+  let label = t("alexa.autoCreate.startButton", "Set up Alexa");
+  if (isRunning) {
+    label = t("alexa.autoCreate.settingUpButton", "Setting up…");
+  } else if (hasFailed) {
+    label = t("alexa.autoCreate.retryButton", "Retry setup");
+  }
+  const Icon = hasFailed ? RotateCcw : Sparkles;
+
+  return (
+    <Button
+      type="button"
+      variant="default"
+      color="primary"
+      size="lg"
+      fullWidth={false}
+      onClick={onClick}
+      disabled={isRunning}
+      loading={isRunning}
+      startIcon={<Icon className="h-4 w-4" aria-hidden />}
+    >
+      {label}
+    </Button>
+  );
+}
+
 /**
  * Automatic mode's half of the Alexa tab, laid out like the manual card it sits beside:
  * one SectionCard whose action lives top-right. A 404 (or an empty payload) means "no
@@ -59,7 +118,8 @@ export default function AlexaAutomaticContent({
   failedStatus,
 }: AlexaAutomaticContentProps) {
   const { t } = useTranslation(["voice-assistants", "common"]);
-  const shownSkillId = pendingSkillId ?? failedStatus?.ref_id ?? data?.skill_id;
+  // A failed run's skill is not the live one; its id is in the failure message.
+  const shownSkillId = pendingSkillId ?? data?.skill_id;
 
   if (isLoading) {
     return (
@@ -98,34 +158,25 @@ export default function AlexaAutomaticContent({
       variant="outline"
       size="lg"
       actions={
-        <Button
-          type="button"
-          variant="default"
-          color="primary"
-          size="lg"
-          fullWidth={false}
+        <SetupAction
+          isConfigured={isSetupConfigured(data, pendingSkillId, failedStatus)}
+          isRunning={Boolean(pendingSkillId)}
+          hasFailed={Boolean(failedStatus)}
           onClick={onCreateSkill}
-          disabled={Boolean(pendingSkillId)}
-          startIcon={<Sparkles className="h-4 w-4" aria-hidden />}
-        >
-          {t("alexa.autoCreate.startButton", "Set up Alexa")}
-        </Button>
+        />
       }
     >
       <div className="flex flex-col gap-4">
         {pendingSkillId ? (
-          <div className="flex items-center gap-3">
-            <Spinner size={16} />
-            <Typography variant="body2" as="p">
-              {t(
-                "alexa.autoCreate.pendingDescription",
-                "The skill is being configured. This usually takes a minute or two.",
-              )}
-              {pendingStage
-                ? ` ${t("alexa.autoCreate.pendingStage", "Current step: {{stage}}.", { stage: pendingStage })}`
-                : null}
-            </Typography>
-          </div>
+          <Typography variant="body2" as="p">
+            {t(
+              "alexa.autoCreate.pendingDescription",
+              "The skill is being configured. This usually takes a minute or two.",
+            )}
+            {pendingStage
+              ? ` ${t("alexa.autoCreate.pendingStage", "Current step: {{stage}}.", { stage: pendingStage })}`
+              : null}
+          </Typography>
         ) : null}
 
         {failedStatus ? <SetupFailedNote status={failedStatus} /> : null}
@@ -136,7 +187,17 @@ export default function AlexaAutomaticContent({
             value={shownSkillId}
             color="mist"
           />
-        ) : (
+        ) : null}
+
+        {data?.lwa_client_id ? (
+          <MonospaceContent
+            title={t("alexa.autoCreate.connectedAccount", "Amazon account used for setup (security profile)")}
+            value={data.lwa_client_id}
+            color="mist"
+          />
+        ) : null}
+
+        {shownSkillId || failedStatus ? null : (
           <Typography variant="body2" as="p" className="text-muted-foreground">
             {t(
               "alexa.autoCreate.emptyDescription",
