@@ -6,5 +6,5 @@
 //
 // From this repository it imports only awscommon, rmerror and parallel; authorisation stays with the caller.
 //
-// Atomic read-modify-write on one item: read it, then Update with WriteOpts{If: <attribute still holds what you read>} and retry when IsConditionFailed. Across items: TransactWrite, with CheckOp for anything that must hold but is not written.
+// Atomic read-modify-write on one item: read it, then Update or UpdateFrom with WriteOpts{Lock: &Lock{Attr, Read}} and retry when IsConditionFailed. Across items: TransactWrite, with CheckOp for anything that must hold but is not written.
 package dynamodbutil

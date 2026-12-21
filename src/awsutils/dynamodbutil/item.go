@@ -46,12 +46,18 @@ func (t *Table[T]) Get(ctx context.Context, key Key, opts ...ReadOpts) (item T, 
 // Create writes item only if no item with its key exists.
 func (t *Table[T]) Create(ctx context.Context, item T, opts ...WriteOpts) error {
 	o := single("Create", opts)
+	if err := o.rejectLock("create"); err != nil {
+		return t.wrap("create", err)
+	}
 	return t.put(ctx, "create", item, t.createCondition(o.If), o)
 }
 
 // Put writes item whole, replacing any existing item; only an If condition guards it.
 func (t *Table[T]) Put(ctx context.Context, item T, opts ...WriteOpts) error {
 	o := single("Put", opts)
+	if err := o.rejectLock("put"); err != nil {
+		return t.wrap("put", err)
+	}
 	return t.put(ctx, "put", item, o.If, o)
 }
 
@@ -82,12 +88,19 @@ func (t *Table[T]) put(ctx context.Context, op string, item T, cond expression.C
 // Update applies update to an existing item and returns the item as it is afterwards, or as it was before with ReturnOld. A missing item fails the condition.
 func (t *Table[T]) Update(ctx context.Context, key Key, update expression.UpdateBuilder, opts ...WriteOpts) (T, error) {
 	o := single("Update", opts)
-	return t.update(ctx, "update", key, update, t.existingCondition(o.If), o)
+	lock, err := o.Lock.condition()
+	if err != nil {
+		return *new(T), t.wrap("update", err)
+	}
+	return t.update(ctx, "update", key, update, t.existingCondition(and(lock, o.If)), o)
 }
 
 // Upsert is Update that creates the item when it is missing.
 func (t *Table[T]) Upsert(ctx context.Context, key Key, update expression.UpdateBuilder, opts ...WriteOpts) (T, error) {
 	o := single("Upsert", opts)
+	if err := o.rejectLock("upsert"); err != nil {
+		return *new(T), t.wrap("upsert", err)
+	}
 	return t.update(ctx, "upsert", key, update, o.If, o)
 }
 
@@ -155,12 +168,18 @@ func (t *Table[T]) UpdateFrom(ctx context.Context, item T, opts ...WriteOpts) (T
 // Delete removes an existing item. A missing item fails the condition.
 func (t *Table[T]) Delete(ctx context.Context, key Key, opts ...WriteOpts) error {
 	o := single("Delete", opts)
+	if err := o.rejectLock("delete"); err != nil {
+		return t.wrap("delete", err)
+	}
 	return t.delete(ctx, "delete", key, t.existingCondition(o.If), o)
 }
 
 // DeleteAllowMissing is Delete that succeeds when the item is already gone.
 func (t *Table[T]) DeleteAllowMissing(ctx context.Context, key Key, opts ...WriteOpts) error {
 	o := single("DeleteAllowMissing", opts)
+	if err := o.rejectLock("delete allow missing"); err != nil {
+		return t.wrap("delete allow missing", err)
+	}
 	return t.delete(ctx, "delete allow missing", key, o.If, o)
 }
 
