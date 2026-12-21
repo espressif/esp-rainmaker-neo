@@ -1,0 +1,16 @@
+flowchart LR
+    DEV["Devices"]
+    SW["Sidewalk devices"]
+    IOTW["AWS IoT Wireless"]
+    IOT["AWS IoT Core<br/>MQTT, shadows, IoT rules"]
+    SQS["SQS<br/>scalable mode only"]
+    L["Lambda functions"]
+    DDB[("DynamoDB")]
+    SNS["SNS push<br/>APNs, FCM"]
+    APP["Phone apps"]
+    DEV -->|MQTT| IOT
+    SW -->|Sidewalk| IOTW -->|publishes to a topic| IOT
+    IOT -->|IoT rule| L
+    IOT -->|IoT rule| SQS -->|batches| L
+    L -->|read, write| DDB
+    L -->|notify| SNS -->|push| APP

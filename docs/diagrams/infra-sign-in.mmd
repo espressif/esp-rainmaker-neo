@@ -1,0 +1,16 @@
+flowchart LR
+    APP["Apps and CLI"]
+    MCPC["MCP clients"]
+    VA["Voice assistants"]
+    ADM["Admin dashboard"]
+    EU["ESP User<br/>OAuth and OIDC"]
+    COG["Cognito<br/>user pools, identity pool"]
+    SES["SES<br/>email OTP"]
+    KMS["KMS<br/>token signing"]
+    APP -->|sign in| EU
+    MCPC -->|sign in| EU
+    VA -->|account linking| EU
+    ADM -->|sign in| COG
+    EU -->|"federation, legacy password"| COG
+    EU --> SES
+    EU --> KMS

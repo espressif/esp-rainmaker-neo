@@ -14,7 +14,8 @@ Conventions visible to API clients and integrators. Everything here is part of t
 | Request body fields (JSON) | `snake_case` | `node_id`, `group_id`, `user_token` |
 | Response body fields (JSON) | `snake_case` | same |
 | Query string params | `snake_case` | `?user_id=...&node_id=...` |
-| Path params | `PascalCase` | `/v1/users/{UserId}/nodes/{NodeId}`  [TODO: existing specs use camelCase `{userId}`/`{requestId}` — sweep pending] |
+| Path params | `camelCase` | `/v1/users/{userId}/nodes/{nodeId}` |
+| Path segments | nouns in `kebab-case`, matching the nearest existing path | `/sharing-requests`, `/update-jobs`; no verbs |
 | HTTP header names | `Kebab-Case` capitalised words | `X-Api-Key`, `Content-Type` |
 | OpenAPI `operationId` | `camelCase` | `getNodeConfig`, `listGroups` |
 | OpenAPI `tags[].name` | Title Case | `Nodes`, `User Profile` |
@@ -39,7 +40,7 @@ External-contract surfaces (Alexa Smart Home, Google Smart Home, AWS IoT Lifecyc
 | `POST` ephemeral output | `200` | Generates one-shot data (credentials, NOC, signed URL) but stores nothing |
 | `POST` auth/token endpoints | `200` | OAuth 2.0 RFC 6749 §5.1 mandates `200` even though tokens are issued |
 | `POST` async / queued for processing | `202 Accepted` | Server accepted but hasn't completed (e.g. bulk registration jobs) |
-| `PUT` / `PATCH` on existing | `200` | Return the updated resource or status |
+| `PUT` / `PATCH` on existing | `200` | Return the updated resource or status. `PUT` replaces the whole resource, so the handler writes it without reading it first; `PATCH` changes only the fields sent |
 | `PUT` / `PATCH` on missing | `404` | |
 | `DELETE` success | `204 No Content` | No body |
 | `DELETE` on missing | `404` (or `204` if idempotent-by-design) | Pick one per endpoint and document it. Default `404`. |
@@ -52,6 +53,7 @@ External-contract surfaces (Alexa Smart Home, Google Smart Home, AWS IoT Lifecyc
 | `401 Unauthorized` | Token missing or invalid (auth layer failure). |
 | `403 Forbidden` | Token valid, but the principal isn't allowed to perform this operation on this resource. |
 | `404 Not Found` | Target resource doesn't exist (or the caller lacks visibility — return the same 404, don't leak existence). |
+| `405 Method Not Allowed` | The route exists but does not serve this method. |
 | `409 Conflict` | Duplicate / idempotency-key collision / concurrent-update conflict. |
 | `422 Unprocessable Entity` | Payload parses but semantically invalid (relationship missing, business rule violated). Optional — `400` is acceptable too. |
 | `429 Too Many Requests` | Caller (or downstream service) hit a rate limit. Mobile SDKs back off on this code. |
@@ -64,10 +66,15 @@ External-contract surfaces (Alexa Smart Home, Google Smart Home, AWS IoT Lifecyc
 2. **Validation vs server failure on a POST** — if we can clearly tell the caller's payload caused the failure (JSON parse, missing field, bad enum value), return `400`; otherwise `500`. [TODO: introduce sentinel-error pattern + handler branch for `group` and `mobile_platform` creates — Plan E.3 not landed]
 3. **Throttling / rate-limit downstream failures** map to `429`, not `500`. The caller backs off on `429`; on `500` they may hammer until paged. [TODO: helper to detect downstream throttling and translate to `429` not yet added]
 4. **Don't propagate downstream HTTP codes.** A 4xx from an underlying service is not automatically a 4xx for our caller — decide the right code based on whose fault it is.
-5. **Don't leak internal information.** Error response bodies use a stable status message (`"Failed to <action>"`). Never echo internal exception strings, internal IDs, or stack traces.
+5. **Don't leak internal information.** Error response bodies use a stable status message (`"Failed to <action>"`, or what went wrong and what the caller can do). Never echo internal exception strings, internal IDs, or stack traces.
 
-## OpenAPI conventions
+## OpenAPI, AsyncAPI, MCP, Push, MKdocs and other API reference conventions
 
+- Every new request and response carries an example.
+- Every optional field and query parameter states its `default`, and a field with a fixed set of values lists them as an `enum`.
+- Descriptions are short and strictly product level: what the call does for the caller, in the terms of [docs/GLOSSARY.md](../../docs/GLOSSARY.md). Describe the contract only: no table, Lambda, queue or code names, and no links to spec files, which a reader in the browser cannot open.
+- Mark fields deprecated whenever applicable.
+- Each operation declares every parameter it reads, cookies included (`in: cookie`). Every `maxLength`, `enum` and example matches the constant in code, and an optional field says what its absence means.
 - Each operation declares every status code it can return. If the handler can return `400`, the spec must list `400`.
 - Reuse the named responses under `components/responses/` where they exist (`BadRequest`, `InternalServerError`, etc.); otherwise inline the `Error` schema for ad-hoc 404s.
 
@@ -81,6 +88,6 @@ External-contract surfaces (Alexa Smart Home, Google Smart Home, AWS IoT Lifecyc
 
 ## Related rules
 
-- `aws-rules.md` — naming for AWS resources and the broader wire-format casing source-of-truth.
+- `aws-rules.md` — naming for AWS resources.
 - `backend.md` — implementation conventions: how handlers parse requests, log, respond.
 - `go-rules.md` — Go-specific patterns (Ginkgo, struct tags, AWS SDK mocking).

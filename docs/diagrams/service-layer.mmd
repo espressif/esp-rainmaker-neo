@@ -1,0 +1,128 @@
+---
+config:
+  fontFamily: arial, sans-serif
+  theme: base
+  themeVariables:
+    fontFamily: arial, sans-serif
+    fontSize: 15px
+    lineColor: '#868e96'
+    primaryColor: '#f8f9fa'
+    primaryBorderColor: '#adb5bd'
+    edgeLabelBackground: '#ffffff'
+  layout: elk
+---
+erDiagram
+    User["User"]
+    Group["Group"]
+    Subgroup["Subgroup"]
+    Automation["Automation"]
+    AppEndpoint["App Endpoint"]
+    VoiceAssistantEndpoint["Voice Assistant Endpoint"]
+    Node["Node"]
+    Device["Device"]
+    Service["Service"]
+    Parameter["Parameter"]
+    Property["Property"]
+    Timeseries["Timeseries"]
+    Configuration["Configuration"]
+    X509Certificate["X.509 Certificate"]
+    Schedule["Schedule"]
+    Trigger["Trigger"]
+    NodeTag["Node Tag"]
+    NodeConnection["Node Connection"]
+    IndexedParams["Indexed Params"]
+    Bridge["Bridge"]
+    ChildNode["Child Node"]
+    Controller["Controller"]
+    Sidewalk["Sidewalk"]
+    MatterFabric["Matter Fabric"]
+    GroupCapability["Group Capability"]
+    IoTEventMode["IoT Event Mode"]
+    NOC["NOC"]
+    Admin["Admin"]
+    RegistrationJob["Registration Job"]
+    UpdateJob["Update Job"]
+    OTAImage["OTA Image"]
+    OTAJob["OTA Job"]
+    AdminGroup["Admin Group"]
+    AdminParentGroup["Admin Parent Group"]
+    Integration["Integration"]
+    IdentityProvider["Identity Provider"]
+    Session["Session"]
+    ConnectedApp["Connected App"]
+    OAuthClient["OAuth Client"]
+    File["File"]
+    FileTemplate["File Template"]
+    User }o--o{ Group : "member of with an Access Type, joins by a Sharing Request"
+    User }o--o{ Subgroup : "member of with sub-entity access, joins by a Sharing Request"
+    Group ||--o{ Subgroup : contains
+    Group ||--o{ Node : "contains, added by Node Association"
+    Subgroup }o--o{ Node : "holds; a Node is in at most 3"
+    Group ||--o{ Automation : has
+    User ||--o{ AppEndpoint : "has one per phone app install"
+    User ||--o{ VoiceAssistantEndpoint : "has one per linked Alexa or GVA account"
+    Integration ||--o{ AppEndpoint : "APNS or GCM, sends push to"
+    Integration ||--o{ VoiceAssistantEndpoint : "Alexa, GVA or SmartThings, sends state and device-list changes to"
+    User ||--o{ NodeTag : "sets, user-scoped"
+    Node ||--o{ NodeTag : carries
+    User }o--o{ IdentityProvider : "signs in through"
+    Node ||--o| X509Certificate : "has, with its private key; gets it at Registration or Assisted Claiming"
+    Node ||--|| Configuration : has
+    Configuration ||--|{ Parameter : "is the metadata of"
+    Node ||--|{ Device : has
+    Node ||--o{ Service : has
+    Device ||--|{ Parameter : has
+    Service ||--o{ Parameter : has
+    Parameter ||--o{ Property : "flagged with"
+    Parameter ||--o{ Timeseries : "history kept as"
+    Node ||--o{ Schedule : runs
+    Node ||--o{ Trigger : evaluates
+    Automation }o--o{ Trigger : "fires on"
+    Automation }o--o{ Parameter : sets
+    Node ||--|| NodeConnection : "online state tracked by"
+    Node ||--o| Bridge : "can have the role"
+    Bridge ||--o{ ChildNode : "connects, as its Cloud Transport"
+    Node ||--o| Controller : "can have the role"
+    Controller }o--|| Group : "works in one"
+    Controller }o--o{ Node : "reads and controls, in its Group"
+    Sidewalk ||--o{ Node : "is the Cloud Transport of, when it has no network of its own"
+    Group ||--o{ GroupCapability : has
+    GroupCapability ||--o| MatterFabric : "matter makes the Group a"
+    MatterFabric ||--o{ NOC : issues
+    Node ||--o| NOC : "on the fabric, holds"
+    Admin ||--o{ Node : registers
+    Admin ||--o{ RegistrationJob : starts
+    RegistrationJob ||--o{ Node : "registers in bulk"
+    Admin ||--o{ UpdateJob : starts
+    UpdateJob }o--o{ Node : "changes Node Tags and Admin Groups of"
+    Admin ||--o{ NodeTag : "sets, admin-scoped"
+    Admin ||--o{ OTAImage : uploads
+    Admin ||--o{ OTAJob : creates
+    OTAImage ||--o{ OTAJob : "is shipped by"
+    OTAJob }o--o{ Node : "sends firmware to"
+    OTAJob }o--o{ AdminGroup : "can target"
+    Admin ||--o{ AdminGroup : creates
+    AdminParentGroup ||--o{ AdminGroup : contains
+    AdminGroup }o--o{ Node : holds
+    Admin ||--o{ Integration : "configures: push, Alexa, GVA, SmartThings"
+    Admin ||--|| IoTEventMode : "switches, direct or through SQS"
+    Admin ||--o{ IdentityProvider : manages
+    User ||--o{ Session : "is signed in on a browser as"
+    User ||--o{ ConnectedApp : "gives offline access to"
+    OAuthClient ||--o{ ConnectedApp : "is the app in"
+    Admin ||--o{ OAuthClient : registers
+    OAuthClient }o--o{ IdentityProvider : allows
+    User }o--o{ Group : "assumes a role scoped to one, or to a Subgroup or Node in it"
+    Admin ||--o{ File : "uploads: node certificates, push text configuration"
+    FileTemplate ||--o{ File : "gives the format of"
+    Node ||--o| IndexedParams : "has, so it can be searched"
+    IndexedParams }o--o{ Parameter : "holds the values of indexed"
+    IndexedParams ||--o{ NodeTag : holds
+    classDef user fill:#e7f5ff,stroke:#1c7ed6,color:#0b3d66
+    classDef node fill:#ebfbee,stroke:#2f9e44,color:#14532d
+    classDef conn fill:#fff9db,stroke:#e67700,color:#663c00
+    classDef admin fill:#f3f0ff,stroke:#7048e8,color:#3b2a80
+    class User,Group,Subgroup,Automation,AppEndpoint,VoiceAssistantEndpoint,Session,ConnectedApp,GroupCapability user
+    class Node,Device,Service,Parameter,Property,Timeseries,Configuration,X509Certificate,Schedule,Trigger,NodeTag,NodeConnection,IndexedParams node
+    class Bridge,ChildNode,Controller,Sidewalk,MatterFabric,NOC conn
+    class Admin,RegistrationJob,UpdateJob,OTAImage,OTAJob,AdminGroup,AdminParentGroup,Integration,IdentityProvider,OAuthClient,File,FileTemplate,IoTEventMode admin

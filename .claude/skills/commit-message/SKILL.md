@@ -33,7 +33,7 @@ Then obey the format and rules below.
 
 `type(scope): description`
 
-- **type** — one of: `feat`, `fix`, `docs`, `refactor`, `test`, `chore` (per `.claude/rules/git-flow.md`).
+- **type** — from the list in `.claude/rules/git-flow.md`.
 - **scope** — the primary package/area touched (e.g. `group`, `node`, `db`). Pick the dominant one from the staged paths.
 - **description** — imperative mood, lowercase start, no trailing period.
 
@@ -44,12 +44,13 @@ Optional body (only when the change spans multiple distinct things):
 
 ## Rules
 
--**Why**: Define Why more than What in description
+- **Why**: say why the change was made more than what it changes.
 - **Precise & crisp**: state exactly what changed, no filler ("various", "some", "improvements", "update code").
 - **Describe observable behavior, not plumbing**: name user-facing things (endpoints, response fields/keys, capability values, config keys). Omit internal mechanics — helper/function names, parameter or signature changes, and call-chain threading — unless that mechanic *is* the change. e.g. "derive matter_node_id from node_id", not "derive it via MatterNodeIDFromThingName threaded through AddNode".
 - **Do not break lines**: never hard-wrap text. The subject is one line; each bullet is one line (however long). No mid-sentence newlines.
 - **Subject ≤ ~72 chars** when achievable without losing precision; bullets have no length limit (one line each).
 - **List allowed**: use bullets only when there are multiple independent changes; for a single change, a one-line subject (no body) is preferred.
+- **Squash message**: describe only the difference from main, never something the branch added and then removed. Read `git diff origin/main...HEAD` instead of the staged diff, and skip steps 4–5.
 - Derive everything from the diff — do not invent rationale that isn't evident in the staged changes.
 
 ## Self-review before output
@@ -62,5 +63,5 @@ Re-read the draft against the Rules and the latest commit, and revise until flaw
 
 ## Output
 
-Print the final commit message in a fenced code block, ready to paste. Do not create the commit unless the user explicitly asks; if they do, branch off `main` first per `.claude/rules/git-flow.md` (no direct commits to `main`).
+Print the final commit message in a fenced code block, ready to paste. Do not create the commit unless the user explicitly asks; if they do, branch off `main` first per `.claude/rules/git-flow.md`.
 
