@@ -4,6 +4,7 @@
 
 import base64
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -932,6 +933,148 @@ def test_mobile_push_notification(test_user2, associated_device, admin_user):
                 user.unregister_client("MOCK_GCM_cafebabe", ids["android"])
 
         # Clean up - unshare the group from test_user2
+        try:
+            user1_group_api.unshare_group(group_id, test_user2.user_id)
+        except Exception as e:
+            print(f"Error unsharing group for user: {e}")
+
+        device.disconnect()
+
+
+def _drain_queue(sqs, queue_url):
+    while True:
+        response = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10, WaitTimeSeconds=1)
+        if 'Messages' not in response:
+            return
+        for message in response['Messages']:
+            sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=message['ReceiptHandle'])
+
+
+def _wait_for_push_payloads(sqs, queue_url, expected_arns, timeout):
+    """Poll the push mock queue until every expected ARN has a message or timeout; returns {arn: platform payload}.
+
+    SNS→SQS is at-least-once, so messages are deduped by TargetArn; ARNs outside expected_arns (other endpoints on the same users) are ignored.
+    """
+    payloads = {}
+    deadline = time.time() + timeout
+    while time.time() < deadline and not expected_arns.issubset(payloads):
+        response = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10, WaitTimeSeconds=2)
+        for message in response.get('Messages', []):
+            sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=message['ReceiptHandle'])
+            body = json.loads(message['Body'])
+            if body['TargetArn'] not in expected_arns:
+                continue
+            envelope = json.loads(body['Message'])
+            platform = 'APNS' if 'APNS' in envelope else 'GCM'
+            payloads[body['TargetArn']] = json.loads(envelope[platform])
+    return payloads
+
+
+def _assert_connectivity_push(payloads, node_id, event):
+    for arn, payload in payloads.items():
+        if 'aps' in payload:
+            assert payload['aps']['thread-id'] == f"{node_id}.connectivity", f"{arn}: {payload}"
+            event_data = payload['event_data']
+        else:
+            event_data = payload['data']['event_data']
+            assert event_data.pop('notif_grp_id') == f"{node_id}.connectivity", f"{arn}: {payload}"
+        event_data.pop('ts', None)
+        event_data.pop('uuid', None)
+        # event_type must sit at the top of event_data: that is where the Android app looks for it.
+        assert event_data == {
+            "data": {"nodeID": node_id},
+            "event_type": f"rmaker.event.{event}",
+            "type": event,
+        }, f"{arn}: {payload}"
+
+
+@pytest.mark.xdist_group("env_mut")
+def test_mobile_push_on_connectivity_change(test_user2, associated_device):
+    """An online flip pushes node_disconnected / node_connected to every group user with no notify map on the node; a reconnect inside the presence handler's 10 s window pushes nothing."""
+    sqs = boto3.client('sqs', region_name=REGION)
+    queue_url = sqs.create_queue(QueueName=f"test-connectivity-push-{uuid.uuid4()}")['QueueUrl']
+
+    device, group_id, test_user1, user1_group_api = associated_device
+    test_users = [test_user1, test_user2]
+    endpoint_ids = {}
+
+    shadow_name = f"params-{group_id}"
+    if hasattr(device, 'subgroup_ids') and device.subgroup_ids:
+        for subgroup_id in sorted(device.subgroup_ids):
+            shadow_name += f"-{subgroup_id}"
+
+    def publish_online():
+        assert device.shadow_connect([shadow_name]), "Failed to connect device shadow client"
+        for name in (shadow_name, "iparams"):
+            assert device.update_named_shadow(name, {"online": True}), f"Failed to publish online to {name}"
+
+    try:
+        subprocess.run([
+            sys.executable, "tools/drx.py", "update-env",
+            "rmng-notifications",
+            f"push_mock_sqs_url={queue_url}",
+        ], check=True)
+
+        expected_arns = set()
+        for user in test_users:
+            ios_arn = f"arn:aws:sns:us-east-1:123456789012:endpoint/APNS_SANDBOX/app/conn-ios-{user.sub}"
+            android_arn = f"arn:aws:sns:us-east-1:123456789012:endpoint/GCM/app/conn-android-{user.sub}"
+            endpoint_ids[user.username] = {
+                "ios": user.register_client("MOCK_APNS_cafebabe", ios_arn),
+                "android": user.register_client("MOCK_GCM_cafebabe", android_arn),
+            }
+            expected_arns |= {ios_arn, android_arn}
+
+        user1_group_api.share_group(group_id, test_user2.username, "secondary")
+        accept_sharing_request_for(test_user2, group_id, "")
+
+        assert device.connect(), "Failed to connect the device"
+        publish_online()
+        time.sleep(3)
+        _drain_queue(sqs, queue_url)
+
+        # Long outage: presence_event_handler writes online=false after its 10 s check (~25 s round-trip).
+        device.disconnect()
+        offline = _wait_for_push_payloads(sqs, queue_url, expected_arns, timeout=60)
+        assert offline.keys() == expected_arns, f"Missing offline pushes for {sorted(expected_arns - offline.keys())}"
+        _assert_connectivity_push(offline, device.node_thing_name, "node_disconnected")
+
+        assert device.connect(), "Device failed to reconnect after long outage"
+        publish_online()
+        online = _wait_for_push_payloads(sqs, queue_url, expected_arns, timeout=30)
+        assert online.keys() == expected_arns, f"Missing online pushes for {sorted(expected_arns - online.keys())}"
+        _assert_connectivity_push(online, device.node_thing_name, "node_connected")
+
+        # Flicker: the stale disconnect is dropped by the session check, so online never changes and nothing is pushed.
+        device.disconnect()
+        time.sleep(2)
+        assert device.connect(), "Device failed to reconnect after flicker"
+        publish_online()
+        stray = _wait_for_push_payloads(sqs, queue_url, expected_arns, timeout=25)
+        assert not stray, f"Flicker inside the presence window must not push, got {stray}"
+
+    finally:
+        try:
+            sqs.delete_queue(QueueUrl=queue_url)
+        except Exception as e:
+            print(f"Error deleting SQS queue: {e}")
+
+        try:
+            subprocess.run([
+                sys.executable, "tools/drx.py", "update-env",
+                "rmng-notifications",
+                "push_mock_sqs_url=",
+            ], check=True)
+        except Exception as e:
+            print(f"Error clearing push_mock_sqs_url: {e}")
+
+        for user in test_users:
+            ids = endpoint_ids.get(user.username, {})
+            if ids.get("ios"):
+                user.unregister_client("MOCK_APNS_cafebabe", ids["ios"])
+            if ids.get("android"):
+                user.unregister_client("MOCK_GCM_cafebabe", ids["android"])
+
         try:
             user1_group_api.unshare_group(group_id, test_user2.user_id)
         except Exception as e:

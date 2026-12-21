@@ -18,6 +18,7 @@ import (
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	snstypes "github.com/aws/aws-sdk-go-v2/service/sns/types"
 	. "github.com/onsi/ginkgo/v2"
@@ -149,6 +150,59 @@ var _ = Describe("Mobile Push Service", func() {
 			Expect(ok).To(BeTrue())
 			Expect(msg.Data["nodeID"]).To(Equal("direct-node-id"))
 			Expect(msg.PushMessage.GroupingId).To(Equal("direct-node-id.node.alert"))
+		})
+
+		Context("on an online change", func() {
+			shadowNotif := func(prev, curr node.ReportedOrDesiredShadow) *notification.Notification {
+				notif, err := notification.NewShadowUpdateNotification("conn-node", "params-g1", prev, curr)
+				Expect(err).To(BeNil())
+				return notif
+			}
+
+			It("marshals node_disconnected when the node goes offline", func() {
+				result, err := mobilePushService.Marshal(shadowNotif(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true)},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false)},
+				))
+				Expect(err).To(BeNil())
+				Expect(result).To(Equal(PushMessageWithEvent{
+					Name: EventNodeDisconnected,
+					Data: map[string]string{"nodeID": "conn-node"},
+					PushMessage: &PushMessage{
+						ExtraData:  map[string]interface{}{"event_type": "rmaker.event.node_disconnected"},
+						Category:   "node_connectivity",
+						GroupingId: "conn-node.connectivity",
+						CollapseId: "conn-node.connectivity",
+					},
+				}))
+			})
+
+			It("marshals node_connected when the node comes back, even alongside param changes", func() {
+				result, err := mobilePushService.Marshal(shadowNotif(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false), Params: map[string]interface{}{"Light": map[string]interface{}{"Power": false}}},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true), Params: map[string]interface{}{"Light": map[string]interface{}{"Power": true}}},
+				))
+				Expect(err).To(BeNil())
+				Expect(result).To(Equal(PushMessageWithEvent{
+					Name: EventNodeConnected,
+					Data: map[string]string{"nodeID": "conn-node"},
+					PushMessage: &PushMessage{
+						ExtraData:  map[string]interface{}{"event_type": "rmaker.event.node_connected"},
+						Category:   "node_connectivity",
+						GroupingId: "conn-node.connectivity",
+						CollapseId: "conn-node.connectivity",
+					},
+				}))
+			})
+
+			It("keeps node_alert when the same update bumps notify", func() {
+				result, err := mobilePushService.Marshal(shadowNotif(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true), Params: map[string]interface{}{"notify": map[string]interface{}{"version": 1, "push": true}}},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false), Params: map[string]interface{}{"notify": map[string]interface{}{"version": 2, "push": true}}},
+				))
+				Expect(err).To(BeNil())
+				Expect(result.(PushMessageWithEvent).Name).To(Equal(EventNodeAlert))
+			})
 		})
 
 		It("returns an error when shadow update data is nil", func() {

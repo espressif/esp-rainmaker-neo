@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/sharing_request_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_integration_db"
@@ -217,6 +218,56 @@ var _ = Describe("hasDispatchableService", func() {
 
 	It("is true when a service is named alongside version", func() {
 		Expect(hasDispatchableService(map[string]interface{}{"version": float64(3), "gva": true})).To(BeTrue())
+	})
+})
+
+var _ = Describe("onlineFlipped", func() {
+	shadowEvent := func(prev, curr *bool) NotificationEvent {
+		return NotificationEvent{
+			NotificationType: "shadow_update",
+			PrevState:        node.ReportedOrDesiredShadow{Online: prev},
+			CurrState:        node.ReportedOrDesiredShadow{Online: curr},
+		}
+	}
+
+	It("is true when online goes true -> false", func() {
+		Expect(onlineFlipped(shadowEvent(aws.Bool(true), aws.Bool(false)))).To(BeTrue())
+	})
+
+	It("is true when online goes false -> true", func() {
+		Expect(onlineFlipped(shadowEvent(aws.Bool(false), aws.Bool(true)))).To(BeTrue())
+	})
+
+	It("is false on a first report with no previous online value", func() {
+		Expect(onlineFlipped(shadowEvent(nil, aws.Bool(true)))).To(BeFalse())
+	})
+
+	It("is false when online did not change", func() {
+		Expect(onlineFlipped(shadowEvent(aws.Bool(true), aws.Bool(true)))).To(BeFalse())
+	})
+
+	It("is false for a direct notification", func() {
+		event := shadowEvent(aws.Bool(true), aws.Bool(false))
+		event.NotificationType = "direct_notification"
+		Expect(onlineFlipped(event)).To(BeFalse())
+	})
+})
+
+var _ = Describe("dispatchServiceNames", func() {
+	It("drops the version key", func() {
+		Expect(dispatchServiceNames(map[string]interface{}{"version": float64(1), "alexa": true}, false)).To(ConsistOf("alexa"))
+	})
+
+	It("adds push when forced", func() {
+		Expect(dispatchServiceNames(map[string]interface{}{"version": float64(1), "alexa": true}, true)).To(ConsistOf("alexa", "push"))
+	})
+
+	It("does not list push twice when the notify map already names it", func() {
+		Expect(dispatchServiceNames(map[string]interface{}{"push": true}, true)).To(ConsistOf("push"))
+	})
+
+	It("lists only push for a nil map when forced", func() {
+		Expect(dispatchServiceNames(nil, true)).To(ConsistOf("push"))
 	})
 })
 
@@ -744,6 +795,211 @@ var _ = Describe("Notifications Handler", func() {
 			Expect(json.Unmarshal([]byte(messageMap["APNS"]), &apns)).To(BeNil())
 			eventData := apns["event_data"].(map[string]interface{})
 			Expect(eventData["data"].(map[string]interface{})["nodeID"]).To(Equal(nodeID))
+		})
+
+		Context("on an online change", func() {
+			var (
+				iosARN        string
+				mockSNSClient *mock.SNSMock
+			)
+
+			BeforeEach(func() {
+				userDB := user_integration_db.NewUserDB(rmngctx.NewRmngContext(user.NewUser(userID)))
+				iosARN = "arn:aws:sns:us-east-1:123456789012:endpoint/APNS_SANDBOX/ios-app/connectivity-push-token"
+				Expect(userDB.RegisterClient(user_integration_db.UserIntegrationEntry{IntegrationID: "APNS_ios_connectivity-push-token", EndpointID: iosARN, SNSEndpointARN: iosARN})).To(Succeed())
+
+				mockSNSClient = awscommon.GetSNSClient().(*mock.SNSMock)
+				mockSNSClient.ClearPublishedMessages()
+			})
+
+			onlineEvent := func(prev, curr node.ReportedOrDesiredShadow, notify map[string]interface{}) NotificationEvent {
+				return NotificationEvent{
+					NodeID:           nodeID,
+					TopicName:        fmt.Sprintf("params-%s", groupID),
+					NotificationType: "shadow_update",
+					PrevState:        prev,
+					CurrState:        curr,
+					Notify:           notify,
+				}
+			}
+
+			publishedAPNS := func() []map[string]interface{} {
+				var payloads []map[string]interface{}
+				for _, call := range mockSNSClient.GetPublishedMessages() {
+					if *call.TargetArn != iosARN {
+						continue
+					}
+					var envelope map[string]string
+					Expect(json.Unmarshal([]byte(*call.Message), &envelope)).To(Succeed())
+					var apns map[string]interface{}
+					Expect(json.Unmarshal([]byte(envelope["APNS"]), &apns)).To(Succeed())
+					resetPushNotificationTimestamp(apns)
+					payloads = append(payloads, apns)
+				}
+				return payloads
+			}
+
+			It("pushes node_disconnected to subscribers even when notify does not name push", func() {
+				event := onlineEvent(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true)},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false)},
+					nil,
+				)
+				Expect(Handler(ctx, event)).To(Succeed())
+
+				Expect(publishedAPNS()).To(Equal([]map[string]interface{}{{
+					"aps": map[string]interface{}{
+						"alert":           map[string]interface{}{"title": "Device offline", "body": fmt.Sprintf("Node %s is offline", nodeID)},
+						"sound":           "default",
+						"mutable-content": float64(1),
+						"category":        "node_connectivity",
+						"thread-id":       nodeID + ".connectivity",
+					},
+					"event_data": map[string]interface{}{
+						"data":       map[string]interface{}{"nodeID": nodeID},
+						"event_type": "rmaker.event.node_disconnected",
+						"ts":         0,
+						"type":       "node_disconnected",
+					},
+				}}))
+
+				publishCalls := mockSNSClient.GetPublishedMessages()
+				Expect(publishCalls).To(HaveLen(1))
+				Expect(*publishCalls[0].MessageAttributes["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"].StringValue).To(Equal(nodeID + ".connectivity"))
+			})
+
+			It("pushes node_connected when the node comes back", func() {
+				event := onlineEvent(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false)},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true)},
+					nil,
+				)
+				Expect(Handler(ctx, event)).To(Succeed())
+
+				payloads := publishedAPNS()
+				Expect(payloads).To(HaveLen(1))
+				Expect(payloads[0]["event_data"].(map[string]interface{})["type"]).To(Equal("node_connected"))
+				Expect(payloads[0]["aps"].(map[string]interface{})["alert"]).To(Equal(map[string]interface{}{"title": "Device online", "body": fmt.Sprintf("Node %s is back online", nodeID)}))
+			})
+
+			It("stays silent on a node's first online report", func() {
+				lingering := map[string]interface{}{"notify": map[string]interface{}{"version": float64(1), "push": true}}
+				event := onlineEvent(
+					node.ReportedOrDesiredShadow{Params: lingering},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true), Params: lingering},
+					map[string]interface{}{"version": float64(1), "push": true},
+				)
+				Expect(Handler(ctx, event)).To(Succeed())
+
+				Expect(publishedAPNS()).To(BeEmpty())
+			})
+
+			It("sends exactly one connectivity push when a lingering notify map already names push", func() {
+				lingering := map[string]interface{}{"notify": map[string]interface{}{"version": float64(1), "push": true}}
+				event := onlineEvent(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true), Params: lingering},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false), Params: lingering},
+					map[string]interface{}{"version": float64(1), "push": true},
+				)
+				Expect(Handler(ctx, event)).To(Succeed())
+
+				payloads := publishedAPNS()
+				Expect(payloads).To(HaveLen(1))
+				Expect(payloads[0]["event_data"].(map[string]interface{})["type"]).To(Equal("node_disconnected"))
+			})
+
+			It("sends node_alert, not a connectivity push, when the flip arrives with a notify bump", func() {
+				event := onlineEvent(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true), Params: map[string]interface{}{"notify": map[string]interface{}{"version": float64(1), "push": true}}},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false), Params: map[string]interface{}{"notify": map[string]interface{}{"version": float64(2), "push": true}}},
+					map[string]interface{}{"version": float64(2), "push": true},
+				)
+				Expect(Handler(ctx, event)).To(Succeed())
+
+				payloads := publishedAPNS()
+				Expect(payloads).To(HaveLen(1))
+				Expect(payloads[0]["event_data"].(map[string]interface{})["type"]).To(Equal("node_alert"))
+			})
+
+			It("sends nothing when the flip arrives with a notify bump that names no service", func() {
+				event := onlineEvent(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true), Params: map[string]interface{}{"notify": map[string]interface{}{"version": float64(1)}}},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false), Params: map[string]interface{}{"notify": map[string]interface{}{"version": float64(2)}}},
+					map[string]interface{}{"version": float64(2)},
+				)
+				Expect(Handler(ctx, event)).To(Succeed())
+
+				Expect(publishedAPNS()).To(BeEmpty())
+			})
+
+			It("pushes to a subgroup user only for a node in their subgroup", func() {
+				ownerCtx := rmngctx.NewRmngContext(user.NewUser(userID))
+				subGroupUserCtx := rmngctx.NewRmngContext(user.NewUser("subgroup-user"))
+				subGroupUserARN := "arn:aws:sns:us-east-1:123456789012:endpoint/APNS_SANDBOX/ios-app/subgroup-user-token"
+				Expect(user_integration_db.NewUserDB(subGroupUserCtx).RegisterClient(user_integration_db.UserIntegrationEntry{IntegrationID: "APNS_ios_subgroup-user-token", EndpointID: subGroupUserARN, SNSEndpointARN: subGroupUserARN})).To(Succeed())
+
+				sharedSubGroup, err := group.CreateSubGroup(ownerCtx, groupID, "Shared")
+				Expect(err).To(BeNil())
+				otherSubGroup, err := group.CreateSubGroup(ownerCtx, groupID, "Other")
+				Expect(err).To(BeNil())
+				requestID, err := group.ShareSubGroupWithTarget(ownerCtx, groupID, sharedSubGroup.SubGroupID, group.ShareTarget{UserID: "subgroup-user"}, auth.UserInfo{})
+				Expect(err).To(BeNil())
+				Expect(group.ApproveSharingRequest(subGroupUserCtx, requestID)).To(Succeed())
+
+				otherNodeID := "node-in-other-subgroup"
+				test_utils.ManuallyAddNodeToGroup(ctx, groupID, otherNodeID)
+				groupNodeDB := group_node_db.NewGroupNodeDB(rmngctx.NewRmngContext(utils.NewSystemActor()))
+				_, err = groupNodeDB.UpdateSubGroup(groupID, nodeID, sharedSubGroup.SubGroupID, group_node_db.SubGroupOperationTypeAdd)
+				Expect(err).To(BeNil())
+				_, err = groupNodeDB.UpdateSubGroup(groupID, otherNodeID, otherSubGroup.SubGroupID, group_node_db.SubGroupOperationTypeAdd)
+				Expect(err).To(BeNil())
+
+				goOffline := func(offlineNodeID, subGroupID string) []string {
+					mockSNSClient.ClearPublishedMessages()
+					Expect(Handler(ctx, NotificationEvent{
+						NodeID:           offlineNodeID,
+						TopicName:        fmt.Sprintf("params-%s-%s", groupID, subGroupID),
+						NotificationType: "shadow_update",
+						PrevState:        node.ReportedOrDesiredShadow{Online: aws.Bool(true)},
+						CurrState:        node.ReportedOrDesiredShadow{Online: aws.Bool(false)},
+					})).To(Succeed())
+					var targetARNs []string
+					for _, call := range mockSNSClient.GetPublishedMessages() {
+						targetARNs = append(targetARNs, *call.TargetArn)
+					}
+					return targetARNs
+				}
+
+				Expect(goOffline(nodeID, sharedSubGroup.SubGroupID)).To(ConsistOf(iosARN, subGroupUserARN))
+				Expect(goOffline(otherNodeID, otherSubGroup.SubGroupID)).To(ConsistOf(iosARN))
+			})
+
+			It("pushes node_disconnected for a bridge child node, hashing a collapse ID over APNs' 64 bytes", func() {
+				childNodeID := nodeID + "--" + strings.Repeat("c", 60)
+				test_utils.ManuallyAddNodeToGroup(ctx, groupID, childNodeID)
+
+				event := onlineEvent(
+					node.ReportedOrDesiredShadow{Online: aws.Bool(true)},
+					node.ReportedOrDesiredShadow{Online: aws.Bool(false)},
+					nil,
+				)
+				event.NodeID = childNodeID
+				Expect(Handler(ctx, event)).To(Succeed())
+
+				payloads := publishedAPNS()
+				Expect(payloads).To(HaveLen(1))
+				Expect(payloads[0]["event_data"]).To(Equal(map[string]interface{}{
+					"data":       map[string]interface{}{"nodeID": childNodeID},
+					"event_type": "rmaker.event.node_disconnected",
+					"ts":         0,
+					"type":       "node_disconnected",
+				}))
+				Expect(payloads[0]["aps"].(map[string]interface{})["thread-id"]).To(Equal(childNodeID + ".connectivity"))
+
+				collapseID := *mockSNSClient.GetPublishedMessages()[0].MessageAttributes["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"].StringValue
+				Expect(collapseID).To(HaveLen(64))
+				Expect(collapseID).ToNot(Equal(childNodeID + ".connectivity"))
+			})
 		})
 	})
 

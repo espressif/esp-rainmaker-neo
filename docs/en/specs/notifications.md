@@ -126,7 +126,7 @@ The notifications Lambda runs once per incoming event:
 1. **Build** the channel-agnostic event from the topic name and state. Reject events with unknown `notification_type` or missing required state.
 2. **Parse** group and subgroup IDs from the topic/shadow name.
 3. **Validate node-group alignment** — fetch the node's actual group/subgroup membership and confirm it matches what the topic name claims. If it does not, drop the event silently. This is the security gate against a device fabricating a topic that targets a group it does not belong to.
-4. **Iterate** over the keys of `notify` (skipping `version`):
+4. **Iterate** over the keys of `notify` (skipping `version`), plus `push` when `online` flipped without a notify bump (see [notifications-connectivity.md](notifications-connectivity.md)):
    - Look up the service in the registry. Unknown service → log and continue.
    - Run the channel's marshal step. Failure → log and continue.
    - **Generic** service → invoke once with the marshalled payload.

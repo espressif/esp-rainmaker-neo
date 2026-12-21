@@ -88,6 +88,16 @@ var _ = Describe("PushTextConfig", func() {
 							"test": {
 								Text: "Test Message",
 							},
+							push.EventNodeConnected: {
+								Title:    "Custom online",
+								Text:     "Custom {nodeID} online",
+								Priority: "normal",
+							},
+							push.EventNodeDisconnected: {
+								Title:    "Custom offline",
+								Text:     "Custom {nodeID} offline",
+								Priority: "normal",
+							},
 						},
 					},
 				}
@@ -178,6 +188,16 @@ var _ = Describe("PushTextConfig", func() {
 				pushMessage := push.NewPushMessageWithEvent("test", map[string]string{})
 				pushMessage.LoadMessage("")
 				Expect(pushMessage.PushMessage.Text).To(Equal("Test Message"))
+			})
+
+			It("should render the built-in online and offline texts", func() {
+				offline := push.NewPushMessageWithEvent(push.EventNodeDisconnected, map[string]string{"nodeID": "test-node"})
+				offline.LoadMessage("")
+				Expect(offline.PushMessage.PushTextForEvent).To(Equal(push.PushTextForEvent{Title: "Device offline", Text: "Node test-node is offline", Priority: "high"}))
+
+				online := push.NewPushMessageWithEvent(push.EventNodeConnected, map[string]string{"nodeID": "test-node"})
+				online.LoadMessage("")
+				Expect(online.PushMessage.PushTextForEvent).To(Equal(push.PushTextForEvent{Title: "Device online", Text: "Node test-node is back online", Priority: "high"}))
 			})
 		})
 
@@ -420,22 +440,17 @@ var _ = Describe("PushTextConfig", func() {
 				Expect(pushMessage.PushMessage.Text).To(Equal("Node {nodeID} has an alert!"))
 			})
 
-			It("should handle empty event name", func() {
-				// This would panic in the current implementation due to nil pointer access
-				// but we test it to document the behavior
-				Expect(func() {
-					pushMessage := push.NewPushMessageWithEvent("", map[string]string{})
-					pushMessage.LoadMessage("")
-				}).To(Panic())
+			It("should fall back to the node_alert text for an empty event name", func() {
+				pushMessage := push.NewPushMessageWithEvent("", map[string]string{"nodeID": "test-node"})
+				Expect(func() { pushMessage.LoadMessage("") }).ToNot(Panic())
+				Expect(pushMessage.PushMessage.Text).To(Equal("Node test-node has an alert!"))
 			})
 
-			It("should handle unknown event name", func() {
-				// This would panic in the current implementation due to nil pointer access
-				// but we test it to document the behavior
-				Expect(func() {
-					pushMessage := push.NewPushMessageWithEvent("unknown_event", map[string]string{})
-					pushMessage.LoadMessage("")
-				}).To(Panic())
+			// Regression: an event with no configured text used to nil-deref and panic the Lambda.
+			It("should fall back to the node_alert text for an unknown event name", func() {
+				pushMessage := push.NewPushMessageWithEvent("unknown_event", map[string]string{"nodeID": "test-node"})
+				Expect(func() { pushMessage.LoadMessage("") }).ToNot(Panic())
+				Expect(pushMessage.PushMessage.Text).To(Equal("Node test-node has an alert!"))
 			})
 		})
 	})
