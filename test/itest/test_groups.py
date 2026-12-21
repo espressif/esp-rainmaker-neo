@@ -741,6 +741,30 @@ def test_delete_subgroup_rejected_when_has_node(associated_device):
     assert sub_id not in current_subgroup_ids, f"Subgroup {sub_id} should be deleted"
 
 
+def test_add_node_to_fourth_subgroup_rejected(associated_device):
+    """A node can be in at most 3 subgroups: adding it to a fourth fails and
+    leaves it in the first three.
+    """
+    device, group_id, _test_user1, user1_group_api = associated_device
+    node_id = device.node_thing_name
+
+    subgroup_ids = [user1_group_api.create_subgroup(group_id, f"Subgroup {i}") for i in range(1, 5)]
+    for subgroup_id in subgroup_ids[:3]:
+        user1_group_api.add_node_to_subgroup(group_id, subgroup_id, node_id)
+
+    response = user1_group_api.user.make_api_request(
+        'PUT', f'/v1/groups/{group_id}/subgroups/{subgroup_ids[3]}/nodes/{node_id}', data=json.dumps({}))
+    assert response.status_code != 200, f"Adding a node to a fourth subgroup should fail, got {response.status_code}"
+
+    groups_data = user1_group_api.list_groups()
+    group = next((g for g in groups_data["groups"] if g["group_id"] == group_id), None)
+    assert group is not None, f"Group {group_id} not found"
+    subgroup_nodes = {s["subgroup_id"]: s.get("node_ids") or [] for s in group.get("subgroups", [])}
+    for subgroup_id in subgroup_ids[:3]:
+        assert node_id in subgroup_nodes[subgroup_id], f"Node should still be in subgroup {subgroup_id}"
+    assert node_id not in subgroup_nodes[subgroup_ids[3]], "Node should not be in the fourth subgroup"
+
+
 def test_delete_subgroup_unauthorized_user(test_user1, test_user2):
     """An unauthorized user should not be able to delete another user's subgroup."""
     user1_group_api = Group(test_user1)
