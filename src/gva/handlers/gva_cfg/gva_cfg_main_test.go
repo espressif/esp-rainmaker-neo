@@ -360,7 +360,7 @@ var _ = Describe("GVA Config", func() {
 			}),
 			Entry("none when the service account is stored but its URI never registered, as after the va-client upgrade", func() {
 				body, _ := json.Marshal(req)
-				Expect(ssmutil.StoreParameter(ctx, gva.GVASSMServiceAccountJSONParam, string(body))).To(Succeed())
+				Expect(ssmutil.StoreParameterSecure(ctx, gva.GVASSMServiceAccountJSONParam, string(body))).To(Succeed())
 			}, []string{}),
 		)
 
