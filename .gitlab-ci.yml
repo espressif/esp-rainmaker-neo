@@ -309,8 +309,6 @@ go_vulncheck:
     - make vulncheck
 
 unittest:
-  tags:
-    - pn_heavy
   stage: unittest
   # Carries the pinned ginkgo/gomega/gocover-cobertura, so they are not installed per run.
   # A ginkgo CLI newer than the library it drives produces confusing failures, so the three
