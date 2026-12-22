@@ -90,7 +90,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
-      - run: pip install -e "./cli[test]"
+      - run: pip install -e "./cli[test,camera]"
       - run: pytest cli/tests -q
 
   # Ginkgo across all three go.work modules. `make test` delegates to each
