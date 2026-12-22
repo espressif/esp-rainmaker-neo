@@ -339,7 +339,11 @@ The Lambda runs under a **system-actor** context, which bypasses the
 per-user RBAC checks that guard the query path — the stream data was already
 authorized at ingestion time, and there is no user in a stream event.
 
-For each record it:
+It first sorts the batch by `node_key_dt`, then `ts`, so each parameter's
+samples within one invocation are folded in chronologically. A batch's
+records are separate raw items, which DynamoDB Streams does not order
+relative to each other. Samples from different invocations are handled by
+the stale-sample check (§3.5). For each record it:
 
 1. Takes the record's new image (skips records with no new image).
 2. Converts the DynamoDB stream image into a data point,
@@ -356,15 +360,31 @@ The aggregation logic folds one raw sample into all four windows:
 1. Convert `ts` (ms) → timezone-aware instant.
 2. Load the parameter's **current** processed entry
    (`interval_key = "current"`); create a fresh one if none exists.
-3. Coerce `value` to a floating-point number.
-4. For each of the four windows:
+3. Skip the sample if its `ts` is at or before the entry's `last_update_time`
+   (see *Stale samples* below).
+4. Coerce `value` to a floating-point number.
+5. For each of the four windows:
    - If the sample falls in a *different* window than the one currently
      accumulated, archive the completed window as a historical row (a copy
      with `interval_key` set to the window key) and reset the running
      aggregate for the new window.
    - Fold the value into the running aggregate.
-5. Stamp `updated_at` (cloud time) and `last_update_time` (device time) and
-   upsert the current entry.
+6. Stamp `updated_at` (cloud time) and `last_update_time` (device time: the
+   sample's raw `ts` in milliseconds) and upsert the current entry.
+
+**Stale samples.** DynamoDB Streams orders records per item, not across the
+separate raw items of one parameter, a device can publish buffered readings
+late, and a failed stream batch is redelivered whole. So the current entry
+keeps `last_update_time`, the raw `ts` of the newest sample folded in, and a sample
+at or before it is skipped and logged; the raw table still holds it. Skipping
+rather than folding keeps every aggregate consistent: a late reading cannot
+pass for a cumulative meter reset, move `last_value` backwards, or archive
+the open window, and a redelivered record is never counted twice. The cost
+is that a late sample is missing from that window's count, min, max and sum;
+a cumulative window's consumption total is unaffected when the late reading
+falls between readings already folded in. A row written before
+`last_update_time` moved to milliseconds holds seconds; the processed table's
+DB layer reads such a value as milliseconds (× 1000).
 
 **Aggregate fields:**
 `count`, `sum`, `min`, `max`, `average`, `first_value`, `last_value`,

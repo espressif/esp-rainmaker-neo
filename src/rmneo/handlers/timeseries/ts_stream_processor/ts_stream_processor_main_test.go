@@ -104,7 +104,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -125,7 +125,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995260"),
+							"ts":          events.NewNumberAttribute("1640995260000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -146,7 +146,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						OldImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 						},
 					},
 				}
@@ -183,7 +183,7 @@ var _ = Describe("TSStreamProcessor", func() {
 						Change: events.DynamoDBStreamRecord{
 							NewImage: map[string]events.DynamoDBAttributeValue{
 								"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-								"ts":          events.NewNumberAttribute("1640995200"),
+								"ts":          events.NewNumberAttribute("1640995200000"),
 								"node_id":     events.NewStringAttribute("test-node"),
 								"key":         events.NewStringAttribute("temperature"),
 								"dt":          events.NewStringAttribute("float"),
@@ -198,7 +198,7 @@ var _ = Describe("TSStreamProcessor", func() {
 						Change: events.DynamoDBStreamRecord{
 							NewImage: map[string]events.DynamoDBAttributeValue{
 								"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-								"ts":          events.NewNumberAttribute("1640995260"),
+								"ts":          events.NewNumberAttribute("1640995260000"),
 								"node_id":     events.NewStringAttribute("test-node"),
 								"key":         events.NewStringAttribute("temperature"),
 								"dt":          events.NewStringAttribute("float"),
@@ -251,7 +251,7 @@ var _ = Describe("TSStreamProcessor", func() {
 			It("3.1 should convert string attributes correctly", func() {
 				image := map[string]events.DynamoDBAttributeValue{
 					"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-					"ts":          events.NewNumberAttribute("1640995200"),
+					"ts":          events.NewNumberAttribute("1640995200000"),
 					"node_id":     events.NewStringAttribute("test-node"),
 					"key":         events.NewStringAttribute("temperature"),
 					"dt":          events.NewStringAttribute("float"),
@@ -272,7 +272,7 @@ var _ = Describe("TSStreamProcessor", func() {
 			It("3.2 should convert number attributes correctly", func() {
 				image := map[string]events.DynamoDBAttributeValue{
 					"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-					"ts":          events.NewNumberAttribute("1640995200"),
+					"ts":          events.NewNumberAttribute("1640995200000"),
 					"node_id":     events.NewStringAttribute("test-node"),
 					"key":         events.NewStringAttribute("temperature"),
 					"dt":          events.NewStringAttribute("float"),
@@ -283,14 +283,14 @@ var _ = Describe("TSStreamProcessor", func() {
 				entry, err := processor.timeseriesDB.UnMarshalToTimeseriesEntry(image)
 				Expect(err).To(BeNil())
 				Expect(entry).ToNot(BeNil())
-				Expect(entry.Timestamp).To(Equal(int64(1640995200)))
+				Expect(entry.Timestamp).To(Equal(int64(1640995200000)))
 				Expect(entry.Value).To(Equal(25.5))
 			})
 
 			It("3.3 should convert boolean attributes correctly", func() {
 				image := map[string]events.DynamoDBAttributeValue{
 					"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-					"ts":          events.NewNumberAttribute("1640995200"),
+					"ts":          events.NewNumberAttribute("1640995200000"),
 					"node_id":     events.NewStringAttribute("test-node"),
 					"key":         events.NewStringAttribute("temperature"),
 					"dt":          events.NewStringAttribute("float"),
@@ -307,7 +307,7 @@ var _ = Describe("TSStreamProcessor", func() {
 			It("3.4 should handle optional fields", func() {
 				image := map[string]events.DynamoDBAttributeValue{
 					"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-					"ts":          events.NewNumberAttribute("1640995200"),
+					"ts":          events.NewNumberAttribute("1640995200000"),
 					"node_id":     events.NewStringAttribute("test-node"),
 					"key":         events.NewStringAttribute("temperature"),
 					"dt":          events.NewStringAttribute("float"),
@@ -325,7 +325,7 @@ var _ = Describe("TSStreamProcessor", func() {
 			It("3.5 should handle null attributes", func() {
 				image := map[string]events.DynamoDBAttributeValue{
 					"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-					"ts":          events.NewNumberAttribute("1640995200"),
+					"ts":          events.NewNumberAttribute("1640995200000"),
 					"node_id":     events.NewStringAttribute("test-node"),
 					"key":         events.NewStringAttribute("temperature"),
 					"dt":          events.NewStringAttribute("float"),
@@ -344,7 +344,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				binaryData := []byte{0x01, 0x02, 0x03, 0x04}
 				image := map[string]events.DynamoDBAttributeValue{
 					"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-					"ts":          events.NewNumberAttribute("1640995200"),
+					"ts":          events.NewNumberAttribute("1640995200000"),
 					"node_id":     events.NewStringAttribute("test-node"),
 					"key":         events.NewStringAttribute("temperature"),
 					"dt":          events.NewStringAttribute("float"),
@@ -482,7 +482,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -510,7 +510,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -530,7 +530,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995260"),
+							"ts":          events.NewNumberAttribute("1640995260000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -561,7 +561,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -592,7 +592,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -623,7 +623,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -670,7 +670,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.energy.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("energy"),
 							"dt":          events.NewStringAttribute("float"),
@@ -704,7 +704,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.energy.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("energy"),
 							"dt":          events.NewStringAttribute("float"),
@@ -724,7 +724,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.energy.float"),
-							"ts":          events.NewNumberAttribute("1640995260"),
+							"ts":          events.NewNumberAttribute("1640995260000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("energy"),
 							"dt":          events.NewStringAttribute("float"),
@@ -760,9 +760,9 @@ var _ = Describe("TSStreamProcessor", func() {
 					timestamp string
 					value     string
 				}{
-					{"1640995200", "100.0"}, // Baseline
-					{"1640995260", "105.0"}, // +5 kWh
-					{"1640995320", "110.0"}, // +5 kWh
+					{"1640995200000", "100.0"}, // Baseline
+					{"1640995260000", "105.0"}, // +5 kWh
+					{"1640995320000", "110.0"}, // +5 kWh
 				}
 
 				for _, reading := range readings {
@@ -808,9 +808,9 @@ var _ = Describe("TSStreamProcessor", func() {
 					timestamp string
 					value     string
 				}{
-					{"1640995200", "100.0"}, // Baseline
-					{"1640995260", "103.0"}, // +3 kWh
-					{"1640995320", "110.0"}, // +7 kWh
+					{"1640995200000", "100.0"}, // Baseline
+					{"1640995260000", "103.0"}, // +3 kWh
+					{"1640995320000", "110.0"}, // +7 kWh
 				}
 
 				for _, reading := range readings {
@@ -854,9 +854,9 @@ var _ = Describe("TSStreamProcessor", func() {
 					timestamp string
 					value     string
 				}{
-					{"1640995200", "100.0"}, // Baseline
-					{"1640995260", "100.0"}, // No consumption
-					{"1640995320", "100.0"}, // No consumption
+					{"1640995200000", "100.0"}, // Baseline
+					{"1640995260000", "100.0"}, // No consumption
+					{"1640995320000", "100.0"}, // No consumption
 				}
 
 				for _, reading := range readings {
@@ -901,7 +901,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.energy.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("energy"),
 							"dt":          events.NewStringAttribute("float"),
@@ -917,7 +917,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.energy.float"),
-							"ts":          events.NewNumberAttribute("1640995260"),
+							"ts":          events.NewNumberAttribute("1640995260000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("energy"),
 							"dt":          events.NewStringAttribute("float"),
@@ -961,19 +961,19 @@ var _ = Describe("TSStreamProcessor", func() {
 						sum   float64
 					}
 				}{
-					{"1640995200", "100.0", struct {
+					{"1640995200000", "100.0", struct {
 						count int64
 						sum   float64
 					}{0, 0.0}}, // Baseline - no consumption yet
-					{"1640995260", "105.0", struct {
+					{"1640995260000", "105.0", struct {
 						count int64
 						sum   float64
 					}{1, 5.0}}, // Normal consumption: 5 kWh
-					{"1640995320", "10.0", struct {
+					{"1640995320000", "10.0", struct {
 						count int64
 						sum   float64
 					}{2, 15.0}}, // Meter reset: treat 10.0 as absolute consumption
-					{"1640995380", "15.0", struct {
+					{"1640995380000", "15.0", struct {
 						count int64
 						sum   float64
 					}{3, 20.0}}, // Normal consumption after reset: 5 kWh
@@ -1041,12 +1041,12 @@ var _ = Describe("TSStreamProcessor", func() {
 					value     string
 					desc      string
 				}{
-					{"1640995200", "100.0", "Initial baseline"},
-					{"1640995260", "105.0", "Normal consumption: +5"},
-					{"1640995320", "8.0", "First reset: treat 8.0 as absolute consumption"},
-					{"1640995380", "12.0", "Normal after first reset: +4"},
-					{"1640995440", "3.0", "Second reset: treat 3.0 as absolute consumption"},
-					{"1640995500", "7.0", "Normal after second reset: +4"},
+					{"1640995200000", "100.0", "Initial baseline"},
+					{"1640995260000", "105.0", "Normal consumption: +5"},
+					{"1640995320000", "8.0", "First reset: treat 8.0 as absolute consumption"},
+					{"1640995380000", "12.0", "Normal after first reset: +4"},
+					{"1640995440000", "3.0", "Second reset: treat 3.0 as absolute consumption"},
+					{"1640995500000", "7.0", "Normal after second reset: +4"},
 				}
 
 				for _, reading := range readings {
@@ -1227,7 +1227,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.energy.float"),
-							"ts":          events.NewNumberAttribute("1640998799000"), // Same hour
+							"ts":          events.NewNumberAttribute("1640998799500"), // Same hour, half a second later
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("energy"),
 							"dt":          events.NewStringAttribute("float"),
@@ -1280,7 +1280,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640908800"), // 2021-12-31 00:00:00 UTC
+							"ts":          events.NewNumberAttribute("1640908800000"), // 2021-12-31 00:00:00 UTC
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -1339,7 +1339,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640998799"), // 2021-12-31 23:59:59 UTC = 2021-12-31 15:59:59 PST
+							"ts":          events.NewNumberAttribute("1640998799000"), // 2021-12-31 23:59:59 UTC = 2021-12-31 15:59:59 PST
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -1359,7 +1359,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1641002400"), // 2022-01-01 01:00:00 UTC = 2021-12-31 17:00:00 PST (same PST day)
+							"ts":          events.NewNumberAttribute("1641002400000"), // 2022-01-01 01:00:00 UTC = 2021-12-31 17:00:00 PST (same PST day)
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -1523,7 +1523,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"), // 2021-12-31 12:00:00 UTC
+							"ts":          events.NewNumberAttribute("1640995200000"), // 2021-12-31 12:00:00 UTC
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -1592,7 +1592,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				Expect(entry.UpdatedAt).To(BeNumerically("<=", afterProcessing))
 
 				// LastUpdateTime should be device timestamp (timezone-aware)
-				expectedDeviceTimestamp := int64(1640995200) // Device timestamp in seconds (UTC)
+				expectedDeviceTimestamp := int64(1640995200000) // Device timestamp in milliseconds (UTC)
 				Expect(entry.LastUpdateTime).To(Equal(expectedDeviceTimestamp))
 			})
 
@@ -1659,7 +1659,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				Expect(entry2.UpdatedAt).To(BeNumerically(">=", originalUpdatedAt))
 
 				// LastUpdateTime should be updated to new device timestamp (timezone-aware)
-				expectedNewDeviceTimestamp := int64(1640995260) // Device timestamp 2 in seconds (UTC)
+				expectedNewDeviceTimestamp := int64(1640995260000) // Device timestamp 2 in milliseconds (UTC)
 				Expect(entry2.LastUpdateTime).To(Equal(expectedNewDeviceTimestamp))
 				Expect(entry2.LastUpdateTime).To(BeNumerically(">", originalLastUpdateTime))
 			})
@@ -1814,7 +1814,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.temperature.float"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("temperature"),
 							"dt":          events.NewStringAttribute("float"),
@@ -1831,7 +1831,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.count.int"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("count"),
 							"dt":          events.NewStringAttribute("int"),
@@ -1848,7 +1848,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("test-node.active.bool"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"node_id":     events.NewStringAttribute("test-node"),
 							"key":         events.NewStringAttribute("active"),
 							"dt":          events.NewStringAttribute("bool"),
@@ -2330,7 +2330,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Timezone:       "UTC",
 					IsCumulative:   false,
 					UpdatedAt:      time.Now().Unix(),
-					LastUpdateTime: time.Now().Unix(),
+					LastUpdateTime: time.Now().UnixMilli(),
 				}
 
 				// Initialize aggregates
@@ -2375,7 +2375,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Timezone:       "UTC",
 					IsCumulative:   false,
 					UpdatedAt:      initialTime,
-					LastUpdateTime: initialTime,
+					LastUpdateTime: initialTime * 1000,
 				}
 
 				initialEntry.HourlyAggregates = processed_ts_db.WindowAggregates{
@@ -2401,7 +2401,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Timezone:       "UTC",
 					IsCumulative:   false,
 					UpdatedAt:      updateTime,
-					LastUpdateTime: updateTime,
+					LastUpdateTime: updateTime * 1000,
 				}
 
 				updatedEntry.HourlyAggregates = processed_ts_db.WindowAggregates{
@@ -2454,7 +2454,7 @@ var _ = Describe("TSStreamProcessor", func() {
 						Timezone:       "UTC",
 						IsCumulative:   false,
 						UpdatedAt:      time.Now().Unix(),
-						LastUpdateTime: time.Now().Unix(),
+						LastUpdateTime: time.Now().UnixMilli(),
 					}
 
 					entry.HourlyAggregates = processed_ts_db.WindowAggregates{
@@ -2492,7 +2492,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Timezone:       "UTC",
 					IsCumulative:   false,
 					UpdatedAt:      time.Now().Unix(),
-					LastUpdateTime: time.Now().Unix(),
+					LastUpdateTime: time.Now().UnixMilli(),
 				}
 
 				// Set up different aggregates for each window type
@@ -2981,7 +2981,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					EventName: "INSERT",
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
-							"ts":    events.NewNumberAttribute("1640995200"),
+							"ts":    events.NewNumberAttribute("1640995200000"),
 							"key":   events.NewStringAttribute("temperature"),
 							"value": events.NewNumberAttribute("25.5"),
 						},
@@ -3018,7 +3018,7 @@ var _ = Describe("TSStreamProcessor", func() {
 					Change: events.DynamoDBStreamRecord{
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_id": events.NewStringAttribute("test-node"),
-							"ts":      events.NewNumberAttribute("1640995200"),
+							"ts":      events.NewNumberAttribute("1640995200000"),
 							"key":     events.NewStringAttribute("temperature"),
 							"value":   events.NewStringAttribute("not-a-number"),
 							"dt":      events.NewStringAttribute("float"),
@@ -3064,7 +3064,7 @@ var _ = Describe("TSStreamProcessor", func() {
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("tz-test-node.temperature.float"),
 							"node_id":     events.NewStringAttribute("tz-test-node"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"key":         events.NewStringAttribute("temperature"),
 							"value":       events.NewNumberAttribute("25.5"),
 							"dt":          events.NewStringAttribute("float"),
@@ -3095,7 +3095,7 @@ var _ = Describe("TSStreamProcessor", func() {
 						NewImage: map[string]events.DynamoDBAttributeValue{
 							"node_key_dt": events.NewStringAttribute("long-param-test." + longParam + ".float"),
 							"node_id":     events.NewStringAttribute("long-param-test"),
-							"ts":          events.NewNumberAttribute("1640995200"),
+							"ts":          events.NewNumberAttribute("1640995200000"),
 							"key":         events.NewStringAttribute(longParam),
 							"value":       events.NewNumberAttribute("25.5"),
 							"dt":          events.NewStringAttribute("float"),
@@ -3113,4 +3113,198 @@ var _ = Describe("TSStreamProcessor", func() {
 			})
 		})
 	})
+
+	Describe("Step 13: Out-of-Order Samples", func() {
+		var (
+			processor   *TSStreamProcessor
+			processedDB *processed_ts_db.ProcessedTsDB
+			base        time.Time
+		)
+
+		BeforeEach(func() {
+			processor = NewTSStreamProcessor()
+			processedDB = processed_ts_db.NewProcessedTsDB(processor.rmngCtx)
+			base = time.Date(2025, 4, 3, 10, 0, 0, 0, time.UTC)
+		})
+
+		at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
+
+		It("13.1 should skip a stale cumulative reading from a later batch without a false reset", func() {
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("meter", "energy", at(1), "10", true),
+				streamRecord("meter", "energy", at(3), "30", true),
+			})).To(Succeed())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("meter", "energy", at(2), "20", true),
+			})).To(Succeed())
+
+			entry, err := processedDB.GetCurrentEntry("meter", "energy", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(1)))
+			Expect(entry.HourlyAggregates.Sum).To(Equal(20.0))
+			Expect(entry.HourlyAggregates.LastValue).To(Equal(30.0))
+			Expect(entry.HourlyAggregates.CumulativeValue).To(Equal(30.0))
+			Expect(entry.HourlyAggregates.LastDataTimestamp).To(Equal(at(3).Unix()))
+			Expect(entry.LastUpdateTime).To(Equal(at(3).UnixMilli()))
+		})
+
+		It("13.2 should still treat a newer, lower cumulative reading as a meter reset", func() {
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("meter", "energy", at(1), "100", true),
+				streamRecord("meter", "energy", at(2), "120", true),
+			})).To(Succeed())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("meter", "energy", at(3), "5", true),
+			})).To(Succeed())
+
+			entry, err := processedDB.GetCurrentEntry("meter", "energy", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(2)))
+			Expect(entry.HourlyAggregates.Sum).To(Equal(25.0))
+			Expect(entry.HourlyAggregates.LastValue).To(Equal(5.0))
+			Expect(entry.LastUpdateTime).To(Equal(at(3).UnixMilli()))
+		})
+
+		It("13.3 should not fold a redelivered batch in twice", func() {
+			batch := []events.DynamoDBEventRecord{
+				streamRecord("sensor", "temperature", at(1), "24.0", false),
+				streamRecord("sensor", "temperature", at(2), "26.0", false),
+			}
+			Expect(processor.ProcessRecords(batch)).To(Succeed())
+			Expect(processor.ProcessRecords(batch)).To(Succeed())
+
+			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(2)))
+			Expect(entry.HourlyAggregates.Sum).To(Equal(50.0))
+		})
+
+		It("13.4 should not archive the open hour or overwrite a closed one for a late sample from an earlier hour", func() {
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("sensor", "temperature", at(50), "24.0", false),
+				streamRecord("sensor", "temperature", at(62), "25.0", false),
+			})).To(Succeed())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("sensor", "temperature", at(58), "30.0", false),
+			})).To(Succeed())
+
+			archived, err := processedDB.GetWindowEntries("sensor", "temperature", "float", timewindow.WindowHourly, base, base.Add(2*time.Hour))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(archived).To(HaveLen(1))
+			Expect(archived[0].IntervalKey).To(Equal("hourly#2025-04-03T10"))
+			Expect(archived[0].Count).To(Equal(int64(1)))
+			Expect(archived[0].Max).To(Equal(24.0))
+			Expect(archived[0].LastUpdateTime).To(Equal(at(50).UnixMilli()))
+
+			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.WindowStart).To(Equal(at(60).Unix()))
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(1)))
+			Expect(entry.HourlyAggregates.LastValue).To(Equal(25.0))
+		})
+
+		It("13.5 should read a last_update_time main wrote in seconds as milliseconds", func() {
+			Expect(processedDB.UpsertCurrentEntry(&processed_ts_db.ProcessedTsEntry{
+				NodeKeyDt:        "legacy.temperature.float",
+				NodeID:           "legacy",
+				DataKey:          "temperature",
+				DataType:         "float",
+				Timezone:         "UTC",
+				HourlyAggregates: processed_ts_db.WindowAggregates{Count: 1, Sum: 24, Min: 24, Max: 24, Average: 24, FirstValue: 24, LastValue: 24, WindowStart: base.Unix(), WindowEnd: base.Add(time.Hour).Unix(), LastDataTimestamp: at(20).Unix()},
+				LastUpdateTime:   at(20).Unix(),
+			})).To(Succeed())
+
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("legacy", "temperature", at(10), "99.0", false)})).To(Succeed())
+			entry, err := processedDB.GetCurrentEntry("legacy", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(1)))
+			Expect(entry.LastUpdateTime).To(Equal(at(20).UnixMilli()))
+
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("legacy", "temperature", at(30), "26.0", false)})).To(Succeed())
+			entry, err = processedDB.GetCurrentEntry("legacy", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(2)))
+			Expect(entry.LastUpdateTime).To(Equal(at(30).UnixMilli()))
+		})
+
+		It("13.6 should fold an out-of-order batch exactly as the chronological one", func() {
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("shuffled", "energy", at(1), "10", true),
+				streamRecord("shuffled", "energy", at(3), "30", true),
+				streamRecord("shuffled", "energy", at(2), "20", true),
+			})).To(Succeed())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("ordered", "energy", at(1), "10", true),
+				streamRecord("ordered", "energy", at(2), "20", true),
+				streamRecord("ordered", "energy", at(3), "30", true),
+			})).To(Succeed())
+
+			shuffled, err := processedDB.GetCurrentEntry("shuffled", "energy", "float")
+			Expect(err).ToNot(HaveOccurred())
+			ordered, err := processedDB.GetCurrentEntry("ordered", "energy", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(shuffled.HourlyAggregates).To(Equal(ordered.HourlyAggregates))
+			Expect(shuffled.MonthlyAggregates).To(Equal(ordered.MonthlyAggregates))
+			Expect(shuffled.HourlyAggregates.Count).To(Equal(int64(2)))
+			Expect(shuffled.HourlyAggregates.Max).To(Equal(10.0))
+		})
+
+		It("13.7 should order each series independently within an interleaved batch", func() {
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("sensor", "humidity", at(2), "62.0", false),
+				streamRecord("sensor", "temperature", at(3), "26.0", false),
+				streamRecord("sensor", "humidity", at(1), "60.0", false),
+				streamRecord("sensor", "temperature", at(1), "24.0", false),
+			})).To(Succeed())
+
+			for key, want := range map[string][2]float64{"humidity": {60, 62}, "temperature": {24, 26}} {
+				entry, err := processedDB.GetCurrentEntry("sensor", key, "float")
+				Expect(err).ToNot(HaveOccurred())
+				Expect(entry.HourlyAggregates.Count).To(Equal(int64(2)), key)
+				Expect(entry.HourlyAggregates.FirstValue).To(Equal(want[0]), key)
+				Expect(entry.HourlyAggregates.LastValue).To(Equal(want[1]), key)
+			}
+		})
+
+		It("13.8 should still skip a record without a NewImage in a sorted batch", func() {
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("sensor", "temperature", at(2), "26.0", false),
+				{EventName: "INSERT"},
+				streamRecord("sensor", "temperature", at(1), "24.0", false),
+			})).To(Succeed())
+
+			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(2)))
+		})
+
+		It("13.9 should skip a stale sample from the same second as the newest one", func() {
+			newest := at(1).Add(500 * time.Millisecond)
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("sensor", "temperature", newest, "24.0", false)})).To(Succeed())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("sensor", "temperature", at(1).Add(200*time.Millisecond), "30.0", false)})).To(Succeed())
+
+			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(1)))
+			Expect(entry.LastUpdateTime).To(Equal(newest.UnixMilli()))
+		})
+	})
 })
+
+func streamRecord(nodeID, key string, ts time.Time, value string, cumulative bool) events.DynamoDBEventRecord {
+	return events.DynamoDBEventRecord{
+		EventName: "INSERT",
+		Change: events.DynamoDBStreamRecord{
+			NewImage: map[string]events.DynamoDBAttributeValue{
+				"node_key_dt": events.NewStringAttribute(nodeID + "." + key + ".float"),
+				"ts":          events.NewNumberAttribute(strconv.FormatInt(ts.UnixMilli(), 10)),
+				"node_id":     events.NewStringAttribute(nodeID),
+				"key":         events.NewStringAttribute(key),
+				"dt":          events.NewStringAttribute("float"),
+				"tz":          events.NewStringAttribute("UTC"),
+				"value":       events.NewNumberAttribute(value),
+				"cumulative":  events.NewBooleanAttribute(cumulative),
+			},
+		},
+	}
+}

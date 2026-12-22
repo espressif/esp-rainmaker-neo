@@ -22,7 +22,7 @@ Schema:
 - weekly (Map): Weekly aggregates
 - monthly (Map): Monthly aggregates
 - is_cumulative (Boolean): Whether this is cumulative data
-- last_update_time (Number): Unix timestamp in seconds of when the data was collected (device time, timezone-aware)
+- last_update_time (Number): Unix timestamp in milliseconds of when the data was collected (device time, timezone-aware)
 - updated_at (Number): Unix timestamp in seconds of when the processed entry was last updated (cloud time)
 
 Example Records:
@@ -54,7 +54,7 @@ Example Records:
     "monthly": { ...
     },
     "is_cumulative": true,
-    "last_update_time": 1714943999,
+    "last_update_time": 1714943999000,
     "updated_at": 1714943999
     }
 
@@ -193,7 +193,7 @@ type ProcessedTsEntry struct {
 
 	// Common fields
 	IsCumulative   bool  `dynamodbav:"is_cumulative,omitempty"`    // Whether this is cumulative data
-	LastUpdateTime int64 `dynamodbav:"last_update_time,omitempty"` // Unix timestamp in seconds of when the data was collected (device time, timezone-aware)
+	LastUpdateTime int64 `dynamodbav:"last_update_time,omitempty"` // Unix timestamp in milliseconds of when the data was collected (device time, timezone-aware); samples at or before it are stale
 	UpdatedAt      int64 `dynamodbav:"updated_at,omitempty"`       // Unix timestamp in seconds of when the processed entry was last updated (cloud time)
 }
 
@@ -213,8 +213,18 @@ func (db *ProcessedTsDB) GetCurrentEntry(nodeID, path, dataType string) (*Proces
 	if !found {
 		return nil, nil // No current entry exists
 	}
+	entry.LastUpdateTime = legacyLastUpdateTimeMs(entry.LastUpdateTime)
 
 	return &entry, nil
+}
+
+// Legacy handling: main wrote last_update_time in seconds, and any millisecond time since 2001 is at least 1e12.
+// legacyLastUpdateTimeMs reads a seconds value as milliseconds: 1714943999 -> 1714943999000; 1714943999000 is returned as is.
+func legacyLastUpdateTimeMs(lastUpdateTime int64) int64 {
+	if lastUpdateTime < 1e12 {
+		return lastUpdateTime * 1000
+	}
+	return lastUpdateTime
 }
 
 // UpsertCurrentEntry updates or inserts a current entry
@@ -329,6 +339,7 @@ func (db *ProcessedTsDB) GetWindowEntriesWithPagination(nodeID, dataKey, dataTyp
 
 	entries := make([]*ProcessedTsEntry, len(page.Items))
 	for i := range page.Items {
+		page.Items[i].LastUpdateTime = legacyLastUpdateTimeMs(page.Items[i].LastUpdateTime)
 		entries[i] = &page.Items[i]
 	}
 
