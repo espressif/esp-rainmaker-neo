@@ -5,8 +5,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
+	"strconv"
 	"time"
 
 	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
@@ -106,12 +109,36 @@ func (p *TSStreamProcessor) ProcessRecords(records []events.DynamoDBEventRecord)
 		p.logMetrics(metrics)
 	}()
 
-	for _, record := range records {
+	for _, record := range sortBySeriesAndTimestamp(records) {
 		if err := p.ProcessRecord(record); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// sortBySeriesAndTimestamp returns a copy of the batch ordered by node_key_dt, then ts, so each parameter's samples are folded in chronologically: [a@3, b@1, a@1] -> [a@1, a@3, b@1]. A record without a readable node_key_dt or ts sorts first and ProcessRecord handles it as before.
+func sortBySeriesAndTimestamp(records []events.DynamoDBEventRecord) []events.DynamoDBEventRecord {
+	sorted := slices.Clone(records)
+	slices.SortStableFunc(sorted, func(a, b events.DynamoDBEventRecord) int {
+		aKey, aTs := seriesAndTimestamp(a)
+		bKey, bTs := seriesAndTimestamp(b)
+		return cmp.Or(cmp.Compare(aKey, bKey), cmp.Compare(aTs, bTs))
+	})
+	return sorted
+}
+
+func seriesAndTimestamp(record events.DynamoDBEventRecord) (string, int64) {
+	image := record.Change.NewImage
+	var key string
+	if attr, ok := image["node_key_dt"]; ok && attr.DataType() == events.DataTypeString {
+		key = attr.String()
+	}
+	var ts int64
+	if attr, ok := image["ts"]; ok && attr.DataType() == events.DataTypeNumber {
+		ts, _ = strconv.ParseInt(attr.Number(), 10, 64)
+	}
+	return key, ts
 }
 
 func HandleRequest(ctx context.Context, event events.DynamoDBEvent) error {

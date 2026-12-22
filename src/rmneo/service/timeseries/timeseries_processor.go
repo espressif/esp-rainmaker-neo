@@ -25,6 +25,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/timeseries/timewindow"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
 
@@ -207,8 +208,13 @@ func (p *TimeseriesProcessor) ProcessTimeseriesEntry(rawEntry *timeseries_db.Tim
 	// Create new entry if none exists
 	var currentEntry *ProcessedTsEntryProcessor
 	if dbEntry == nil {
-		currentEntry = &ProcessedTsEntryProcessor{Entry: p.createNewProcessedEntry(rawEntry, tsTime)}
+		currentEntry = &ProcessedTsEntryProcessor{Entry: p.createNewProcessedEntry(rawEntry)}
 	} else {
+		// Stream records of different raw items arrive in no guaranteed order, and a retried batch redelivers records already folded in.
+		if rawEntry.Timestamp <= dbEntry.LastUpdateTime {
+			rlog.Info(p.rmngCtx).Str("node_key_dt", dbEntry.NodeKeyDt).Int64("ts", rawEntry.Timestamp).Int64("last_update_time", dbEntry.LastUpdateTime).Msg("Skipping stale timeseries sample")
+			return nil
+		}
 		currentEntry = &ProcessedTsEntryProcessor{Entry: dbEntry}
 	}
 
@@ -231,8 +237,8 @@ func (p *TimeseriesProcessor) ProcessTimeseriesEntry(rawEntry *timeseries_db.Tim
 	}
 
 	// Update timestamps: UpdatedAt to current cloud time, LastUpdateTime to device timestamp
-	currentEntry.Entry.UpdatedAt = time.Now().Unix()  // Cloud timestamp when record was last updated
-	currentEntry.Entry.LastUpdateTime = tsTime.Unix() // Device timestamp (timezone-aware) of the data point
+	currentEntry.Entry.UpdatedAt = time.Now().Unix()       // Cloud timestamp when record was last updated
+	currentEntry.Entry.LastUpdateTime = rawEntry.Timestamp // Device timestamp (ms) of the data point
 
 	// Save the updated entry
 	if err := p.processedTsDB.UpsertCurrentEntry(currentEntry.Entry); err != nil {
@@ -277,8 +283,8 @@ func (p *TimeseriesProcessor) checkAndCreateWindowEntry(currentEntry *ProcessedT
 			WindowType:       string(window),
 			WindowAggregates: currentAggregates.Aggregates,
 			IsCumulative:     currentEntry.Entry.IsCumulative,
-			LastUpdateTime:   time.Unix(currentAggregates.Aggregates.LastDataTimestamp, 0).Unix(), // Use last data timestamp from aggregates
-			UpdatedAt:        now,                                                                 // Cloud timestamp when historical record was created
+			LastUpdateTime:   currentAggregates.Aggregates.LastDataTimestamp * 1000, // Use last data timestamp from aggregates
+			UpdatedAt:        now,                                                   // Cloud timestamp when historical record was created
 		}
 
 		// Save the historical entry
@@ -295,7 +301,7 @@ func (p *TimeseriesProcessor) checkAndCreateWindowEntry(currentEntry *ProcessedT
 }
 
 // createNewProcessedEntry creates a new ProcessedTsEntry from a raw timeseries entry
-func (p *TimeseriesProcessor) createNewProcessedEntry(rawEntry *timeseries_db.TimeseriesEntry, tsTime time.Time) *processed_ts_db.ProcessedTsEntry {
+func (p *TimeseriesProcessor) createNewProcessedEntry(rawEntry *timeseries_db.TimeseriesEntry) *processed_ts_db.ProcessedTsEntry {
 	now := time.Now().Unix()
 	return &processed_ts_db.ProcessedTsEntry{
 		NodeKeyDt:      rawEntry.NodeKeyDt,
@@ -305,8 +311,8 @@ func (p *TimeseriesProcessor) createNewProcessedEntry(rawEntry *timeseries_db.Ti
 		DataType:       rawEntry.DataType,
 		Timezone:       rawEntry.Timezone,
 		IsCumulative:   rawEntry.Cumulative,
-		UpdatedAt:      now,           // Cloud timestamp when record was last updated
-		LastUpdateTime: tsTime.Unix(), // Device timestamp (timezone-aware) of the data point
+		UpdatedAt:      now,                // Cloud timestamp when record was last updated
+		LastUpdateTime: rawEntry.Timestamp, // Device timestamp (ms) of the data point
 	}
 }
 
@@ -382,7 +388,6 @@ func (entry *ProcessedTsEntryProcessor) UpdateAggregatesForWindow(window timewin
 			*dbAgg = agg.Aggregates
 		}
 	}
-	entry.Entry.LastUpdateTime = dataTimestamp.Unix() // Device timestamp of the data point
 }
 
 // ResetWindowAggregates resets the aggregates for a specific window when crossing boundaries (business logic)
