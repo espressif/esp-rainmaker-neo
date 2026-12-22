@@ -41,6 +41,12 @@ This spec covers only how those payloads are *transported* and where the
 handlers sit. Where a `to_cloud` event delegates to one of those features, the
 event is listed here but its body is not described.
 
+## Key design decisions
+
+1. **Node details are fetched once per `to_cloud` batch that has voice, schedule or trigger events, so those events share one DB read.**
+2. **`getServerConfig` replies `{}` when it knows none of the keys, so an unknown key still gets a reply and the node stops retrying.**
+3. **`getTimeSync` answers on `from_cloud` with the server time, so the node need not wait for SNTP, with accuracy bounded by message latency.**
+
 ## Actors
 
 | Actor | Role |
@@ -49,7 +55,7 @@ event is listed here but its body is not described.
 | **App / client** | Sets a parameter by publishing a param-set intent to the device's user-params topic. Reads current state from the `reported` shadow. |
 | **AWS IoT Shadow service** | Stores named-shadow documents; merges partial updates; computes `desired`/`reported` deltas; emits `.../update/documents` events. |
 | **To-cloud request handler Lambda** | Consumes `to_cloud` requests, dispatches each named event to its handler, assembles one response, and publishes it to `from_cloud`. |
-| **`node_to_cloud_rule` IoT rule** | Routes `rainmaker/nodes/+/to_cloud` to the handler Lambda (or to a queue in the scalable deployment mode). |
+| **`node_to_cloud_rule` IoT rule** | Routes `rainmaker/nodes/+/to_cloud` to the handler Lambda (or to a queue in scalable mode, see [iot_event_mode.md](iot_event_mode.md)). |
 | **`iparams_index_rule` IoT rule** | Mirrors the `iparams` reported shadow into the `NODE_IPARAMS` DynamoDB table — no Lambda in the path. |
 
 ## Data plane A — device shadow (parameters)
@@ -247,16 +253,16 @@ holds locally and, when they differ, issues a follow-up `getSchedDetails` /
 ordering beyond "one response per request batch"; the reconciliation logic lives
 in firmware and the respective feature handlers.
 
-## Deployment modes — direct vs. scalable
+## Event modes — direct vs. scalable
 
-The to-cloud request handler's business logic is identical across two deployment
-modes, selected at build/deploy time; firmware and the wire protocol are
+The to-cloud request handler's business logic is identical across two event
+modes, switched at runtime ([iot_event_mode.md](iot_event_mode.md)); firmware and the wire protocol are
 unchanged between them.
 
 - **Direct** (default): the `node_to_cloud_rule` IoT rule invokes the handler
   Lambda directly — one invoke per message. IoT Core is granted
   `lambda:InvokeFunction`, scoped to that rule's ARN.
-- **Scalable**: an alternate deployment mode that consumes events via a queue.
+- **Scalable**: an alternate mode that consumes events via a queue.
   The rule writes to a Standard SQS queue (with a DLQ); the Lambda consumes
   batches through an event-source mapping. Each record is validated (non-empty
   thing name and data) and processed independently, returning per-record
@@ -271,16 +277,15 @@ shadow named `iparams`. Its `reported` section is read and written like any
 shadow section; it also carries the node's typed tags (admin / device / user)
 and is where user-tag clears operate.
 
-To make params queryable without a per-node `GetThingShadow`, the
-`iparams_index_rule` IoT rule mirrors this shadow into DynamoDB **with no Lambda
+The `iparams_index_rule` IoT rule mirrors this shadow into DynamoDB **with no Lambda
 in the path** — a direct IoT→DynamoDB action. The rule matches the shadow's
 `.../update/documents` event topic, takes the node id from the third topic
 segment, and projects the reported block from the shadow document.
 
 Every time the `iparams` shadow is updated, the Shadow service emits an
 `.../update/documents` event; the rule extracts the reported block and
-`PutItem`s it into the `NODE_IPARAMS` table (partition key `node_id`), so the
-latest reported `iparams` for any node is a single-key read. The rule role holds
+`PutItem`s it into the `NODE_IPARAMS` table (partition key `node_id`). Reads of
+`iparams` still go to the shadow; no code reads the table. The rule role holds
 only `dynamodb:PutItem` on that table; failures route to a CloudWatch Logs error
 action.
 
@@ -288,7 +293,6 @@ action.
 Device → $aws/things/<thing>/shadow/name/iparams/update   (write reported)
 Shadow → $aws/things/<thing>/shadow/name/iparams/update/documents  (event)
 Rule   → PutItem NODE_IPARAMS { node_id: <thing>, iparams: {reported...} }
-Query  → GetItem NODE_IPARAMS by node_id
 ```
 
 ## Transports
@@ -321,8 +325,8 @@ The cloud sends a pure Matter node nothing yet. TODO: publish its writes on `rai
 | Decision | Why |
 |---|---|
 | A transport is one Go value implementing `Transport`; core calls it and never switches on its name | sending is what varies by transport, so it earns an interface; core code stays the same for every plugin |
-| Core enumerates only `mqtt` and `matter_bridge` | a condition on the closed set needs no lookup and holds whatever plugins are deployed; CI fails when a plugin name appears in core |
-| From-node handling is not on the interface | what varies is decoding, which the plugin's own Lambda does; what follows (find the node, write its shadow, record presence) is the same for every transport and lives in core's `node` package |
+| Core enumerates only `mqtt` and `matter_bridge` | a condition on the closed set needs no lookup and holds whatever plugins are deployed |
+| From-node decoding is the plugin's own Lambda entry point; core never calls it | what varies is decoding, which the plugin's own Lambda does; what follows (find the node, write its shadow, record presence) is the same for every transport and lives in core's `node` package |
 | A plugin's to-node message is a publish on `rainmaker_<transport>/...`, not on `rainmaker/nodes/...` | an IoT rule is billed for every message matching its `FROM`, so a first topic level of its own keeps a plugin's rule to the plugin's traffic, and a user's publish and core's take the same rule |
 | Group control reaches a plugin member through a direct invoke of its to-node Lambda | a plugin node cannot hear the group topic; invoking saves a publish and a rule evaluation per member |
 | Lifecycle hooks are Lambdas named `rmng-<name>-<hook>-hook` | core links no plugin code to tell a plugin about its node; an undeployed hook is skipped |

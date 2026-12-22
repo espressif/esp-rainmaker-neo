@@ -4,6 +4,12 @@
 
 How RainMaker tracks a node's connection state (`online` / `offline`) end-to-end across MQTT broker events, the `nodes_online` DynamoDB table, and the device shadow. Includes the connect/disconnect/reconnect flows and what happens on internet flicker vs. power outage.
 
+## Key design decisions
+
+1. **A disconnect writes `online=false` only after a 10-second delay and only if it still matches the session in `nodes_online`, so a stale disconnect from before a reconnect is ignored.**
+2. **On the SQS path `DelaySeconds` provides the wait, so a batch does not queue behind one handler sleep.**
+3. **The `connected` and `disconnected` rules filter out `user:` and `iotconsole-` client IDs, so those sessions never reach the lambda or the DB.**
+
 ## Actors and clocks
 
 | Actor | Role |
@@ -12,14 +18,14 @@ How RainMaker tracks a node's connection state (`online` / `offline`) end-to-end
 | **AWS IoT Broker** | Accepts/rejects MQTT connections. Detects ungraceful disconnects via keepalive timeout. Fires `connected` and `disconnected` events on `$aws/events/presence/...` topics. |
 | **`connected` IoT rule** | On every connect event (filtered to exclude `user:` and `iotconsole-` clientIds), writes `(clientId, sessionIdentifier, versionNumber, ...)` into the `nodes_online` DynamoDB table. |
 | **`disconnected` IoT rule** | On every disconnect event (same filter), invokes the `presence_event_handler` lambda. |
-| **`presence_event_handler` lambda** | On each disconnect event, waits `presenceOfflineDelay`, reads `nodes_online`, and writes `online=false` to the node's shadow only if the event still matches the currently-tracked session. |
+| **`presence_event_handler` lambda** | On each disconnect event, waits the offline delay (10 s), reads `nodes_online`, and writes `online=false` to the node's shadow only if the event still matches the currently-tracked session. |
 | **Device shadow** | Source of truth for `online` state, consumed by users/admin clients. |
 
 | Clock | Value | Effect |
 |---|---|---|
 | MQTT keepalive | 60 s | Node sends PINGREQ every 60 s. |
 | Broker keepalive timeout | ~1.5 × keepalive ≈ 90 s | After this much silence the broker declares the node dead and fires a `disconnected` event with `reason=KEEPALIVE_TIMEOUT`. |
-| `presenceOfflineDelay` | 10 s | The grace period before the session is read and the shadow written, giving a reconnecting node (and the corresponding `connected` IoT-rule `PutItem`) time to land in DynamoDB so a stale disconnect for the previous session can be recognised and dropped. **Where the wait happens depends on the event mode** (see [iot_event_mode.md](iot_event_mode.md)): on the direct path the Lambda sleeps for it in-handler; on the SQS path the queue's `DelaySeconds` holds the message instead, so a batch is not serialised behind one sleep. |
+| Offline delay | 10 s | The grace period before the session is read and the shadow written, giving a reconnecting node (and the corresponding `connected` IoT-rule `PutItem`) time to land in DynamoDB so a stale disconnect for the previous session can be recognised and dropped. **Where the wait happens depends on the event mode** (see [iot_event_mode.md](iot_event_mode.md)): on the direct path the Lambda sleeps for it in-handler; on the SQS path the queue's `DelaySeconds` holds the message instead, so a batch is not serialised behind one sleep. |
 
 ## Connect (clean)
 
@@ -41,7 +47,7 @@ Steady state: `nodes_online` row exists with S1, shadow shows `online=true`.
 ```
 T=0   Node    send MQTT DISCONNECT, close TCP
 T=0   Broker  fire DISCONNECTED for S1 (reason=CLIENT_INITIATED)
-T=0   Lambda  fires; sleeps presenceOfflineDelay (10 s)
+T=0   Lambda  fires; sleeps the offline delay (10 s)
 T=10  Lambda  read nodes_online → S1 matches → write shadow online=false
 ```
 
@@ -106,7 +112,7 @@ If either case becomes customer-visible, close both by adding a shadow read + co
 4. On ConflictException → drop (preserving whoever wrote between the read and the write)
 ```
 
-Both `version` and per-attribute `metadata.timestamp` are server-set by AWS, so no FW change is required. Cost is one extra `GetThingShadow` per disconnect that survives the `presenceOfflineDelay` wait and the session-match check.
+Both `version` and per-attribute `metadata.timestamp` are server-set by AWS, so no FW change is required. Cost is one extra `GetThingShadow` per disconnect that survives the offline-delay wait and the session-match check.
 
 The current wait-and-verify pattern (delay, then confirm the tracked session still matches before writing) is itself the AWS-recommended approach for handling lifecycle events — see [Lifecycle events docs](https://docs.aws.amazon.com/iot/latest/developerguide/life-cycle-events.html).
 

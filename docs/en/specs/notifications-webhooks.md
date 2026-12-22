@@ -14,9 +14,13 @@ An outbound HTTP POST to a third-party endpoint (Alexa, Google's HomeGraph, …)
 
 Voice-assistant integrations and any third-party pipeline that wants to react to ESP RainMaker Neo state changes need a push, not a poll. A webhook is the cheapest way: store a per-user OAuth token, POST when something happens.
 
+## Key design decisions
+
+1. **A failed token refresh skips only its own endpoint, so one stale link does not hold up delivery to other endpoints and users.**
+
 ## Pre-requisites
 
-- A channel for the target platform is registered with the service registry. Current set: `alexa`, `gva`. **The set is fixed at deploy time** — the admin-API surface only configures credentials for existing channels (`POST /v1/integrations/alexa/configuration`, `POST /v1/integrations/gva/configuration`); there is no API to register a brand-new webhook channel, so adding one (Slack, Teams, IFTTT, or any platform whose contract fits the bearer-token model) requires a code change.
+- A channel for the target platform is registered with the service registry. Current set: `alexa`, `gva`, `smartthings`. **The set is fixed at deploy time** — the admin-API surface only configures credentials for existing channels (`POST /v1/admin/integrations/{alexa,gva,smartthings}/configuration`); there is no API to register a brand-new webhook channel, so adding one (Slack, Teams, IFTTT, or any platform whose contract fits the bearer-token model) requires a code change.
 - For OAuth-based platforms (Alexa): the user has completed account linking and the resulting refresh-token bundle is stored against the user as one or more endpoint rows (see [Token storage](#token-storage)).
 - For service-account-based platforms (GVA): the service-account JSON is stored in SSM at the agreed parameter name; no per-user credential is required.
 
@@ -27,8 +31,8 @@ notifications Lambda
    per webhook service:
      for each userID in the resolved list:
        load every endpoint row for (user_id, integration_id)
-         — Alexa users may have multiple linked Amazon accounts;
-           one row per linked account, each with its own OAuth bundle.
+         — one row per Alexa or Google Home link; SmartThings keeps one
+           row per state-callback URL, each with its own OAuth bundle.
        for each endpoint row:
          refresh access token if expired (writes refreshed copy back to the same row)
          build the per-user body (inject the access token / endpoint_id where needed)
@@ -46,9 +50,9 @@ The OAuth fields live in a **nested `integration_token` map**: `integration_toke
 | Column                                                             | Push rows                                    | OAuth (webhook) rows                                                                                                                                                                                                     |
 | ------------------------------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `integration_token` (map: `access_token`, `refresh_token`, `access_expires_at`, `token_type`, `region`) | absent                    | the OAuth bundle, nested under this one attribute                                                                                                                                                                        |
-| `endpoint_id`                                                      | SNS Platform Endpoint ARN                    | Alexa: Amazon user_id from LWA `/user/profile`. GVA: today the `integration_id` (one row per user — see [notifications.md](notifications.md#endpoint-identity-per-integration) for the multi-account endpoint-identity model). |
-| `integration_endpoint` (SK)                                        | `<integration_id>#<sns-endpoint-arn>`        | `<integration_id>#<endpoint_id>` (per type — see below)                                                                                                                                                                  |
-| `integration_id`                                                   | `APNS_<bundle>`, `GCM_<project>`             | `alexa`, `gva`, …                                                                                                                                                                                                        |
+| `endpoint_id`                                                      | base64url of the SNS Platform Endpoint ARN   | base64url of `alexa` or `gva` (one row per user; re-linking overwrites it), or of the SmartThings state-callback URL — see [notifications.md](notifications.md#endpoint-identity-per-integration) for the multi-account endpoint-identity model). |
+| `integration_endpoint` (SK)                                        | `<integration_id>#<endpoint_id>`             | `<integration_id>#<endpoint_id>` (per type — see below)                                                                                                                                                                  |
+| `integration_id`                                                   | `APNS_<bundle>`, `GCM_<project>`             | `alexa`, `gva`, `smartthings`                                                                                                                                                                                            |
 | `locale`                                                           | optional locale code                         | optional                                                                                                                                                                                                                 |
 | `sns_endpoint_arn`                                                 | SNS Platform Endpoint ARN                    | empty                                                                                                                                                                                                                    |
 | `user_id` (PK)                                                     | Cognito identity                             | Cognito identity                                                                                                                                                                                                         |
@@ -71,13 +75,13 @@ Refresh, update, and read-back of the latest token for a given `(user_id, integr
 
 Notes and limitations:
 - If the platform's refresh response omits `expires_in`, the new token is recorded with `expires_at = now`, so it is treated as already expired and refreshed again on next use.
-- Refresh failures are handled per endpoint — the per-endpoint loop catches them and continues to the next endpoint, so a single stale linked account does not block delivery to the user's other linked accounts.
+- Refresh failures are handled per endpoint — the per-endpoint loop catches them and continues to the next endpoint, so a single stale link does not block delivery to other endpoints and users.
 
 ## Send path
 
 The dispatcher hands every webhook channel the marshalled notification and the user list. Every channel follows the same per-user per-endpoint shape:
 
-1. Load every OAuth-style endpoint row for `(user_id, integration_id)`. For Alexa this returns one row per Amazon account the user has linked; for GVA today it returns at most one row.
+1. Load every OAuth-style endpoint row for `(user_id, integration_id)`. For Alexa and GVA this returns at most one row; for SmartThings, one per state-callback URL.
 2. For each endpoint row:
    - Refresh the access token if expired (see [Token refresh flow](#token-refresh-flow)). On failure: log, skip this endpoint, continue with the user's other endpoints.
    - Apply any per-endpoint transformation the channel needs — e.g. inject a user-identifying field into the body, or (for Alexa) slot the access token into `event.endpoint.scope.token`.

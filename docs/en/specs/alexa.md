@@ -8,6 +8,17 @@ Alexa Smart Home is the Amazon Alexa integration that allows users to control th
 
 To enable voice control and Alexa app integration for RainMaker devices. Users link their RainMaker account with Alexa via OAuth against the ESP User issuer and can then say things like "Alexa, turn on the light" to control their devices. Alexa also receives proactive ChangeReport notifications when device state changes physically, keeping the Alexa app in sync.
 
+## Key design decisions
+
+1. **Alexa linking uses a dedicated OIDC client, `rainmaker-neo-alexa-client`, so only deployments with Alexa have one and a secret leak or rotation affects Alexa only.**
+2. **The link asks for `offline_access`, so signing out of the linking browser does not unlink Alexa.**
+3. **Automatic setup runs in the background, because it waits for one or two Alexa skill builds of 30–60s each, which outlast API Gateway's 29s limit.**
+4. **A setup run moves the live invoke grant and credentials to its skill only at the `activate` stage, after every build, so a failed run never points the deployment at a half-configured skill.**
+5. **Setup reconfigures the deployment's live skill when it can reach it, so re-runs do not accumulate skills at Amazon and double as repairs.**
+6. **No API returns the LWA refresh token, because it controls every skill of the developer account.** The background worker reads it itself, so it never sits in a queued async event or an on-failure destination.
+7. **AcceptGrant records the user's Alexa region, because Alexa delivers it to the user's regional Lambda and each ChangeReport must reach that region's gateway.**
+8. **Endpoints advertise the node's `info.manufacturer`, else the brand in `/rmng/alexa/manufacturer_name` (default `Espressif`), because Works With Alexa review refuses placeholder manufacturers and firmware usually leaves `info.manufacturer` empty.**
+
 ## Pre-requisites
 
 - User is registered and authenticated

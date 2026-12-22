@@ -9,8 +9,15 @@ Outbound notifications delivered to a user's installed mobile app via APNS (iOS)
 ## Why it is needed
 
 - One credential rotation surface (SNS) instead of two SDKs.
-- Per-device SNS endpoint ARNs are stable identifiers, so they can be stored against the user without re-registering on every app launch.
+- Per-device SNS endpoint ARNs are stable identifiers, so they can be stored against the user.
 - Multi-platform messages (`{"default": ..., "APNS": ..., "GCM": ...}`) let one Publish reach any device the user has registered.
+
+## Key design decisions
+
+1. **Push is sent through SNS Mobile Push, so platform credentials rotate in one place and no APNS or GCM SDK is used.**
+2. **A push row's `endpoint_id` is the base64url of the device's SNS endpoint ARN, with the raw ARN kept in `sns_endpoint_arn`, because the ARN is stable across app launches and the encoding makes it safe in the `DELETE …/endpoints/{endpointId}` path.**
+3. **A publish that fails because the endpoint is disabled or gone (`EndpointDisabledException`, `NotFoundException`) deletes the SNS endpoint and its row, so stale endpoints are cleaned up on send without a background sweep.**
+4. **The platform is named `GCM`, because SNS accepts no other platform name for Firebase.**
 
 ## Pre-requisites
 

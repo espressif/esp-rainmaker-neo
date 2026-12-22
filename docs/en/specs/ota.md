@@ -26,6 +26,15 @@ There is no server-side scheduling, no rollout policy the operator did not click
 through, no server-side validation of an image before it reaches a device, and
 no audit record beyond CloudTrail. A browser tab is the only orchestrator.
 
+### Key design decisions
+
+1. **The dashboard calls AWS IoT and S3 directly with no OTA backend, because IoT holds the authoritative job copy and the admin role's IoT permissions already form the authorization boundary.**
+2. **OTA job ids carry the `AFR_OTA-` prefix and equal their stream id, so `ListJobs` results can be filtered to OTA jobs and paired with streams without a lookup.**
+3. **The job document takes the image size from `ListObjectsV2` on the firmware key, so it always matches the downloaded object.**
+4. **`file_md5` is left out when the ETag is not 32 lowercase hex characters, because a multipart upload's ETag is not an MD5.**
+5. **`CreateStream` gets `rmng-ota-service-role-{region}`, which only `iot.amazonaws.com` can assume, so the service reads the image without operators being able to assume its role.**
+6. **Delete ignores cancel and stream-deletion errors, so it can clean up a job in any state.**
+
 ## 2. What identifies an OTA job
 
 Job ids are prefixed **`AFR_OTA-`**, and the prefix is load-bearing rather than

@@ -8,6 +8,13 @@ SmartThings is the Samsung Smart Home integration that allows users to control t
 
 To enable Samsung SmartThings app control for RainMaker devices. Users link their RainMaker account with SmartThings via OAuth against the ESP User OIDC identity provider and can then discover, control and monitor their devices from the SmartThings app. SmartThings also receives proactive state callbacks when device state changes physically, keeping the SmartThings app in sync.
 
+## Key design decisions
+
+1. **SmartThings linking uses its own OIDC client, `rainmaker-neo-smartthings-client`, and asks for `offline_access`, for the reasons in [alexa.md](alexa.md#key-design-decisions).**
+2. **Device IDs are `<nodeID>#<deviceName>`, because `#` cannot appear in a node ID.**
+3. **Each device carries a `deviceCookie` of its param names that SmartThings returns with every `commandRequest`, so commands need no node-config read.** Every device is still authorized from the token.
+4. **A connectivity-only change sends `st.healthCheck` for every SmartThings-discoverable device on the node, because nothing else pushes reachability to SmartThings.**
+
 ## Pre-requisites
 
 - User is registered and authenticated

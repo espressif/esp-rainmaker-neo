@@ -20,6 +20,15 @@ It is deployed by `McpServerConstruct`
 The server calls rmng's own Go packages in-process — the same `group`, `node` and service
 code the REST API uses. It is not a client of the REST API, and it has no data of its own.
 
+### Key design decisions
+
+1. **`list_devices` returns `group_id` on every full and summary row, so node-scoped tools need no second lookup; a `fields` projection keeps it only when named.**
+2. **Tool descriptions state what the server does not do, because a tool list cannot express a refusal and a model would otherwise guess at a tool call.**
+3. **A write is refused only when the node's config positively contradicts it, so nodes with missing or malformed metadata stay controllable.** Without a device acknowledgement, an undeclared parameter would otherwise report success.
+4. **A value for a parameter the node declares as bool, int or float is converted from a quoted form (a bool also from 1/0, on/off, yes/no) and then validated, because smaller models resend the same payload and firmware rejects other types.**
+5. **A tool failure is a successful JSON-RPC response with `isError: true` and a message for the model, so the assistant can recover in one turn.**
+6. **`set_schedule` reads the node's schedule array, applies the change and writes the whole array back, because ESP RainMaker Neo keeps the authoritative set in the cloud.** Of two concurrent edits, the later write wins.
+
 ## 2. Why these tools
 
 An MCP tool surface is a prompt, not just an API. The model chooses which tool to call from

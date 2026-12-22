@@ -17,6 +17,11 @@ time. When `CDK_PUBLISH=true`, the apps drop account-specific inputs so nothing
 private is baked into a redistributable template, and instead expose the same
 inputs as `CfnParameter`s the deploying account fills in.
 
+### Key design decisions
+
+1. **`CDK_PUBLISH=true`, set only for a distributable synth, drops the values read from `rmng-inputs.json` and `rmng-outputs.json`, so the template's parameters carry no private default.**
+2. **Synth-time inputs become parameter defaults and `make deploy` also passes `AdminEmails` explicitly, because an existing stack keeps each parameter's old value even when its default changes.**
+
 ---
 
 ## 2. The `CDK_PUBLISH` switch
@@ -70,12 +75,9 @@ empty defaults; the deploying account supplies its own values at create/update
 time. A parameter value, when set, takes precedence over the synth-time value;
 otherwise the synth-time value applies.
 
-Synth-time values belong in the template *body*, not in a parameter default:
-CloudFormation keeps a parameter's stored value across stack updates and ignores
-a changed default, so a default-carried value would not take effect on an
-existing stack. A value in the body changes the template, which lets dependent
-resources (e.g. custom resources keyed on a trigger property) re-run when the
-value changes.
+Synth-time values become parameter defaults. CloudFormation keeps a parameter's
+stored value across stack updates and ignores a changed default, so `make deploy`
+passes `AdminEmails` explicitly (`--parameters espuser-core:AdminEmails=...`).
 
 ---
 

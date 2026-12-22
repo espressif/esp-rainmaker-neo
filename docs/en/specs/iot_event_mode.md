@@ -35,6 +35,14 @@ Both paths are provisioned on every deploy, and an admin REST API
 (`/v1/admin/iot-event-mode`) flips each rule's action between them at runtime via
 `iot:ReplaceTopicRule`. The flip takes effect in seconds and needs no redeploy.
 
+### Key design decisions
+
+1. **The mode is set at runtime on one build artifact, because the need for SQS batching depends on a deployment's current load.**
+2. **Each handler checks for a top-level `Records` key to tell a batch from one event, so one build serves both modes and a flip needs no redeploy.**
+3. **Both paths, with queue, DLQ, event-source mapping and IAM, exist on every deploy, because the runtime flip needs both live.**
+4. **The flip saves the mode first and then updates the three rules one at a time, stopping at the first failure, so the caller or the next deploy's reapply can finish a partial flip while each rule keeps a working pipeline.**
+5. **A custom resource reapplies the mode stored in `rmng-admin-configs` after every deploy, so a runtime-set mode outlives redeploys.**
+
 ---
 
 ## 2. Why the mode is a runtime setting, not a build flag

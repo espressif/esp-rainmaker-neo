@@ -4,6 +4,10 @@
 
 **Terminology:** "Nodes" and "Node ID" throughout (matching ESP RainMaker Neo specs). "Thing" only in internal code/AWS SDK calls.
 
+## Key design decisions
+
+1. **Firmware version, model and platform are read from an ESP app image's header and locked in the upload form, so a tag set through the dashboard cannot contradict the binary.**
+
 ## Route Structure
 
 The route tree is declared once; the router, the sidebar and the breadcrumbs are
