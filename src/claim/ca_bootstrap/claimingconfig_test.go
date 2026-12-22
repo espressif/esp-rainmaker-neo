@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/certissuer"
 )
@@ -47,8 +48,9 @@ var _ = Describe("ClaimingConfig", func() {
 			Expect(ClaimingConfig{LeafValidityYears: -1}.Validate()).NotTo(BeNil())
 		})
 
-		It("rejects a negative quota", func() {
+		It("rejects a quota outside 0 to the limit", func() {
 			Expect(ClaimingConfig{MaxNodesPerClaimant: -1}.Validate()).NotTo(BeNil())
+			Expect(ClaimingConfig{MaxNodesPerClaimant: claimant_quota_db.MaxNodesLimit + 1}.Validate()).NotTo(BeNil())
 		})
 
 		It("rejects a leaf that outlives an explicit CA", func() {

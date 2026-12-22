@@ -72,3 +72,69 @@ def enable_claiming(user, config_file):
         output.ok('The claiming CA is already present; claiming is already enabled.')
     if body.get('ca_certificate'):
         output.plain(body['ca_certificate'])
+
+
+@claiming.group('quota-overrides')
+def quota_overrides():
+    """Per-user claim quota overrides."""
+
+
+@quota_overrides.command('list')
+@pass_user
+def list_quota_overrides(user):
+    """List every user held to their own claim quota."""
+    entries, start_key = [], None
+    while True:
+        response = user.claim_admin_list_quota_overrides(start_key=start_key)
+        if response.status_code != 200:
+            output.fail_response('list the claim quota overrides', response)
+        body = response.json()
+        entries.extend(body.get('overrides') or [])
+        start_key = body.get('next_key')
+        if not start_key:
+            break
+    columns = ['user_id', 'user_name', 'max_nodes', 'updated_at']
+    output.emit_table(columns, [[output.cell(entry.get(column)) for column in columns] for entry in entries])
+
+
+@quota_overrides.command('show')
+@click.argument('user_id')
+@pass_user
+def show_quota_override(user, user_id):
+    """Show USER_ID's override."""
+    response = user.claim_admin_get_quota_override(user_id)
+    if response.status_code != 200:
+        output.fail_response(f"read the claim quota override of {user_id}", response)
+    output.emit_kv(f"Claim quota override of {user_id}", response.json())
+
+
+@quota_overrides.command('create')
+@click.argument('max_nodes', type=click.IntRange(min=0, max=10000))
+@click.option('--user-id', help='The user to hold to MAX_NODES.')
+@click.option('--user-name', help='The email or phone the user signs in with, in place of --user-id.')
+@pass_user
+def create_quota_override(user, max_nodes, user_id, user_name):
+    """Hold one user to MAX_NODES claimed nodes in place of the default quota. 0 stops them claiming."""
+    if (user_id is None) == (user_name is None):
+        raise click.UsageError('Give exactly one of --user-id and --user-name.')
+    output.emit_response(user.claim_admin_create_quota_override(max_nodes, user_id=user_id, user_name=user_name),
+                         f"Set the claim quota of {user_id or user_name} to {max_nodes}")
+
+
+@quota_overrides.command('update')
+@click.argument('user_id')
+@click.argument('max_nodes', type=click.IntRange(min=0, max=10000))
+@pass_user
+def update_quota_override(user, user_id, max_nodes):
+    """Change USER_ID's existing override to MAX_NODES."""
+    output.emit_response(user.claim_admin_update_quota_override(user_id, max_nodes),
+                         f"Set the claim quota of {user_id} to {max_nodes}")
+
+
+@quota_overrides.command('delete')
+@click.argument('user_id')
+@pass_user
+def delete_quota_override(user, user_id):
+    """Return USER_ID to the default quota."""
+    output.emit_response(user.claim_admin_delete_quota_override(user_id),
+                         f"Returned {user_id} to the default claim quota")

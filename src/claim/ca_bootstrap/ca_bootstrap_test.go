@@ -252,6 +252,32 @@ var _ = Describe("Claiming CA bootstrap", func() {
 		})
 	})
 
+	Describe("signing key check", func() {
+		It("matches a CA the current key minted and not one a previous key minted", func() {
+			minted, err := BootstrapCA(ctx, cfg)
+			Expect(err).To(BeNil())
+			matches, err := CAMatchesSigningKey(ctx, keyArnParam, minted.CertPEM)
+			Expect(err).To(BeNil())
+			Expect(matches).To(BeTrue())
+
+			const reinstalledKeyARN = "arn:aws:kms:us-east-1:111122223333:key/claiming-ca-reinstalled"
+			kmsMock.AddKey(reinstalledKeyARN)
+			putParam(keyArnParam, reinstalledKeyARN)
+			matches, err = CAMatchesSigningKey(ctx, keyArnParam, minted.CertPEM)
+			Expect(err).To(BeNil())
+			Expect(matches).To(BeFalse())
+		})
+
+		It("fails rather than reporting a mismatch when the key is unusable", func() {
+			minted, err := BootstrapCA(ctx, cfg)
+			Expect(err).To(BeNil())
+			putParam(keyArnParam, "arn:aws:kms:us-east-1:111122223333:key/does-not-exist")
+
+			_, err = CAMatchesSigningKey(ctx, keyArnParam, minted.CertPEM)
+			Expect(err).NotTo(BeNil())
+		})
+	})
+
 	Describe("failure handling", func() {
 		It("explains itself when claiming is not enabled on the deployment", func() {
 			ssmMock = mock.NewMockSSM()

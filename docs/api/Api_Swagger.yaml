@@ -938,6 +938,11 @@ paths:
         ID with `200` instead of `201`, and does not count against the caller's
         quota. The request `mac_addr` is never echoed back.
 
+        A caller's quota is their per-user override when an admin has set one
+        (`POST /v1/admin/claiming/quota-overrides`), otherwise the configured
+        `max_nodes_per_claimant`. An override of `0` refuses every new
+        reservation while repeat calls for MACs already reserved still succeed.
+
         Available only on deployments with assisted claiming enabled; check for
         the rmng-claim-core `AssistedClaiming` output in the published outputs
         (absent when the claim group is not deployed). When it is not deployed
@@ -972,7 +977,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Per-caller node quota reached
+          description: |
+            Per-caller node quota reached. The message names the limit that
+            applied, e.g. `node quota reached (max 20)`.
           content:
             application/json:
               schema:
@@ -3906,7 +3913,7 @@ paths:
           $ref: "#/components/responses/InternalServerError"
 
   /v1/admin/claiming/config:
-    post:
+    put:
       x-feature-flag: assisted-claiming
       summary: Set the assisted-claiming configuration
       description: |
@@ -3950,8 +3957,9 @@ paths:
       x-feature-flag: assisted-claiming
       summary: Read the assisted-claiming configuration
       description: |
-        Returns the stored claiming configuration and whether the CA has been
-        minted. Only admin users can access this endpoint.
+        Returns the stored claiming configuration, whether the CA has been
+        minted, and whether it matches the current signing key. Only admin users
+        can access this endpoint.
       tags:
         - Assisted Claiming
       security:
@@ -4047,6 +4055,192 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: The CA has not been minted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /v1/admin/claiming/quota-overrides:
+    get:
+      x-feature-flag: assisted-claiming
+      summary: List claim quota overrides
+      description: |
+        Lists every user an admin has given a quota override, one page at a
+        time and in no particular order. Only admin users can access this
+        endpoint.
+      tags:
+        - Assisted Claiming
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/StartKey"
+      responses:
+        "200":
+          description: One page of overrides; empty when none is set
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaimQuotaOverrideList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    post:
+      x-feature-flag: assisted-claiming
+      summary: Create a claim quota override
+      description: |
+        Gives one user a lifetime node reservation quota that overrides the
+        default quota for that user only. Name the user by exactly one of
+        `user_id` or `user_name`. It takes effect on the user's next
+        `POST /v1/claim/initiate`. The limit applies to the reservations the
+        user already holds: setting it below that count blocks further claims
+        without releasing any node. `0` blocks every new claim. Only admin users
+        can access this endpoint.
+      tags:
+        - Assisted Claiming
+      security:
+        - sigv4: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateClaimQuotaOverrideRequest"
+      responses:
+        "201":
+          description: Override created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateClaimQuotaOverrideResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No user has this user ID or user name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The user already has an override; change it with PATCH
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /v1/admin/claiming/quota-overrides/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The internal user ID of the claimant.
+    get:
+      x-feature-flag: assisted-claiming
+      summary: Read a user's claim quota override
+      description: |
+        Returns the user's quota override. `404` means no override is set and
+        the user is held to the default quota. Only admin users can access this
+        endpoint.
+      tags:
+        - Assisted Claiming
+      security:
+        - sigv4: []
+      responses:
+        "200":
+          description: The user's quota override
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaimQuotaOverride"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No override is set for this user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    patch:
+      x-feature-flag: assisted-claiming
+      summary: Change a user's claim quota override
+      description: |
+        Changes the quota of an existing override. It takes effect on the
+        user's next `POST /v1/claim/initiate`; `0` blocks every new claim. Only
+        admin users can access this endpoint.
+      tags:
+        - Assisted Claiming
+      security:
+        - sigv4: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateClaimQuotaOverrideRequest"
+      responses:
+        "200":
+          description: Override changed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdatedClaimQuotaOverride"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No override is set for this user; create one with POST
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    delete:
+      x-feature-flag: assisted-claiming
+      summary: Remove a user's claim quota override
+      description: |
+        Removes the override, returning the user to the default quota. The user
+        need not exist, so an override left by a deleted account can be
+        removed. Only admin users can access this endpoint.
+      tags:
+        - Assisted Claiming
+      security:
+        - sigv4: []
+      responses:
+        "204":
+          description: Override removed
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No override is set for this user
           content:
             application/json:
               schema:
@@ -5147,10 +5341,14 @@ components:
           example: "user_authenticated"
         max_nodes_per_claimant:
           type: integer
+          minimum: 0
+          maximum: 10000
+          default: 20
           description: |
             Per-caller lifetime node reservation quota for the user_authenticated
-            variant. 0 (or omitted) uses the built-in default (20). Must not be
-            negative.
+            variant. Omitted stores 20; `0` blocks every new claim. A per-user
+            override set through `/v1/admin/claiming/quota-overrides` takes
+            precedence for that user.
           example: 20
         subject:
           $ref: "#/components/schemas/ClaimSubject"
@@ -5178,6 +5376,14 @@ components:
         ca_minted:
           type: boolean
           description: Whether the CA certificate has been minted yet.
+          example: true
+        ca_matches_key:
+          type: boolean
+          description: |
+            Whether the minted CA was signed by the current signing key, so devices
+            can be claimed against it. False when no CA is minted, or when the CA
+            was left by an earlier install: re-mint it with `force`.
+          example: true
 
     ClaimCaMintRequest:
       type: object
@@ -5203,6 +5409,101 @@ components:
         ca_certificate:
           type: string
           description: PEM-encoded claiming CA certificate.
+
+    CreateClaimQuotaOverrideRequest:
+      type: object
+      description: Names the user by exactly one of `user_id` or `user_name`.
+      required:
+        - max_nodes
+      properties:
+        user_id:
+          type: string
+          description: The internal user ID.
+          example: "b8c4e3a2-1f6d-4e2b-9a7c-5d3e2f1a0b9c"
+        user_name:
+          type: string
+          description: The email address or E.164 phone number the user signs in with.
+          example: "user@example.com"
+        max_nodes:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: |
+            The user's lifetime node reservation quota. `0` blocks every new
+            claim.
+          example: 50
+
+    CreateClaimQuotaOverrideResponse:
+      type: object
+      properties:
+        user_id:
+          type: string
+          description: The internal user ID the override applies to, resolved from `user_name` when that was given.
+          example: "b8c4e3a2-1f6d-4e2b-9a7c-5d3e2f1a0b9c"
+
+    UpdateClaimQuotaOverrideRequest:
+      type: object
+      required:
+        - max_nodes
+      properties:
+        max_nodes:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: |
+            The user's lifetime node reservation quota. `0` blocks every new
+            claim.
+          example: 50
+
+    UpdatedClaimQuotaOverride:
+      type: object
+      properties:
+        max_nodes:
+          type: integer
+          description: The user's lifetime node reservation quota.
+          example: 50
+        updated_at:
+          type: integer
+          format: int64
+          description: When the override was last set, in Unix epoch seconds.
+          example: 1765180800
+
+    ClaimQuotaOverride:
+      type: object
+      properties:
+        user_name:
+          type: string
+          description: |
+            The user's email address, else their phone number. Empty when the
+            account has been deleted.
+          example: "user@example.com"
+        max_nodes:
+          type: integer
+          description: The user's lifetime node reservation quota.
+          example: 50
+        updated_at:
+          type: integer
+          format: int64
+          description: When the override was last set, in Unix epoch seconds.
+          example: 1765180800
+
+    ClaimQuotaOverrideList:
+      type: object
+      properties:
+        overrides:
+          type: array
+          items:
+            allOf:
+              - type: object
+                properties:
+                  user_id:
+                    type: string
+                    description: The internal user ID the override applies to.
+                    example: "b8c4e3a2-1f6d-4e2b-9a7c-5d3e2f1a0b9c"
+              - $ref: "#/components/schemas/ClaimQuotaOverride"
+        next_key:
+          type: string
+          description: Opaque key for the next page; absent on the last page.
 
     CreateGroupRequest:
       type: object

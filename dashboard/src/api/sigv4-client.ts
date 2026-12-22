@@ -11,7 +11,7 @@ import { useAuthStore } from '@/stores/auth.store'
 import { getAwsRegion } from '@/lib/config'
 
 interface Sigv4RequestOptions {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   url: string
   body?: unknown
 }

@@ -67,6 +67,7 @@ def isolated_config(tmp_path, monkeypatch):
     ['admin', 'bot-user', '--help'],
     ['admin', 'platforms', '--help'],
     ['admin', 'clients', '--help'],
+    ['admin', 'claiming', 'quota-overrides', '--help'],
     ['admin', 'providers', '--help'],
     ['admin', 'integrations', 'alexa', '--help'],
     ['admin', 'test-data', 'gen-device', '--help'],
@@ -3628,6 +3629,101 @@ def test_clients_secrets_are_fetched_only_when_asked(clients_cli):
 def test_clients_delete(clients_cli):
     assert clients_cli('delete', 'secvuln-web').exit_code == 0
     assert clients_cli.admin.sent[-1] == ('delete', 'secvuln-web')
+
+
+# --- admin claiming overrides ------------------------------------------------
+
+class QuotaAdmin:
+    """An admin whose /v1/admin/claiming/quota-overrides calls are recorded and answered from pages."""
+
+    username = 'boss@example.com'
+    token = 'a-token'
+
+    def __init__(self, *pages):
+        self.pages = list(pages)
+        self.sent = []
+
+    def claim_admin_list_quota_overrides(self, page_size=None, start_key=None):
+        self.sent.append(('list', start_key))
+        return FakeResponse(200, self.pages.pop(0))
+
+    def claim_admin_create_quota_override(self, max_nodes, user_id=None, user_name=None):
+        self.sent.append(('create', max_nodes, user_id, user_name))
+        return FakeResponse(201, {'user_id': user_id or 'u-resolved'})
+
+
+@pytest.fixture
+def overrides_cli(outputs_file, tmp_path, monkeypatch):
+    """`admin claiming overrides <args>` signed in as an admin whose API is a QuotaAdmin; set `.admin` first."""
+    monkeypatch.setenv('MORPHEUS_CONFIG_DIR', str(tmp_path))
+    monkeypatch.setattr(Session, 'authenticated_user', lambda self, on_failure='raise': invoke.admin)
+    runner = CliRunner()
+
+    def invoke(*args):
+        return runner.invoke(cli, ['--json', '--client-outputs', outputs_file, 'admin', 'boss@example.com',
+                                   'claiming', 'quota-overrides', *args])
+
+    invoke.admin = QuotaAdmin()
+    return invoke
+
+
+def test_overrides_list_follows_next_key_to_the_last_page(overrides_cli):
+    overrides_cli.admin = QuotaAdmin(
+        {'overrides': [{'user_id': 'u1', 'user_name': 'a@example.com', 'max_nodes': 0, 'updated_at': 1}],
+         'next_key': 'k1'},
+        {'overrides': [{'user_id': 'u2', 'user_name': '', 'max_nodes': 5, 'updated_at': 2}]})
+    result = overrides_cli('list')
+    assert result.exit_code == 0, result.output
+    assert overrides_cli.admin.sent == [('list', None), ('list', 'k1')]
+    assert json.loads(result.output) == [
+        {'user_id': 'u1', 'user_name': 'a@example.com', 'max_nodes': 0, 'updated_at': 1},
+        {'user_id': 'u2', 'user_name': '-', 'max_nodes': 5, 'updated_at': 2},
+    ]
+
+
+def test_overrides_create_names_the_user_by_sign_in_name(overrides_cli):
+    result = overrides_cli('create', '0', '--user-name', 'a@example.com')
+    assert result.exit_code == 0, result.output
+    assert overrides_cli.admin.sent == [('create', 0, None, 'a@example.com')]
+
+
+@pytest.mark.parametrize('args', [['3'], ['3', '--user-id', 'u1', '--user-name', 'a@example.com'], ['-1', '--user-id', 'u1']])
+def test_overrides_create_needs_one_user_and_a_non_negative_quota(overrides_cli, args):
+    result = overrides_cli('create', *args)
+    assert result.exit_code == 2, result.output
+    assert overrides_cli.admin.sent == []
+
+
+@pytest.fixture
+def recorded_admin(monkeypatch):
+    """An SDK User whose make_api_request records (method, path, kwargs) instead of calling the API."""
+    from esp_morpheus.sdk.user import User
+
+    admin_user = User('boss@example.com', 'pw', 'us-east-1', 'pool', 'https://api.example.com',
+                      'https://user.example.com', 'iot.example.com', is_admin=True)
+    admin_user.sent = []
+    monkeypatch.setattr(admin_user, 'make_api_request',
+                        lambda method, path, **kwargs: admin_user.sent.append((method, path, kwargs)))
+    return admin_user
+
+
+@pytest.mark.parametrize('kwargs, params', [
+    ({}, None),
+    ({'page_size': 10, 'start_key': 'k1'}, {'page_size': 10, 'start_key': 'k1'}),
+])
+def test_sdk_list_quota_overrides_sends_only_the_paging_it_was_given(recorded_admin, kwargs, params):
+    recorded_admin.claim_admin_list_quota_overrides(**kwargs)
+    assert recorded_admin.sent == [('GET', '/v1/admin/claiming/quota-overrides', {'params': params})]
+
+
+@pytest.mark.parametrize('kwargs, body', [
+    ({'user_id': 'u1'}, {'max_nodes': 0, 'user_id': 'u1'}),
+    ({'user_name': 'a@example.com'}, {'max_nodes': 0, 'user_name': 'a@example.com'}),
+])
+def test_sdk_create_quota_override_sends_a_zero_quota_and_only_the_user_field_given(recorded_admin, kwargs, body):
+    recorded_admin.claim_admin_create_quota_override(0, **kwargs)
+    [(method, path, sent)] = recorded_admin.sent
+    assert (method, path, json.loads(sent['data'])) == ('POST', '/v1/admin/claiming/quota-overrides', body)
 
 
 # --- admin providers ----------------------------------------------------------

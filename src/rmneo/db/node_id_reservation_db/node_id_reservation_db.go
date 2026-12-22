@@ -21,7 +21,7 @@ cannot slip past the quota through an eventually-consistent under-count.
 
 This only stays free of a hot partition because every claimant value is
 high-cardinality: a real caller's user ID under user_authenticated, or the
-per-MAC-sharded sentinel under device_attested (see claim.NewClaimKey). A fixed
+per-MAC-sharded sentinel under device_attested (see deviceAttested.NewClaimKey). A fixed
 sentinel would concentrate every device_attested write onto one partition key.
 
 Schema:

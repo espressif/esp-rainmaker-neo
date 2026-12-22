@@ -51,6 +51,8 @@ export interface RuntimeConfig {
   BRIDGE_ENABLED?: boolean
   /** Whether the optional `rmng-controller-base` stack, which owns the controller IoT policy, is deployed. */
   CONTROLLER_ENABLED?: boolean
+  /** Whether the optional `rmng-claim-core` stack, which serves assisted claiming and its admin API, is deployed. Claiming itself stays off until an admin enables it at runtime. */
+  CLAIMING_DEPLOYED?: boolean
   /** URL of the published client-outputs document this config was fetched from. */
   SERVER_URL?: string
 }
@@ -127,6 +129,11 @@ export function isBridgeEnabled(): boolean {
 /** Whether the optional controller stack (`rmng-controller-base`) is deployed, i.e. the controller capability is available. */
 export function isControllerEnabled(): boolean {
   return useConfigStore.getState().config?.CONTROLLER_ENABLED === true
+}
+
+/** Whether the optional assisted-claiming stack (`rmng-claim-core`) is deployed, i.e. the claiming admin API is available. Whether claiming is on is runtime state read from that API. */
+export function isClaimingDeployed(): boolean {
+  return useConfigStore.getState().config?.CLAIMING_DEPLOYED === true
 }
 
 /** Get ESP User API base URL. */

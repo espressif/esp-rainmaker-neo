@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/certissuer"
 
 	ssm_types "github.com/aws/aws-sdk-go-v2/service/ssm/types"
@@ -29,8 +31,7 @@ const (
 type ClaimingConfig struct {
 	// Mode is the claiming variant; empty means claiming is off. The admin API validates it through the claim package, since checking it here would be an import cycle.
 	Mode string `json:"mode"`
-	// MaxNodesPerClaimant is the per-caller reservation quota for the
-	// user_authenticated variant; 0 means the built-in default applies.
+	// MaxNodesPerClaimant is the per-caller reservation quota for the user_authenticated variant; 0 blocks new claims. The admin API stores the default when it is omitted.
 	MaxNodesPerClaimant int                `json:"max_nodes_per_claimant"`
 	Subject             certissuer.Subject `json:"subject"`
 	CACommonName        string             `json:"ca_common_name"`
@@ -46,8 +47,8 @@ func (c ClaimingConfig) Validate() error {
 	if c.CAValidityYears < 0 || c.LeafValidityYears < 0 {
 		return rmerror.NewRMError(nil, "certificate validity years must not be negative")
 	}
-	if c.MaxNodesPerClaimant < 0 {
-		return rmerror.NewRMError(nil, "max_nodes_per_claimant must not be negative")
+	if c.MaxNodesPerClaimant < 0 || c.MaxNodesPerClaimant > claimant_quota_db.MaxNodesLimit {
+		return rmerror.NewRMError(nil, fmt.Sprintf("max_nodes_per_claimant must be between 0 and %d", claimant_quota_db.MaxNodesLimit))
 	}
 
 	effectiveLeaf := c.LeafValidityYears

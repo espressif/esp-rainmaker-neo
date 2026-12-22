@@ -27,6 +27,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/kmsutil"
 	"github.com/espressif/esp-rainmaker-neo/src/claim"
 	"github.com/espressif/esp-rainmaker-neo/src/claim/ca_bootstrap"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_id_reservation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
@@ -54,7 +55,7 @@ func storeClaimingConfig(ctx context.Context, cfg ca_bootstrap.ClaimingConfig) {
 
 // enabledConfig is the baseline "claiming on" configuration used by most specs.
 func enabledConfig() ca_bootstrap.ClaimingConfig {
-	return ca_bootstrap.ClaimingConfig{Mode: string(claim.VariantUserAuthenticated)}
+	return ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: claim.DefaultMaxNodesPerClaimant}
 }
 
 // A canonical RFC 4122 v4 UUID: lowercase hyphenated, version nibble 4 and
@@ -82,7 +83,7 @@ func seedReservation(callerID, mac string) string {
 	seedCtx := rmngctx.NewRmngContext(user.NewUser(callerID))
 	seedCtx.SetAllow(utils.NodeAdminReserveID, "*")
 	seedCtx.SetAllow(utils.NodeAdminGetReservation, "*")
-	claimKey, err := claim.NewClaimKey(claim.VariantUserAuthenticated, mac, callerID)
+	claimKey, err := claim.VariantUserAuthenticated.NewClaimKey(mac, callerID)
 	Expect(err).To(BeNil())
 	nodeID, err := claim.GenerateNodeID()
 	Expect(err).To(BeNil())
@@ -226,7 +227,7 @@ var _ = Describe("Claim Initiate", func() {
 
 	Describe("quota", func() {
 		It("rejects a new reservation past the limit with 403", func() {
-			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: string(claim.VariantUserAuthenticated), MaxNodesPerClaimant: 3})
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 3})
 
 			for i := 0; i < 3; i++ {
 				resp := initiateFor(callerA, fmt.Sprintf("AA:BB:CC:DD:EE:%02X", i))
@@ -239,7 +240,7 @@ var _ = Describe("Claim Initiate", func() {
 		})
 
 		It("still honours a repeat claim for an already-reserved device at the limit", func() {
-			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: string(claim.VariantUserAuthenticated), MaxNodesPerClaimant: 2})
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 2})
 			first := initiateFor(callerA, "AA:BB:CC:DD:EE:00")
 			Expect(first.StatusCode).To(Equal(http.StatusCreated))
 			Expect(initiateFor(callerA, "AA:BB:CC:DD:EE:01").StatusCode).To(Equal(http.StatusCreated))
@@ -250,11 +251,65 @@ var _ = Describe("Claim Initiate", func() {
 		})
 
 		It("counts quota per caller, not globally", func() {
-			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: string(claim.VariantUserAuthenticated), MaxNodesPerClaimant: 1})
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})
 			Expect(initiateFor(callerA, testMac).StatusCode).To(Equal(http.StatusCreated))
 			Expect(initiateFor(callerA, otherMac).StatusCode).To(Equal(http.StatusForbidden))
 			// A different caller is unaffected by A exhausting its quota.
 			Expect(initiateFor(callerB, otherMac).StatusCode).To(Equal(http.StatusCreated))
+		})
+
+		Context("with a per-claimant override", func() {
+			setOverride := func(claimantID string, maxNodes int) {
+				adminCtx := rmngctx.NewRmngContext(user.NewUser(adminUser))
+				adminCtx.SetAllow(utils.NodeAdminWriteClaimantQuota, claimantID)
+				_, err := claimant_quota_db.NewClaimantQuotasDB(adminCtx).CreateClaimantQuota(claimantID, maxNodes)
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			It("lets the claimant past the configured quota up to the override, and names it in the 403", func() {
+				storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})
+				setOverride(callerA, 3)
+
+				for i := 0; i < 3; i++ {
+					resp := initiateFor(callerA, fmt.Sprintf("AA:BB:CC:DD:EE:%02X", i))
+					Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
+				}
+
+				resp := initiateFor(callerA, "AA:BB:CC:DD:EE:FF")
+				Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+				Expect(resp.Body).To(ContainSubstring("max 3"))
+			})
+
+			It("holds the claimant below the configured quota when the override is lower", func() {
+				setOverride(callerA, 1)
+				Expect(initiateFor(callerA, testMac).StatusCode).To(Equal(http.StatusCreated))
+
+				resp := initiateFor(callerA, otherMac)
+				Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+				Expect(resp.Body).To(ContainSubstring("max 1"))
+			})
+
+			It("blocks every new claim at zero but still honours a repeat claim", func() {
+				first := initiateFor(callerA, testMac)
+				Expect(first.StatusCode).To(Equal(http.StatusCreated))
+				setOverride(callerA, 0)
+
+				repeat := initiateFor(callerA, testMac)
+				Expect(repeat.StatusCode).To(Equal(http.StatusOK))
+				Expect(nodeIDFrom(repeat)).To(Equal(nodeIDFrom(first)))
+
+				resp := initiateFor(callerA, otherMac)
+				Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+				Expect(resp.Body).To(ContainSubstring("max 0"))
+			})
+
+			It("leaves other claimants on the configured quota", func() {
+				storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})
+				setOverride(callerA, 0)
+
+				Expect(initiateFor(callerB, testMac).StatusCode).To(Equal(http.StatusCreated))
+				Expect(initiateFor(callerB, otherMac).StatusCode).To(Equal(http.StatusForbidden))
+			})
 		})
 	})
 
@@ -333,6 +388,13 @@ var _ = Describe("Claim Initiate", func() {
 
 		It("returns 404 for an unrecognized variant rather than guessing", func() {
 			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "nonsense"})
+			resp, err := handleRequest(ctx, makeRequest(callerA, macBody(testMac)))
+			Expect(err).To(BeNil())
+			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("returns 404 for a recognized but unimplemented variant set outside the admin API", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "device_attested"})
 			resp, err := handleRequest(ctx, makeRequest(callerA, macBody(testMac)))
 			Expect(err).To(BeNil())
 			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
@@ -509,7 +571,7 @@ var _ = Describe("Claim Verify", func() {
 
 			readCtx := rmngctx.NewRmngContext(user.NewUser(callerA))
 			readCtx.SetAllow(utils.NodeAdminGetReservation, "*")
-			claimKey, err := claim.NewClaimKey(claim.VariantUserAuthenticated, testMac, callerA)
+			claimKey, err := claim.VariantUserAuthenticated.NewClaimKey(testMac, callerA)
 			Expect(err).To(BeNil())
 			entry, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).
 				GetReservation(claimKey.ClaimantID, claimKey.MacAddr)
@@ -811,6 +873,13 @@ var _ = Describe("Claim Verify", func() {
 			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{})
 			resp := verifyFor(callerA, testMac)
 			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("returns 404 for a recognized but unimplemented variant set outside the admin API", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "device_attested"})
+			resp := verifyFor(callerA, testMac)
+			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+			Expect(iotMock.Certificates).To(BeEmpty())
 		})
 
 		It("rejects a non-POST method with 405", func() {

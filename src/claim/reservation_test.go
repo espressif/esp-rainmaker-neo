@@ -36,9 +36,10 @@ var _ = Describe("Reserve", func() {
 	BeforeEach(func() {
 		ctx = context.Background()
 		test_utils.TestSetup()
+		storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: claim.DefaultMaxNodesPerClaimant})
 		rctx = rmngctx.NewRmngContextWithCtx(ctx, user.NewUser(caller))
 		var err error
-		claimKey, err = claim.NewClaimKey(claim.VariantUserAuthenticated, "AA:BB:CC:DD:EE:FF", caller)
+		claimKey, err = claim.VariantUserAuthenticated.NewClaimKey("AA:BB:CC:DD:EE:FF", caller)
 		Expect(err).To(BeNil())
 	})
 
@@ -50,15 +51,15 @@ var _ = Describe("Reserve", func() {
 		}
 		db.ProfileReset()
 
-		nodeID, created, err := claim.Reserve(rctx, claim.VariantUserAuthenticated, claimKey)
+		nodeID, created, err := claim.ReserveNodeID(rctx, claim.VariantUserAuthenticated, claimKey)
 		Expect(err).To(BeNil())
 		Expect(created).To(BeTrue())
 		reads, writes := counts()
-		Expect(reads).To(Equal(2), "the reservation and the caller's count")
+		Expect(reads).To(Equal(3), "the reservation, the caller's quota override and their count")
 		Expect(writes).To(Equal(1))
 
 		db.ProfileReset()
-		again, created, err := claim.Reserve(rctx, claim.VariantUserAuthenticated, claimKey)
+		again, created, err := claim.ReserveNodeID(rctx, claim.VariantUserAuthenticated, claimKey)
 		Expect(err).To(BeNil())
 		Expect(created).To(BeFalse())
 		Expect(again).To(Equal(nodeID))
@@ -67,22 +68,22 @@ var _ = Describe("Reserve", func() {
 		Expect(writes).To(BeZero())
 	})
 
-	It("should return ErrQuotaExceeded unchanged past the quota, and still answer a repeat", func() {
+	It("should return QuotaExceededError naming the limit past the quota, and still answer a repeat", func() {
 		Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, ca_bootstrap.ClaimingConfig{
-			Mode: string(claim.VariantUserAuthenticated), MaxNodesPerClaimant: 1})).To(Succeed())
-		nodeID, _, err := claim.Reserve(rctx, claim.VariantUserAuthenticated, claimKey)
+			Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})).To(Succeed())
+		nodeID, _, err := claim.ReserveNodeID(rctx, claim.VariantUserAuthenticated, claimKey)
 		Expect(err).To(BeNil())
 
-		other, err := claim.NewClaimKey(claim.VariantUserAuthenticated, otherMac, caller)
+		other, err := claim.VariantUserAuthenticated.NewClaimKey(otherMac, caller)
 		Expect(err).To(BeNil())
-		_, _, err = claim.Reserve(rctx, claim.VariantUserAuthenticated, other)
-		Expect(err).To(BeIdenticalTo(claim.ErrQuotaExceeded))
+		_, _, err = claim.ReserveNodeID(rctx, claim.VariantUserAuthenticated, other)
+		Expect(err).To(Equal(claim.QuotaExceededError{Max: 1}))
 
-		Expect(claim.Reserve(rctx, claim.VariantUserAuthenticated, claimKey)).To(Equal(nodeID))
+		Expect(claim.ReserveNodeID(rctx, claim.VariantUserAuthenticated, claimKey)).To(Equal(nodeID))
 	})
 
 	It("should grant only this device's reservation and this caller's count", func() {
-		_, _, err := claim.Reserve(rctx, claim.VariantUserAuthenticated, claimKey)
+		_, _, err := claim.ReserveNodeID(rctx, claim.VariantUserAuthenticated, claimKey)
 		Expect(err).To(BeNil())
 
 		reservations := node_id_reservation_db.NewNodeIDReservationsDB(rctx)
@@ -100,11 +101,11 @@ var _ = Describe("Reserve", func() {
 			DynamoDBClientInterface: original, Table: node_id_reservation_db.NodeIDReservationsTable,
 			Err: errors.New("ProvisionedThroughputExceededException"),
 		})
-		_, _, err := claim.Reserve(rctx, claim.VariantUserAuthenticated, claimKey)
+		_, _, err := claim.ReserveNodeID(rctx, claim.VariantUserAuthenticated, claimKey)
 		awscommon.SetDynamoDBClient(original)
 
 		Expect(err).To(HaveOccurred())
-		Expect(errors.Is(err, claim.ErrQuotaExceeded)).To(BeFalse())
+		Expect(errors.As(err, new(claim.QuotaExceededError))).To(BeFalse())
 		readCtx := rmngctx.NewRmngContext(user.NewUser("reader"))
 		readCtx.SetAllow(utils.NodeAdminGetReservation, claimKey.MacAddr)
 		Expect(node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(caller, claimKey.MacAddr)).To(BeNil())
@@ -120,14 +121,15 @@ var _ = Describe("RecordIssuingCA", func() {
 
 	BeforeEach(func() {
 		test_utils.TestSetup()
+		storeClaimingConfig(context.Background(), ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: claim.DefaultMaxNodesPerClaimant})
 		rctx = rmngctx.NewRmngContext(user.NewUser(caller))
 		var err error
-		claimKey, err = claim.NewClaimKey(claim.VariantUserAuthenticated, "AA:BB:CC:DD:EE:FF", caller)
+		claimKey, err = claim.VariantUserAuthenticated.NewClaimKey("AA:BB:CC:DD:EE:FF", caller)
 		Expect(err).To(BeNil())
 	})
 
 	It("names the CA on the caller's reservation", func() {
-		_, _, err := claim.Reserve(rctx, claim.VariantUserAuthenticated, claimKey)
+		_, _, err := claim.ReserveNodeID(rctx, claim.VariantUserAuthenticated, claimKey)
 		Expect(err).To(BeNil())
 		Expect(claim.RecordIssuingCA(rctx, claimKey, "ca-1")).To(Succeed())
 		reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(rctx).GetReservation(caller, claimKey.MacAddr)

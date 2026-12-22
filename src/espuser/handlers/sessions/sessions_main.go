@@ -188,7 +188,7 @@ func handleList(ctx context.Context, rmngCtx *rmngctx.RmngContext, identity auth
 func handleDeleteOne(ctx context.Context, rmngCtx *rmngctx.RmngContext, identity auth.TokenClaims, sid string) events.APIGatewayProxyResponse {
 	switch err := signout.NewService(rmngCtx).EndSession(identity.Subject, sid); {
 	case err == nil:
-		return noContent()
+		return utils.APIGwRespNoContent()
 	case errors.Is(err, sessions_db.ErrSessionNotFound):
 		return oidc.OAuthErrorResp(http.StatusNotFound, oidc.OAuthErrInvalidRequest, "No such session.")
 	default:
@@ -203,27 +203,7 @@ func handleDeleteAll(ctx context.Context, rmngCtx *rmngctx.RmngContext, identity
 		rlog.Error(ctx).Err(err).Msg("sessions: sign out everywhere")
 		return oidc.OAuthErrorResp(http.StatusInternalServerError, oidc.OAuthErrServerError, "Internal server error.")
 	}
-	return noContent()
-}
-
-// noContent is the success shape for every delete: a bodyless 204. Built by hand rather than
-// through utils.APIGwRespJSON because that always attaches a JSON body and Content-Type, and a
-// 204 must carry neither.
-//
-// The CORS header is not optional and is easy to lose here, because this is the one response
-// in the file built by hand rather than through utils.APIGwRespJSON (which sets it). A 204
-// without it reaches the browser and is then discarded by the CORS check, so the request
-// SUCCEEDS on the server and the page reports a network failure -- the session really is
-// gone and the UI says it could not be ended.
-func noContent() events.APIGatewayProxyResponse {
-	return events.APIGatewayProxyResponse{
-		StatusCode: http.StatusNoContent,
-		Headers: map[string]string{
-			"Access-Control-Allow-Origin": "*",
-			"Cache-Control":               "no-store",
-			"X-Content-Type-Options":      "nosniff",
-		},
-	}
+	return utils.APIGwRespNoContent()
 }
 
 func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {

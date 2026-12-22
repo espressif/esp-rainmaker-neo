@@ -1,0 +1,131 @@
+{
+  "notDeployed": {
+    "title": "未部署辅助认领",
+    "description": "部署辅助认领堆栈后即可管理认领配额。"
+  },
+  "configFetchError": "加载认领配置失败。",
+  "enable": {
+    "heading": "启用辅助认领",
+    "secondaryText": "认领堆栈已部署，但认领处于关闭状态。请填写以下配置；启用时将保存配置并签发认领 CA。",
+    "caAlreadyMinted": "认领 CA 已存在并将被保留，因此下方的 CA 字段不会更改它。证书主题和设备证书有效期将应用于此后签发的证书。",
+    "submit": "启用认领",
+    "success": "辅助认领已启用",
+    "sections": {
+      "claiming": "认领",
+      "subject": "证书主题",
+      "certificates": "证书颁发机构"
+    },
+    "fields": {
+      "mode": "认领模式",
+      "maxNodesPerClaimant": "每个用户的默认配额",
+      "country": "国家/地区",
+      "state": "州或省",
+      "locality": "城市",
+      "organization": "组织",
+      "organizationalUnit": "组织单位",
+      "email": "邮箱",
+      "caCommonName": "CA 通用名称",
+      "caValidityYears": "CA 有效期（年）",
+      "leafValidityYears": "设备证书有效期（年）"
+    },
+    "placeholders": {
+      "country": "两个字母，例如 IN"
+    },
+    "hints": {
+      "maxNodesPerClaimant": "未设置覆盖值时每个用户可认领的节点数。留空则使用 {{count}}。",
+      "subject": "由 CA 和所有设备证书共用。留空的属性将被省略。",
+      "caCommonName": "留空则根据当前账户和区域生成名称。",
+      "leafValidityYears": "不能超过 CA 有效期。"
+    },
+    "replaceCA": {
+      "title": "替换认领 CA",
+      "description": "将使用当前签名密钥签发并发布新的 CA。由旧 CA 签发的设备证书将无法链接到已发布的 CA。",
+      "confirm": "替换 CA",
+      "button": "替换 CA 并启用"
+    },
+    "errors": {
+      "maxNodesPerClaimantInvalid": "请输入 0 到 {{max}} 之间的整数，或留空以使用默认值。",
+      "positiveWholeNumber": "请输入大于或等于 1 的整数，或留空以使用默认值。",
+      "countryInvalid": "请输入两个字母的国家/地区代码，例如 IN。",
+      "emailInvalid": "请输入有效的邮箱地址。",
+      "leafExceedsCA": "设备证书有效期不能超过 CA 有效期。",
+      "invalidConfig": "配置被拒绝。请检查各字段后重试。",
+      "caKeyMismatch": "已发布的认领 CA 与当前签名密钥不匹配，这通常发生在重新安装认领堆栈之后。请替换 CA 以启用认领。"
+    }
+  },
+  "defaultQuota": {
+    "heading": "默认认领配额",
+    "secondaryText": "未设置覆盖值的用户可认领的节点数量。",
+    "mode": "认领模式",
+    "maxNodes": "每个用户的节点数"
+  },
+  "overrides": {
+    "heading": "配额覆盖",
+    "secondaryText": "认领配额与默认值不同的用户。配额为 0 时将阻止新的认领。",
+    "addButton": "添加覆盖",
+    "fetchError": "加载配额覆盖失败。",
+    "deletedUser": "账户已删除",
+    "emptyHeading": "暂无配额覆盖",
+    "emptyDescription": "所有用户均使用默认配额。添加覆盖可为单个用户修改配额。",
+    "noMatchesHeading": "没有匹配的覆盖",
+    "noMatchesDescription": "请尝试其他搜索词或字段。",
+    "columns": {
+      "userId": "用户 ID",
+      "userName": "用户名",
+      "maxNodes": "配额",
+      "actions": "操作"
+    },
+    "search": {
+      "userIdPlaceholder": "按用户 ID 搜索",
+      "userNamePlaceholder": "按邮箱或手机号搜索",
+      "maxNodesPlaceholder": "精确配额，例如 10"
+    }
+  },
+  "form": {
+    "createTitle": "添加配额覆盖",
+    "createDescription": "为单个用户设置替代默认值的认领配额。",
+    "editTitle": "编辑认领配额",
+    "editDescription": "修改该用户可认领的节点数量。",
+    "userLabel": "用户",
+    "identifierTypes": {
+      "userName": "用户名",
+      "userId": "用户 ID"
+    },
+    "userNameLabel": "用户名",
+    "userNamePlaceholder": "邮箱或手机号",
+    "userIdLabel": "用户 ID",
+    "userIdPlaceholder": "用户 ID",
+    "maxNodesLabel": "配额",
+    "maxNodesPlaceholder": "例如 50",
+    "maxNodesHint": "该用户可认领的节点数。0 表示阻止新的认领。",
+    "createSubmit": "添加覆盖",
+    "updateSubmit": "保存配额",
+    "createSuccess": "已添加配额覆盖",
+    "updateSuccess": "配额已更新",
+    "errors": {
+      "maxNodesInvalid": "请输入 0 到 {{max}} 之间的整数。",
+      "userNameRequired": "请输入用户的邮箱或手机号。",
+      "userIdRequired": "请输入用户 ID。"
+    }
+  },
+  "edit": {
+    "tooltip": "编辑配额"
+  },
+  "delete": {
+    "tooltip": "移除覆盖",
+    "title": "移除配额覆盖",
+    "description": "{{user}} 将恢复使用默认认领配额。已认领的节点仍归其所有。",
+    "success": "已移除配额覆盖"
+  },
+  "errors": {
+    "invalidRequest": "请求被拒绝。请检查用户和配额后重试。",
+    "notPermitted": "您无权管理辅助认领。",
+    "userNotFound": "没有与该 ID、邮箱或手机号匹配的用户。",
+    "alreadyExists": "该用户已有覆盖值，请在表格中编辑。",
+    "overrideNotFound": "该覆盖已不存在。请刷新页面查看最新列表。",
+    "generic": "出现错误，请重试。"
+  },
+  "modes": {
+    "userAuthenticated": "用户认证"
+  }
+}

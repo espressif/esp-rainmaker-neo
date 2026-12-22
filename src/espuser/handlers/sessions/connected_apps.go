@@ -70,7 +70,7 @@ func handleListConnectedApps(ctx context.Context, rmngCtx *rmngctx.RmngContext, 
 func handleDisconnectApp(ctx context.Context, rmngCtx *rmngctx.RmngContext, identity auth.TokenClaims, clientID string) events.APIGatewayProxyResponse {
 	switch err := signout.NewService(rmngCtx).DisconnectClient(identity.Subject, clientID); {
 	case err == nil:
-		return noContent()
+		return utils.APIGwRespNoContent()
 	case errors.Is(err, signout.ErrNotConnected):
 		return oidc.OAuthErrorResp(http.StatusNotFound, oidc.OAuthErrInvalidRequest, "No such connected app.")
 	default:

@@ -42,6 +42,9 @@ TABLE_NAMES = {
     # cloud-assigned node ID (see docs/en/specs/assisted-claiming.md).
     # Created only when claiming is enabled.
     'NODE_ID_RESERVATIONS': 'rmng-node-id-reservations',
+    # Assisted claiming only: an admin-set quota per claimant that overrides the
+    # configured max_nodes_per_claimant for that one claimant.
+    'CLAIMANT_QUOTAS': 'rmng-claimant-quotas',
 
     'RAW_TS_DATA': 'rmng-raw-ts-data',
     'PROCESSED_TS_DATA': 'rmng-processed-ts-data',

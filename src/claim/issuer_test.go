@@ -106,7 +106,7 @@ var _ = Describe("Issuer", func() {
 		It("reads the operator's subject and validity", func() {
 			subject := certissuer.Subject{Organization: "Example Org", Country: "US"}
 			Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, ca_bootstrap.ClaimingConfig{
-				Mode: string(claim.VariantUserAuthenticated), Subject: subject, LeafValidityYears: 2})).To(Succeed())
+				Mode: claim.VariantUserAuthenticated.Mode(), Subject: subject, LeafValidityYears: 2})).To(Succeed())
 
 			got, validity, err := claim.LeafProfileDefaults(ctx)
 			Expect(err).To(BeNil())
@@ -116,7 +116,7 @@ var _ = Describe("Issuer", func() {
 
 		It("leaves validity to the issuer's default when none is set", func() {
 			Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, ca_bootstrap.ClaimingConfig{
-				Mode: string(claim.VariantUserAuthenticated)})).To(Succeed())
+				Mode: claim.VariantUserAuthenticated.Mode()})).To(Succeed())
 
 			_, validity, err := claim.LeafProfileDefaults(ctx)
 			Expect(err).To(BeNil())

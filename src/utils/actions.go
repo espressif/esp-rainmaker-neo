@@ -124,6 +124,12 @@ const (
 	// claimant-scoped operation spanning all of the claimant's devices, so the
 	// resource is the claimant_id — not a mac_addr, unlike the two above.
 	NodeAdminCountReservations NodeAdminActions = "nodeadmin:countreservations"
+	// List every claimant's quota override. Resource is "*".
+	NodeAdminListClaimantQuotas NodeAdminActions = "nodeadmin:listclaimantquotas"
+	// Read a claimant's quota override. Resource is the claimant_id.
+	NodeAdminGetClaimantQuota NodeAdminActions = "nodeadmin:getclaimantquota"
+	// Create, change or remove a claimant's quota override. Resource is the claimant_id.
+	NodeAdminWriteClaimantQuota NodeAdminActions = "nodeadmin:writeclaimantquota"
 )
 
 func (na NodeAdminActions) String() string {

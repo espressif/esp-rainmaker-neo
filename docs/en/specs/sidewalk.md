@@ -312,7 +312,7 @@ sequenceDiagram
 
 | Step rule | Why |
 |---|---|
-| Reserve first | The reservation counts the caller's allowance. A caller with none left cannot drive the rest |
+| Reserve first | The reservation counts the caller's allowance: their quota override when an admin set one, else the configured quota. A caller with none left cannot drive the rest |
 | Profile, CA and record before any change | A misconfigured deployment leaves the node as it was and spends no signature |
 | Retire old certificates before the transport changes | Association can no longer verify the old Wi-Fi key. A node holding a role is refused before this, so it keeps working |
 | Thing before mint | A failure there spends nothing |
@@ -378,7 +378,7 @@ A wasted signature logs an error, the level deployments keep by default, with no
 |---|---|
 | Route | `POST /v1/sidewalk/claim` on the shared API Gateway |
 | Lambda | `rmng-sidewalk-claim`, deployment region |
-| DynamoDB | Claim reservations (`rmng-claim-base`). `rmng-nodes`: `GetItem`, `UpdateItem`, consistent reads. `rmng-group-node-assoc`: node-id index `Query`, `UpdateItem` of `alias_sidewalk`. User details: `GetItem` |
+| DynamoDB | Claim reservations (`rmng-claim-base`). Claimant quota overrides: `GetItem`. `rmng-nodes`: `GetItem`, `UpdateItem`, consistent reads. `rmng-group-node-assoc`: node-id index `Query`, `UpdateItem` of `alias_sidewalk`. User details: `GetItem` |
 | IoT | `CreateThing`, `ListThingPrincipals` on `thing/*`. `RegisterCertificateWithoutCA` on `*`. `AttachThingPrincipal`, `DetachThingPrincipal`, `DescribeCertificate`, `UpdateCertificate` on `cert/*` |
 | IoT Wireless (`us-east-1`) | `CreateWirelessDevice` on `WirelessDevice/*` with request tag `rmng_deployment`, and on the exact destination and `DeviceProfile/*` without. `GetDeviceProfile`. `TagResource` with request and resource tag. `GetWirelessDevice`, `DeleteWirelessDevice` with resource tag |
 | SSM | `/rmng/sidewalk/device-profile-id`. The CA key parameter from `rmng-claim-base` |

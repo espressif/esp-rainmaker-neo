@@ -166,3 +166,17 @@ func loadExistingCA(ctx context.Context, certPemParam string, mintedCA ClaimingC
 	}
 	return ClaimingCA{AlreadyPresent: true, CertPEM: existingPEM, KeyARN: mintedCA.KeyARN, CommonName: mintedCA.CommonName}, nil
 }
+
+// CAMatchesSigningKey reports whether caPEM belongs to the current signing key, the check issuance makes: false for a CA left over from a reinstall.
+func CAMatchesSigningKey(ctx context.Context, keyArnParam string, caPEM string) (bool, error) {
+	keyARN, err := loadCAKeyARN(ctx, keyArnParam)
+	if err != nil {
+		return false, err
+	}
+	signer, err := kmsutil.NewSigner(ctx, keyARN)
+	if err != nil {
+		return false, rmerror.NewRMError(err, "could not use the claiming CA key")
+	}
+	_, err = certissuer.NewSigningIssuer(caPEM, signer)
+	return err == nil, nil
+}

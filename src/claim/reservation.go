@@ -13,17 +13,15 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
 
-// ErrQuotaExceeded is returned when the caller holds as many reservations as their allowance permits. Callers map it to 403.
-var ErrQuotaExceeded = errors.New("node quota exceeded")
-
-// Reserve gets or creates the caller's node id for key, spending quota only on a new one; the bool reports a new reservation. It grants only what the reservation checks: this device's reservation (keyed by MAC) and this caller's count (keyed by claimant).
+// ReserveNodeID returns the node ID reserved for claimKey, reserving a new one when there is none; created reports which, so the caller can tell a new reservation from a repeat. It grants only what the reservation checks: this device's reservation (keyed by MAC), and this caller's count and quota override (keyed by claimant).
 //
 // Every transport reserves through it, so a caller's allowance is one budget whatever its nodes' transport; the node record, not the id, says what kind of node it is.
-func Reserve(rctx *rmngctx.RmngContext, variant Variant, claimKey ClaimKey) (string, bool, error) {
+func ReserveNodeID(rctx *rmngctx.RmngContext, variant ClaimVariant, claimKey ClaimKey) (nodeID string, created bool, err error) {
 	if err := errors.Join(
 		rctx.SetAllow(utils.NodeAdminReserveID, claimKey.MacAddr),
 		rctx.SetAllow(utils.NodeAdminGetReservation, claimKey.MacAddr),
 		rctx.SetAllow(utils.NodeAdminCountReservations, claimKey.ClaimantID),
+		rctx.SetAllow(utils.NodeAdminGetClaimantQuota, claimKey.ClaimantID),
 	); err != nil {
 		return "", false, rmerror.NewRMError(err, "failed to grant reservation access")
 	}
@@ -35,21 +33,15 @@ func Reserve(rctx *rmngctx.RmngContext, variant Variant, claimKey ClaimKey) (str
 		return "", false, rmerror.NewRMError(err, "failed to read reservation")
 	}
 	if existingReservation != nil {
-		// Never counts against quota, so re-claiming an already-reserved device keeps working at the limit.
+		// A repeat never counts against the quota, so re-provisioning a reserved device keeps working at the limit.
 		return existingReservation.NodeID, false, nil
 	}
 
-	if max, applies := Quota(rctx, variant); applies {
-		reservationCount, err := reservationsDB.CountReservationsForClaimant(claimKey.ClaimantID)
-		if err != nil {
-			return "", false, rmerror.NewRMError(err, "failed to count reservations")
-		}
-		if reservationCount >= max {
-			return "", false, ErrQuotaExceeded
-		}
+	if err := variant.EnforceQuota(rctx, claimKey.ClaimantID); err != nil {
+		return "", false, err
 	}
 
-	nodeID, err := GenerateNodeID()
+	nodeID, err = GenerateNodeID()
 	if err != nil {
 		return "", false, rmerror.NewRMError(err, "failed to generate node id")
 	}
@@ -60,7 +52,7 @@ func Reserve(rctx *rmngctx.RmngContext, variant Variant, claimKey ClaimKey) (str
 		NodeID:     nodeID,
 	}
 	if err := reservationsDB.CreateReservation(newReservation); err != nil {
-		// The create is conditional, so a concurrent request for the same key can win; both asked the same question and get the winner's node id.
+		// The create is conditional on the item not existing, so a concurrent request for the same key can win; return its node ID, since both callers asked the same question.
 		if winningReservation, lookupErr := reservationsDB.GetReservation(claimKey.ClaimantID, claimKey.MacAddr); lookupErr == nil && winningReservation != nil {
 			return winningReservation.NodeID, false, nil
 		}
@@ -69,6 +61,19 @@ func Reserve(rctx *rmngctx.RmngContext, variant Variant, claimKey ClaimKey) (str
 	return nodeID, true, nil
 }
 
+// LoadReservedNodeID returns the node ID reserved for claimKey, or "" when the device has not been claimed.
+func LoadReservedNodeID(rctx *rmngctx.RmngContext, claimKey ClaimKey) (string, error) {
+	reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(rctx).GetReservation(claimKey.ClaimantID, claimKey.MacAddr)
+	if err != nil {
+		return "", rmerror.NewRMError(err, "failed to read reservation")
+	}
+	if reservation == nil {
+		return "", nil
+	}
+	return reservation.NodeID, nil
+}
+
+// RecordIssuingCA records which CA signed the certificate bound to claimKey's node.
 func RecordIssuingCA(rctx *rmngctx.RmngContext, claimKey ClaimKey, caID string) error {
 	if err := node_id_reservation_db.NewNodeIDReservationsDB(rctx).SetCAID(claimKey.ClaimantID, claimKey.MacAddr, caID); err != nil {
 		return rmerror.NewRMError(err, "failed to record the issuing CA on the reservation")

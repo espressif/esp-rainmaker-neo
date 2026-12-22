@@ -54,6 +54,18 @@ class ClaimBase(Construct):
             removal_policy=RemovalPolicy.DESTROY,
         )
 
+        # Per-claimant quota overrides, keyed like the reservations so a claim reads its override with one GetItem.
+        self.claimant_quotas_table = ManagedTable(
+            self,
+            "ClaimantQuotasTable",
+            table_name=TABLE_NAMES['CLAIMANT_QUOTAS'],
+            partition_key=dynamodb.Attribute(
+                name="claimant_id",
+                type=dynamodb.AttributeType.STRING
+            ),
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+
         # Claiming CA signing key, P-256 to match the ECDSA-SHA256 certificates it signs. It never leaves KMS, so even a compromised Lambda cannot sign offline, and every use is logged as kms:Sign in CloudTrail.
         #
         # DESTROY schedules deletion; once the KMS pending window lapses, every claimed device's chain is permanently invalid.
