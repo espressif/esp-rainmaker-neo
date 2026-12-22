@@ -27,7 +27,7 @@ default:
   # follows new Go releases, so a jump to the next minor would land in CI unannounced.
   image: $CI_REGISTRY_IMAGE/rmng:go1.26.12_node24
   tags:
-    - rmng
+    - pn_light
   # A newer push to the same ref cancels superseded unfinished jobs, freeing the
   # shared project runner. Jobs that must never be killed mid-flight — AWS deploys,
   # S3 syncs, the docs-server push and the PyPI publish — opt out below with
@@ -309,6 +309,8 @@ go_vulncheck:
     - make vulncheck
 
 unittest:
+  tags:
+    - pn_heavy
   stage: unittest
   # Carries the pinned ginkgo/gomega/gocover-cobertura, so they are not installed per run.
   # A ginkgo CLI newer than the library it drives produces confusing failures, so the three
@@ -389,6 +391,8 @@ py_unittest:
 # Template for AWS deploy
 # -------------------------
 .deploy_template:
+  tags:
+    - pn_long_running
   stage: deploy
   # Never auto-cancel a live CDK deploy: killing it mid-run leaves half-updated
   # stacks and a leaked resource-pool lease.
