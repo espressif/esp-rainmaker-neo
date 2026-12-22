@@ -139,6 +139,15 @@ export function getApiGatewayUrl(): string {
   return fromConfig('API_GATEWAY_URL') ?? ''
 }
 
+/** The API Gateway URL of path: "/v1/admin/x" -> "https://api.example.com/v1/admin/x". Throws when the base URL is not configured yet. */
+export function buildApiGatewayUrl(path: string): string {
+  const baseUrl = getApiGatewayUrl()
+  if (!baseUrl) {
+    throw new Error('API Gateway URL is not configured')
+  }
+  return `${baseUrl.replace(/\/$/, '')}${path}`
+}
+
 /** Get AWS region (defaults to us-east-1 before config resolves). */
 export function getAwsRegion(): string {
   return fromConfig('REGION') ?? 'us-east-1'

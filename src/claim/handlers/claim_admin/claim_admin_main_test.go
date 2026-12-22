@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"testing"
 
@@ -40,7 +41,12 @@ var _ = Describe("Claim admin API", func() {
 		kmsMock *mock.MockKMS
 	)
 
+	// An admin signs in through the admin pool; anyone else resolves through the end-user (OIDC) path, the only caller an admin endpoint can refuse as non-admin.
 	request := func(user, resource, method, body string) events.APIGatewayProxyRequest {
+		authProvider := test_utils.OIDCAuthProvider(user)
+		if user == adminID {
+			authProvider = ":CognitoSignIn:" + user
+		}
 		return events.APIGatewayProxyRequest{
 			Resource:   resource,
 			HTTPMethod: method,
@@ -48,7 +54,7 @@ var _ = Describe("Claim admin API", func() {
 			RequestContext: events.APIGatewayProxyRequestContext{
 				Identity: events.APIGatewayRequestIdentity{
 					CognitoIdentityID:             user,
-					CognitoAuthenticationProvider: ":CognitoSignIn:" + user,
+					CognitoAuthenticationProvider: authProvider,
 				},
 			},
 		}
@@ -58,7 +64,7 @@ var _ = Describe("Claim admin API", func() {
 		ctx = context.Background()
 		test_utils.TestSetup()
 		_, _ = test_utils.SetupTestAdminUser(ctx, adminID, "admin@example.com")
-		_, _ = test_utils.SetupTestUser(ctx, dummyID, "dummy@example.com")
+		_, _ = test_utils.SetupTestNonAdminUser(ctx, dummyID, "dummy@example.com")
 
 		kmsMock = mock.NewMockKMS()
 		kmsMock.AddKey(keyARN)
@@ -72,6 +78,12 @@ var _ = Describe("Claim admin API", func() {
 		resp, err := handleRequest(ctx, request(dummyID, configResource, http.MethodPost, `{}`))
 		Expect(err).To(BeNil())
 		Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+	})
+
+	It("answers 401 to a caller it cannot resolve", func() {
+		resp, err := handleRequest(ctx, events.APIGatewayProxyRequest{Resource: configResource, HTTPMethod: http.MethodGet})
+		Expect(err).To(BeNil())
+		Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
 	})
 
 	It("stores and returns the certificate configuration", func() {
@@ -168,5 +180,27 @@ var _ = Describe("Claim admin API", func() {
 		Expect(err).To(BeNil())
 		Expect(after.StatusCode).To(Equal(http.StatusOK))
 		Expect(after.Body).To(ContainSubstring("BEGIN CERTIFICATE"))
+	})
+
+	It("rejects a malformed mint body without minting", func() {
+		resp, err := handleRequest(ctx, request(adminID, caResource, http.MethodPost, `{"force":`))
+		Expect(err).To(BeNil())
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+
+		get, err := handleRequest(ctx, request(adminID, caResource, http.MethodGet, ""))
+		Expect(err).To(BeNil())
+		Expect(get.StatusCode).To(Equal(http.StatusNotFound))
+	})
+
+	It("honours force in a base64-encoded mint body", func() {
+		first, err := handleRequest(ctx, request(adminID, caResource, http.MethodPost, ""))
+		Expect(err).To(BeNil())
+		Expect(first.StatusCode).To(Equal(http.StatusCreated))
+
+		encoded := request(adminID, caResource, http.MethodPost, base64.StdEncoding.EncodeToString([]byte(`{"force":true}`)))
+		encoded.IsBase64Encoded = true
+		forced, err := handleRequest(ctx, encoded)
+		Expect(err).To(BeNil())
+		Expect(forced.StatusCode).To(Equal(http.StatusCreated))
 	})
 })

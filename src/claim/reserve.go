@@ -19,32 +19,32 @@ var ErrQuotaExceeded = errors.New("node quota exceeded")
 // Reserve gets or creates the caller's node id for key, spending quota only on a new one; the bool reports a new reservation. It grants only what the reservation checks: this device's reservation (keyed by MAC) and this caller's count (keyed by claimant).
 //
 // Every transport reserves through it, so a caller's allowance is one budget whatever its nodes' transport; the node record, not the id, says what kind of node it is.
-func Reserve(rctx *rmngctx.RmngContext, variant Variant, key Key) (string, bool, error) {
+func Reserve(rctx *rmngctx.RmngContext, variant Variant, claimKey ClaimKey) (string, bool, error) {
 	if err := errors.Join(
-		rctx.SetAllow(utils.NodeAdminReserveID, key.MacAddr),
-		rctx.SetAllow(utils.NodeAdminGetReservation, key.MacAddr),
-		rctx.SetAllow(utils.NodeAdminCountReservations, key.ClaimantID),
+		rctx.SetAllow(utils.NodeAdminReserveID, claimKey.MacAddr),
+		rctx.SetAllow(utils.NodeAdminGetReservation, claimKey.MacAddr),
+		rctx.SetAllow(utils.NodeAdminCountReservations, claimKey.ClaimantID),
 	); err != nil {
 		return "", false, rmerror.NewRMError(err, "failed to grant reservation access")
 	}
 
-	db := node_id_reservation_db.NewNodeIDReservationsDB(rctx)
+	reservationsDB := node_id_reservation_db.NewNodeIDReservationsDB(rctx)
 
-	existing, err := db.GetReservation(key.MacAddr, key.ClaimantID)
+	existingReservation, err := reservationsDB.GetReservation(claimKey.ClaimantID, claimKey.MacAddr)
 	if err != nil {
 		return "", false, rmerror.NewRMError(err, "failed to read reservation")
 	}
-	if existing != nil {
+	if existingReservation != nil {
 		// Never counts against quota, so re-claiming an already-reserved device keeps working at the limit.
-		return existing.NodeID, false, nil
+		return existingReservation.NodeID, false, nil
 	}
 
 	if max, applies := Quota(rctx, variant); applies {
-		count, err := db.CountReservationsForClaimant(key.ClaimantID)
+		reservationCount, err := reservationsDB.CountReservationsForClaimant(claimKey.ClaimantID)
 		if err != nil {
 			return "", false, rmerror.NewRMError(err, "failed to count reservations")
 		}
-		if count >= max {
+		if reservationCount >= max {
 			return "", false, ErrQuotaExceeded
 		}
 	}
@@ -54,23 +54,23 @@ func Reserve(rctx *rmngctx.RmngContext, variant Variant, key Key) (string, bool,
 		return "", false, rmerror.NewRMError(err, "failed to generate node id")
 	}
 
-	entry := node_id_reservation_db.ReservationEntry{
-		MacAddr:    key.MacAddr,
-		ClaimantID: key.ClaimantID,
+	newReservation := node_id_reservation_db.ReservationEntry{
+		ClaimantID: claimKey.ClaimantID,
+		MacAddr:    claimKey.MacAddr,
 		NodeID:     nodeID,
 	}
-	if err := db.CreateReservation(entry); err != nil {
+	if err := reservationsDB.CreateReservation(newReservation); err != nil {
 		// The create is conditional, so a concurrent request for the same key can win; both asked the same question and get the winner's node id.
-		if winner, getErr := db.GetReservation(key.MacAddr, key.ClaimantID); getErr == nil && winner != nil {
-			return winner.NodeID, false, nil
+		if winningReservation, lookupErr := reservationsDB.GetReservation(claimKey.ClaimantID, claimKey.MacAddr); lookupErr == nil && winningReservation != nil {
+			return winningReservation.NodeID, false, nil
 		}
 		return "", false, rmerror.NewRMError(err, "failed to create reservation")
 	}
 	return nodeID, true, nil
 }
 
-func RecordIssuingCA(rctx *rmngctx.RmngContext, key Key, caID string) error {
-	if err := node_id_reservation_db.NewNodeIDReservationsDB(rctx).SetCAID(key.MacAddr, key.ClaimantID, caID); err != nil {
+func RecordIssuingCA(rctx *rmngctx.RmngContext, claimKey ClaimKey, caID string) error {
+	if err := node_id_reservation_db.NewNodeIDReservationsDB(rctx).SetCAID(claimKey.ClaimantID, claimKey.MacAddr, caID); err != nil {
 		return rmerror.NewRMError(err, "failed to record the issuing CA on the reservation")
 	}
 	return nil

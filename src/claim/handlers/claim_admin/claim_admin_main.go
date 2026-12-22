@@ -25,7 +25,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -67,131 +66,126 @@ type caResponse struct {
 	CACertificate string `json:"ca_certificate,omitempty"`
 }
 
-// handleRequest routes by resource path, then logs once and builds the response
-// once. route returns (status, body, error); a non-nil error is for the log
-// only, never the caller.
+// handleRequest gates on the caller being an admin, then routes on the resource template and method.
 func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
-	status, body, err := route(ctx, request)
-	if err != nil {
-		rlog.Error(ctx).Err(err).Send()
-	}
-	return utils.APIGwRespJSON(status, body), nil
-}
-
-func route(ctx context.Context, request events.APIGatewayProxyRequest) (int, interface{}, error) {
 	rctx := principal.FromAPIRequest(ctx, request)
 	if rctx == nil || rctx.GetAccessor() == nil {
-		return http.StatusForbidden, utils.NewAPIStatus("Forbidden"), nil
+		return utils.APIGwRespJSON(http.StatusUnauthorized, utils.NewAPIStatus("Unauthorized")), nil
 	}
 	admin, ok := rctx.GetAccessor().(*user.User)
 	if !ok || !admin.IsAdmin(rctx) {
-		return http.StatusForbidden, utils.NewAPIStatus("Forbidden"), nil
+		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus("Forbidden")), nil
 	}
 
 	switch request.Resource {
 	case configResource:
-		return handleConfig(ctx, request)
+		switch request.HTTPMethod {
+		case http.MethodGet:
+			return handleGetClaimingConfig(ctx)
+		case http.MethodPost:
+			return handlePostClaimingConfig(ctx, request)
+		}
 	case caResource:
-		return handleCA(ctx, request)
+		switch request.HTTPMethod {
+		case http.MethodGet:
+			return handleGetClaimingCA(ctx)
+		case http.MethodPost:
+			return handlePostClaimingCA(ctx, request)
+		}
 	default:
-		return http.StatusNotFound, utils.NewAPIStatus("Not found"), nil
+		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("Not found")), nil
 	}
+
+	return utils.APIGwRespJSON(http.StatusMethodNotAllowed, utils.NewAPIStatus("Method not allowed")), nil
 }
 
-func handleConfig(ctx context.Context, request events.APIGatewayProxyRequest) (int, interface{}, error) {
-	switch request.HTTPMethod {
-	case http.MethodPost:
-		var cfg ca_bootstrap.ClaimingConfig
-		if err := rmngrequest.ExtractRequestStruct(request, &cfg); err != nil {
-			return http.StatusBadRequest, utils.NewAPIStatus("invalid configuration"), nil
-		}
-		if err := cfg.Validate(); err != nil {
-			return http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err)), nil
-		}
-		// Mode is validated in the claim package, which owns the Variant type
-		// (ca_bootstrap must not import claim). An empty mode is allowed and
-		// leaves claiming configured off.
-		if err := claim.ValidateConfiguredMode(cfg.Mode); err != nil {
-			return http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err)), nil
-		}
-		if err := ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, cfg); err != nil {
-			return http.StatusInternalServerError, utils.NewAPIStatus("failed to store configuration"), err
-		}
-		return http.StatusOK, configResponse{Config: cfg, CAMinted: caMinted(ctx)}, nil
-
-	case http.MethodGet:
-		cfg, err := ca_bootstrap.LoadClaimingConfig(ctx, ca_bootstrap.ParamConfig, false)
-		if err != nil {
-			return http.StatusInternalServerError, utils.NewAPIStatus("failed to read configuration"), err
-		}
-		return http.StatusOK, configResponse{Config: cfg, CAMinted: caMinted(ctx)}, nil
-
-	default:
-		return http.StatusMethodNotAllowed, utils.NewAPIStatus("Method not allowed"), nil
+func handleGetClaimingConfig(ctx context.Context) (events.APIGatewayProxyResponse, error) {
+	cfg, err := ca_bootstrap.LoadClaimingConfig(ctx, ca_bootstrap.ParamConfig, false)
+	if err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("failed to read configuration")), nil
 	}
+	_, minted := lookupCACert(ctx)
+	return utils.APIGwRespJSON(http.StatusOK, configResponse{Config: cfg, CAMinted: minted}), nil
 }
 
-func handleCA(ctx context.Context, request events.APIGatewayProxyRequest) (int, interface{}, error) {
-	switch request.HTTPMethod {
-	case http.MethodPost:
-		var req caMintRequest
-		if request.Body != "" {
-			if err := json.Unmarshal([]byte(request.Body), &req); err != nil {
-				return http.StatusBadRequest, utils.NewAPIStatus("invalid request body"), nil
-			}
-		}
-
-		cc, err := ca_bootstrap.LoadClaimingConfig(ctx, ca_bootstrap.ParamConfig, false)
-		if err != nil {
-			return http.StatusInternalServerError, utils.NewAPIStatus("failed to read configuration"), err
-		}
-
-		res, err := ca_bootstrap.BootstrapCA(ctx, ca_bootstrap.Config{
-			KeyArnParam:   ca_bootstrap.ParamKeyArn,
-			CertPemParam:  ca_bootstrap.ParamCertPem,
-			CommonName:    cc.CACommonName,
-			Subject:       cc.Subject,
-			ValidityYears: cc.CAValidityYears,
-			Force:         req.Force,
-		})
-		if errors.Is(err, ca_bootstrap.ErrCAKeyMismatch) {
-			return http.StatusConflict, utils.NewAPIStatus("The published claiming CA does not match the current signing key; " +
-				"re-mint it with {\"force\": true}"), err
-		}
-		if err != nil {
-			return http.StatusInternalServerError, utils.NewAPIStatus("failed to mint the claiming CA"), err
-		}
-
-		// AlreadyPresent only comes back on the mint-once path; a forced rotation
-		// always reports a fresh mint.
-		status := http.StatusCreated
-		if res.AlreadyPresent {
-			status = http.StatusOK
-		}
-		return status, caResponse{
-			Minted:        !res.AlreadyPresent,
-			CommonName:    res.CommonName,
-			CACertificate: res.CertPEM,
-		}, nil
-
-	case http.MethodGet:
-		pem, err := ssmutil.GetParameterEnvCached(ctx, ca_bootstrap.ParamCertPem, false, false)
-		if err != nil || pem == "" {
-			return http.StatusNotFound, utils.NewAPIStatus("the claiming CA has not been minted"), nil
-		}
-		return http.StatusOK, caResponse{Minted: true, CACertificate: pem}, nil
-
-	default:
-		return http.StatusMethodNotAllowed, utils.NewAPIStatus("Method not allowed"), nil
+func handlePostClaimingConfig(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+	var cfg ca_bootstrap.ClaimingConfig
+	if err := rmngrequest.ExtractRequestStruct(request, &cfg); err != nil {
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("invalid configuration")), nil
 	}
+	if err := cfg.Validate(); err != nil {
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
+	}
+	// Mode is validated in the claim package, which owns the Variant type
+	// (ca_bootstrap must not import claim). An empty mode is allowed and
+	// leaves claiming configured off.
+	if err := claim.ValidateConfiguredMode(cfg.Mode); err != nil {
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
+	}
+	if err := ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, cfg); err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("failed to store configuration")), nil
+	}
+	_, minted := lookupCACert(ctx)
+	return utils.APIGwRespJSON(http.StatusOK, configResponse{Config: cfg, CAMinted: minted}), nil
 }
 
-// caMinted reports whether a CA certificate has been published, for the config
-// status response. A read error is treated as "not minted" — the status is
-// advisory, not a gate.
-func caMinted(ctx context.Context) bool {
+func handleGetClaimingCA(ctx context.Context) (events.APIGatewayProxyResponse, error) {
+	pem, minted := lookupCACert(ctx)
+	if !minted {
+		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("the claiming CA has not been minted")), nil
+	}
+	return utils.APIGwRespJSON(http.StatusOK, caResponse{Minted: true, CACertificate: pem}), nil
+}
+
+func handlePostClaimingCA(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+	var req caMintRequest
+	if err := rmngrequest.ExtractRequestStruct(request, &req); err != nil {
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("invalid request body")), nil
+	}
+
+	cc, err := ca_bootstrap.LoadClaimingConfig(ctx, ca_bootstrap.ParamConfig, false)
+	if err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("failed to read configuration")), nil
+	}
+
+	claimingCA, err := ca_bootstrap.BootstrapCA(ctx, ca_bootstrap.Config{
+		KeyArnParam:   ca_bootstrap.ParamKeyArn,
+		CertPemParam:  ca_bootstrap.ParamCertPem,
+		CommonName:    cc.CACommonName,
+		Subject:       cc.Subject,
+		ValidityYears: cc.CAValidityYears,
+		Force:         req.Force,
+	})
+	if errors.Is(err, ca_bootstrap.ErrCAKeyMismatch) {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusConflict, utils.NewAPIStatus("The published claiming CA does not match the current signing key; "+
+			"re-mint it with {\"force\": true}")), nil
+	}
+	if err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("failed to mint the claiming CA")), nil
+	}
+
+	// AlreadyPresent only comes back on the mint-once path; a forced rotation
+	// always reports a fresh mint.
+	status := http.StatusCreated
+	if claimingCA.AlreadyPresent {
+		status = http.StatusOK
+	}
+	return utils.APIGwRespJSON(status, caResponse{
+		Minted:        !claimingCA.AlreadyPresent,
+		CommonName:    claimingCA.CommonName,
+		CACertificate: claimingCA.CertPEM,
+	}), nil
+}
+
+// lookupCACert returns the claiming CA certificate, and false when none is published. A read error also reports false: callers use it as advisory status or a 404, never as a gate.
+func lookupCACert(ctx context.Context) (string, bool) {
 	pem, err := ssmutil.GetParameterEnvCached(ctx, ca_bootstrap.ParamCertPem, false, false)
-	return err == nil && pem != ""
+	return pem, err == nil && pem != ""
 }
 
 func main() {

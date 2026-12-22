@@ -7,7 +7,7 @@
 import { httpClient } from "@/api/http-client";
 import { ApiError } from "@/api/api.errors";
 import { sigv4Request } from "@/api/sigv4-client";
-import { getApiGatewayUrl } from "@/lib/config";
+import { buildApiGatewayUrl } from "@/lib/config";
 import type { AdminCredsResponse, ScopedAwsCredentials } from "./post-deployment.types";
 
 const ENDPOINT = "/v1/admin/credentials";
@@ -42,12 +42,9 @@ export async function fetchEspUserAdminCreds(): Promise<ScopedAwsCredentials> {
  * identity-pool credentials — mirroring iot-event-mode.
  */
 export async function fetchRmngAdminCreds(): Promise<ScopedAwsCredentials> {
-  if (!getApiGatewayUrl()) {
-    throw new Error("API Gateway URL is not configured");
-  }
   const res = await sigv4Request<AdminCredsResponse>({
     method: "POST",
-    url: `${getApiGatewayUrl().replace(/\/$/, "")}${ENDPOINT}`,
+    url: buildApiGatewayUrl(ENDPOINT),
     body: {},
   });
   return toScoped(res);

@@ -8,7 +8,7 @@ import { SignatureV4 } from '@smithy/signature-v4'
 import { Sha256 } from '@aws-crypto/sha256-browser'
 import { HttpRequest } from '@smithy/protocol-http'
 import { useAuthStore } from '@/stores/auth.store'
-import { getAwsRegion, getApiGatewayUrl } from '@/lib/config'
+import { buildApiGatewayUrl, getAwsRegion } from '@/lib/config'
 
 export function getCredentials() {
   const { credentials, isCredentialsValid } = useAuthStore.getState()
@@ -23,8 +23,7 @@ export function getCredentials() {
 export async function signedFetch(method: string, path: string, body?: string): Promise<Response> {
   const creds = getCredentials()
   const region = getAwsRegion()
-  const baseUrl = getApiGatewayUrl().replace(/\/$/, '')
-  const fullUrl = baseUrl + path
+  const fullUrl = buildApiGatewayUrl(path)
   const url = new URL(fullUrl)
 
   const headers: Record<string, string> = {

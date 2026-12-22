@@ -94,19 +94,19 @@ var _ = Describe("Claim", func() {
 
 	Describe("claim keys", func() {
 		It("keys the user_authenticated variant on {mac, caller}", func() {
-			key, err := claim.NewKey(claim.VariantUserAuthenticated, "AA:BB:CC:DD:EE:FF", callerA)
+			claimKey, err := claim.NewClaimKey(claim.VariantUserAuthenticated, "AA:BB:CC:DD:EE:FF", callerA)
 			Expect(err).To(BeNil())
-			Expect(key.MacAddr).To(Equal("AABBCCDDEEFF"))
-			Expect(key.ClaimantID).To(Equal(callerA))
+			Expect(claimKey.MacAddr).To(Equal("AABBCCDDEEFF"))
+			Expect(claimKey.ClaimantID).To(Equal(callerA))
 		})
 
 		// The isolation property. Two callers claiming one MAC must not
 		// collide, or the second claim would replace the certificate on the
 		// first caller's in-service device.
 		It("gives different callers different keys for the same MAC", func() {
-			a, err := claim.NewKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", callerA)
+			a, err := claim.NewClaimKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", callerA)
 			Expect(err).To(BeNil())
-			b, err := claim.NewKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", callerB)
+			b, err := claim.NewClaimKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", callerB)
 			Expect(err).To(BeNil())
 			Expect(a).NotTo(Equal(b))
 			Expect(a.MacAddr).To(Equal(b.MacAddr))
@@ -115,35 +115,35 @@ var _ = Describe("Claim", func() {
 		// Possession is proven in this variant, so one device is one identity
 		// regardless of who is holding it.
 		It("keys device_attested on the MAC alone, ignoring the caller", func() {
-			a, err := claim.NewKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", callerA)
+			a, err := claim.NewClaimKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", callerA)
 			Expect(err).To(BeNil())
-			b, err := claim.NewKey(claim.VariantDeviceAttested, "aa:bb:cc:dd:ee:ff", callerB)
+			b, err := claim.NewClaimKey(claim.VariantDeviceAttested, "aa:bb:cc:dd:ee:ff", callerB)
 			Expect(err).To(BeNil())
 			Expect(a).To(Equal(b))
 		})
 
 		It("never lets a caller ID collide with the device_attested sentinel", func() {
-			device, err := claim.NewKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", "")
+			device, err := claim.NewClaimKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", "")
 			Expect(err).To(BeNil())
 			// A caller would have to authenticate as this literal ID to collide.
-			impostor, err := claim.NewKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", device.ClaimantID)
+			impostor, err := claim.NewClaimKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", device.ClaimantID)
 			Expect(err).To(BeNil())
 			Expect(impostor.ClaimantID).To(Equal(device.ClaimantID))
 			Expect(device.ClaimantID).To(HavePrefix("__"), "sentinel should be syntactically reserved")
 		})
 
 		It("requires an authenticated caller where the variant has no other proof", func() {
-			_, err := claim.NewKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", "")
+			_, err := claim.NewClaimKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", "")
 			Expect(err).NotTo(BeNil())
 		})
 
 		It("rejects an unknown variant", func() {
-			_, err := claim.NewKey(claim.Variant("nonsense"), "AABBCCDDEEFF", callerA)
+			_, err := claim.NewClaimKey(claim.Variant("nonsense"), "AABBCCDDEEFF", callerA)
 			Expect(err).To(MatchError(claim.ErrUnknownVariant))
 		})
 
 		It("rejects a malformed MAC before considering the caller", func() {
-			_, err := claim.NewKey(claim.VariantUserAuthenticated, "nope", callerA)
+			_, err := claim.NewClaimKey(claim.VariantUserAuthenticated, "nope", callerA)
 			Expect(err).NotTo(BeNil())
 		})
 	})
@@ -208,7 +208,7 @@ var _ = Describe("Claim", func() {
 		})
 	})
 
-	Describe("current variant", func() {
+	Describe("active variant", func() {
 		var ctx context.Context
 
 		BeforeEach(func() {
@@ -219,11 +219,11 @@ var _ = Describe("Claim", func() {
 
 		It("reads the variant from the claiming configuration", func() {
 			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "user_authenticated"})
-			Expect(claim.CurrentVariant(ctx)).To(Equal(claim.VariantUserAuthenticated))
+			Expect(claim.LoadActiveClaimVariant(ctx)).To(Equal(claim.VariantUserAuthenticated))
 		})
 
 		It("reports an invalid variant when no mode is configured", func() {
-			Expect(claim.CurrentVariant(ctx).IsValid()).To(BeFalse())
+			Expect(claim.LoadActiveClaimVariant(ctx).IsValid()).To(BeFalse())
 		})
 	})
 
@@ -280,7 +280,7 @@ var _ = Describe("Provenance tags", func() {
 
 	// The key's claimant under device_attested is a sentinel, not a person.
 	It("never surfaces the device sentinel as a creator", func() {
-		sentinelKey, err := claim.NewKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", "")
+		sentinelKey, err := claim.NewClaimKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", "")
 		Expect(err).To(BeNil())
 		tags := claim.ProvenanceTags(claim.VariantDeviceAttested, sentinelKey.ClaimantID)
 		Expect(tags).To(ConsistOf("registered_from:auth-claim"))

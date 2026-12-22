@@ -14,6 +14,7 @@ package ca_bootstrap
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"fmt"
 	"strings"
@@ -27,24 +28,14 @@ import (
 	ssm_types "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 )
 
-// DefaultCAValidity exceeds the leaf lifetime rather than matching it.
-//
-// The issuer clamps every leaf to the CA's expiry, so a CA with exactly the
-// leaf lifetime would hand out steadily shorter certificates as it aged. The
-// headroom means leaves get their full term for the first two decades of the
-// CA's life, and the clamp remains the backstop that guarantees a leaf can
-// never outlive its issuer. Used when Config.ValidityYears is unset.
+// DefaultCAValidity is the CA lifetime when Config.ValidityYears is unset, 20 years past the leaf lifetime: the issuer clamps each leaf to the CA's expiry, so without the headroom leaves would shrink as the CA aged.
 const DefaultCAValidity = certissuer.DeviceCertValidity + 20*365*24*time.Hour
 
 // commonNameBase prefixes the derived CA subject. On its own it would be
 // identical in every deployment, so deriveCommonName appends account and region.
 const commonNameBase = "RMNG Claiming CA"
 
-// SSM parameter paths for the claiming CA material and certificate config.
-// Defined here as constants — the way the GVA and Alexa admin config APIs name
-// their parameters — rather than threaded through Lambda env vars. Keep these in
-// sync with src/base_res_constants.py, which the CDK uses to create ParamKeyArn
-// and to grant ssm access on these exact names.
+// SSM parameter paths for the claiming CA and its config, constants rather than Lambda env vars like the GVA and Alexa config APIs. Keep in sync with src/base_res_constants.py, which the CDK uses to create ParamKeyArn and grant access to these names.
 const (
 	ParamKeyArn  = "/rmng/base/claiming-ca-key-arn"
 	ParamCertPem = "/rmng/base/claiming-ca-cert-pem"
@@ -62,20 +53,11 @@ type Config struct {
 	Subject certissuer.Subject
 	// ValidityYears sets the CA lifetime; 0 means DefaultCAValidity.
 	ValidityYears int
-	// Force overwrites an existing CA (rotation). When false, minting is
-	// mint-once: an existing CA is left untouched. Rotation invalidates the
-	// chain of every certificate the previous CA signed, so it is deliberately
-	// opt-in and never the default.
+	// Force rotates the CA by overwriting an existing one; otherwise an existing CA is kept. Opt-in, because rotation breaks the chain of every certificate the old CA signed.
 	Force bool
 }
 
-// deriveCommonName builds a CA subject that identifies the deployment it
-// belongs to, from the signing key's ARN
-// (arn:aws:kms:<region>:<account>:key/<id>).
-//
-// Without this every deployment would mint a CA with the identical subject but
-// a different key, which makes chain building ambiguous for any trust store
-// holding more than one.
+// deriveCommonName names the CA after its deployment, from the signing key's ARN (arn:aws:kms:<region>:<account>:key/<id>), so a trust store holding CAs from several deployments can tell their chains apart.
 func deriveCommonName(keyARN string) string {
 	parts := strings.Split(keyARN, ":")
 	if len(parts) < 6 {
@@ -92,9 +74,8 @@ func deriveCommonName(keyARN string) string {
 // ErrCAKeyMismatch: typically a reinstall, where the key is destroyed with the stack but the runtime-written certificate stays in SSM. Only a forced mint replaces it.
 var ErrCAKeyMismatch = errors.New("the published claiming CA certificate does not match the current signing key")
 
-// Result reports what a run did, so the caller can tell "minted" from
-// "already present" without inspecting SSM again.
-type Result struct {
+// ClaimingCA is the claiming CA a bootstrap run minted or found; AlreadyPresent tells the two apart without another SSM read.
+type ClaimingCA struct {
 	AlreadyPresent bool
 	CertPEM        string
 	KeyARN         string
@@ -103,65 +84,85 @@ type Result struct {
 
 // BootstrapCA mints and publishes the claiming CA, or reports that one is
 // already present. It is safe to run repeatedly.
-func BootstrapCA(ctx context.Context, cfg Config) (Result, error) {
-	// Caching off: this is a one-shot operation, and a stale cached value
-	// would be worse than a round trip.
-	keyARN, err := ssmutil.GetParameterEnvCached(ctx, cfg.KeyArnParam, false, false)
+func BootstrapCA(ctx context.Context, cfg Config) (ClaimingCA, error) {
+	keyARN, err := loadCAKeyARN(ctx, cfg.KeyArnParam)
 	if err != nil {
-		return Result{}, rmerror.NewRMError(err, fmt.Sprintf("could not read the claiming CA key ARN from %s (is the base stack deployed with claiming enabled?)", cfg.KeyArnParam))
+		return ClaimingCA{}, err
 	}
-	if keyARN == "" {
-		return Result{}, rmerror.NewRMError(nil, fmt.Sprintf("%s is empty; claiming does not appear to be enabled on this deployment", cfg.KeyArnParam))
-	}
-
-	commonName := cfg.CommonName
-	if commonName == "" {
-		commonName = deriveCommonName(keyARN)
-	}
-
-	validity := DefaultCAValidity
-	if cfg.ValidityYears > 0 {
-		validity = time.Duration(cfg.ValidityYears) * 365 * 24 * time.Hour
-	}
-
 	signer, err := kmsutil.NewSigner(ctx, keyARN)
 	if err != nil {
-		return Result{}, rmerror.NewRMError(err, "could not use the claiming CA key")
+		return ClaimingCA{}, rmerror.NewRMError(err, "could not use the claiming CA key")
 	}
 
-	caPEM, err := certissuer.NewSelfSignedCA(commonName, cfg.Subject, signer, validity)
+	commonName := resolveCommonName(cfg.CommonName, keyARN)
+	caPEM, err := certissuer.NewSelfSignedCA(commonName, cfg.Subject, signer, resolveCAValidity(cfg.ValidityYears))
 	if err != nil {
-		return Result{}, rmerror.NewRMError(err, "could not mint the CA certificate")
+		return ClaimingCA{}, rmerror.NewRMError(err, "could not mint the CA certificate")
 	}
+	mintedCA := ClaimingCA{CertPEM: caPEM, KeyARN: keyARN, CommonName: commonName}
 
-	// Rotation: overwrite unconditionally. The caller has explicitly asked to
-	// replace the CA, accepting that every certificate the old one signed stops
-	// chaining to the published CA.
 	if cfg.Force {
-		if err := ssmutil.StoreParameterWithType(ctx, cfg.CertPemParam, caPEM, ssm_types.ParameterTypeString); err != nil {
-			return Result{}, rmerror.NewRMError(err, "could not publish the rotated CA certificate")
-		}
-		return Result{CertPEM: caPEM, KeyARN: keyARN, CommonName: commonName}, nil
+		return rotateCA(ctx, cfg.CertPemParam, mintedCA)
 	}
+	return publishCAIfAbsent(ctx, cfg.CertPemParam, mintedCA, signer)
+}
 
-	// The write is the guard. Minting above is pure computation with no side
-	// effects, so producing a certificate we then discard costs nothing and
-	// keeps this a single atomic decision point.
-	err = ssmutil.CreateParameterIfAbsent(ctx, cfg.CertPemParam, caPEM, ssm_types.ParameterTypeString)
+// loadCAKeyARN reads the ARN of the KMS key that signs the CA, uncached: this is a one-shot operation, and a stale value would be worse than a round trip.
+func loadCAKeyARN(ctx context.Context, keyArnParam string) (string, error) {
+	keyARN, err := ssmutil.GetParameterEnvCached(ctx, keyArnParam, false, false)
+	if err != nil {
+		return "", rmerror.NewRMError(err, fmt.Sprintf("could not read the claiming CA key ARN from %s (is the base stack deployed with claiming enabled?)", keyArnParam))
+	}
+	if keyARN == "" {
+		return "", rmerror.NewRMError(nil, fmt.Sprintf("%s is empty; claiming does not appear to be enabled on this deployment", keyArnParam))
+	}
+	return keyARN, nil
+}
+
+// resolveCommonName returns the operator's common name, else one derived from the key's deployment.
+func resolveCommonName(configuredCommonName string, keyARN string) string {
+	if configuredCommonName != "" {
+		return configuredCommonName
+	}
+	return deriveCommonName(keyARN)
+}
+
+// resolveCAValidity returns the operator's CA lifetime, else DefaultCAValidity.
+func resolveCAValidity(validityYears int) time.Duration {
+	if validityYears > 0 {
+		return time.Duration(validityYears) * 365 * 24 * time.Hour
+	}
+	return DefaultCAValidity
+}
+
+// rotateCA publishes the minted CA over any existing one; the caller has accepted that the old CA's certificates stop chaining.
+func rotateCA(ctx context.Context, certPemParam string, mintedCA ClaimingCA) (ClaimingCA, error) {
+	if err := ssmutil.StoreParameterWithType(ctx, certPemParam, mintedCA.CertPEM, ssm_types.ParameterTypeString); err != nil {
+		return ClaimingCA{}, rmerror.NewRMError(err, "could not publish the rotated CA certificate")
+	}
+	return mintedCA, nil
+}
+
+// publishCAIfAbsent publishes the minted CA unless one is already there, in which case it keeps the existing one. The conditional write is the only guard: minting has no side effects, so discarding the minted certificate costs nothing.
+func publishCAIfAbsent(ctx context.Context, certPemParam string, mintedCA ClaimingCA, signer crypto.Signer) (ClaimingCA, error) {
+	err := ssmutil.CreateParameterIfAbsent(ctx, certPemParam, mintedCA.CertPEM, ssm_types.ParameterTypeString)
 	if errors.Is(err, ssmutil.ErrParameterExists) {
-		existing, getErr := ssmutil.GetParameterEnvCached(ctx, cfg.CertPemParam, false, false)
-		if getErr != nil {
-			return Result{}, rmerror.NewRMError(getErr, "a CA is already present but could not be read back")
-		}
-		// The same check issuance makes, so "already present" means claiming can actually issue against it.
-		if _, issuerErr := certissuer.NewSigningIssuer(existing, signer); issuerErr != nil {
-			return Result{}, rmerror.NewRMError(ErrCAKeyMismatch, issuerErr.Error())
-		}
-		return Result{AlreadyPresent: true, CertPEM: existing, KeyARN: keyARN, CommonName: commonName}, nil
+		return loadExistingCA(ctx, certPemParam, mintedCA, signer)
 	}
 	if err != nil {
-		return Result{}, rmerror.NewRMError(err, "could not publish the CA certificate")
+		return ClaimingCA{}, rmerror.NewRMError(err, "could not publish the CA certificate")
 	}
+	return mintedCA, nil
+}
 
-	return Result{CertPEM: caPEM, KeyARN: keyARN, CommonName: commonName}, nil
+// loadExistingCA reads back the published CA and checks it matches the signing key, the same check issuance makes, so "already present" means claiming can actually issue against it.
+func loadExistingCA(ctx context.Context, certPemParam string, mintedCA ClaimingCA, signer crypto.Signer) (ClaimingCA, error) {
+	existingPEM, err := ssmutil.GetParameterEnvCached(ctx, certPemParam, false, false)
+	if err != nil {
+		return ClaimingCA{}, rmerror.NewRMError(err, "a CA is already present but could not be read back")
+	}
+	if _, err := certissuer.NewSigningIssuer(existingPEM, signer); err != nil {
+		return ClaimingCA{}, rmerror.NewRMError(ErrCAKeyMismatch, err.Error())
+	}
+	return ClaimingCA{AlreadyPresent: true, CertPEM: existingPEM, KeyARN: mintedCA.KeyARN, CommonName: mintedCA.CommonName}, nil
 }

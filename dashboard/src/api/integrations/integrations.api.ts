@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { getApiGatewayUrl } from '@/lib/config'
+import { buildApiGatewayUrl } from '@/lib/config'
 import { sigv4Request } from '@/api/sigv4-client'
 import type {
   AlexaConfigGetResponse, AlexaConfigRequest, AlexaConfigResponse,
@@ -31,123 +31,60 @@ const ENDPOINTS = {
  */
 export const integrationsApi = {
   getAlexaConfig: async (): Promise<AlexaConfigGetResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.alexaConfig}`
+    const url = buildApiGatewayUrl(ENDPOINTS.alexaConfig)
     return sigv4Request<AlexaConfigGetResponse>({ method: 'GET', url })
   },
 
   configureAlexa: async (data: AlexaConfigRequest): Promise<AlexaConfigResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.alexaConfig}`
+    const url = buildApiGatewayUrl(ENDPOINTS.alexaConfig)
     return sigv4Request<AlexaConfigResponse>({ method: 'POST', url, body: data })
   },
 
   createAlexaAutoConfiguration: async (data: AlexaAutoConfigurationRequest): Promise<AlexaAutoConfigurationResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.alexaAutoConfiguration}`
+    const url = buildApiGatewayUrl(ENDPOINTS.alexaAutoConfiguration)
     return sigv4Request<AlexaAutoConfigurationResponse>({ method: 'POST', url, body: data })
   },
 
   connectAlexaLwa: async (data: AlexaLwaConnectionRequest): Promise<AlexaLwaConnectionResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.alexaLwaConnection}`
+    const url = buildApiGatewayUrl(ENDPOINTS.alexaLwaConnection)
     return sigv4Request<AlexaLwaConnectionResponse>({ method: 'PUT', url, body: data })
   },
 
   disconnectAlexaLwa: async (): Promise<void> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.alexaLwaConnection}`
+    const url = buildApiGatewayUrl(ENDPOINTS.alexaLwaConnection)
     await sigv4Request<unknown>({ method: 'DELETE', url })
   },
 
   getGvaConfig: async (): Promise<GvaConfigGetResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.gvaConfig}`
+    const url = buildApiGatewayUrl(ENDPOINTS.gvaConfig)
     return sigv4Request<GvaConfigGetResponse>({ method: 'GET', url })
   },
 
   configureGva: async (data: GvaConfigRequest): Promise<GvaConfigResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.gvaConfig}`
+    const url = buildApiGatewayUrl(ENDPOINTS.gvaConfig)
     return sigv4Request<GvaConfigResponse>({ method: 'POST', url, body: data })
   },
 
   deleteGvaConfig: async (): Promise<GvaConfigDeleteResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.gvaConfig}`
+    const url = buildApiGatewayUrl(ENDPOINTS.gvaConfig)
     return sigv4Request<GvaConfigDeleteResponse>({ method: 'DELETE', url })
   },
 
   getSmartThingsConfig: async (): Promise<SmartThingsConfigGetResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.smartthingsConfig}`
+    const url = buildApiGatewayUrl(ENDPOINTS.smartthingsConfig)
     return sigv4Request<SmartThingsConfigGetResponse>({ method: 'GET', url })
   },
 
   configureSmartThings: async (data: SmartThingsConfigRequest): Promise<SmartThingsConfigResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.smartthingsConfig}`
+    const url = buildApiGatewayUrl(ENDPOINTS.smartthingsConfig)
     return sigv4Request<SmartThingsConfigResponse>({ method: 'POST', url, body: data })
   },
 
   deleteSmartThingsConfig: async (): Promise<SmartThingsConfigDeleteResponse> => {
-    const baseUrl = getApiGatewayUrl()
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
-
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.smartthingsConfig}`
+    const url = buildApiGatewayUrl(ENDPOINTS.smartthingsConfig)
     return sigv4Request<SmartThingsConfigDeleteResponse>({ method: 'DELETE', url })
   },
 } as const
-
-function buildUrl(path: string): string {
-  const baseUrl = getApiGatewayUrl()
-  if (!baseUrl) {
-    throw new Error('API Gateway URL is not configured')
-  }
-  return `${baseUrl.replace(/\/$/, '')}${path}`
-}
 
 const INTEGRATIONS_PATH = '/v1/admin/integrations'
 
@@ -157,13 +94,13 @@ const INTEGRATIONS_PATH = '/v1/admin/integrations'
  */
 export const pushIntegrationsApi = {
   list: async (): Promise<ListIntegrationsResponse> => {
-    return sigv4Request<ListIntegrationsResponse>({ method: 'GET', url: buildUrl(INTEGRATIONS_PATH) })
+    return sigv4Request<ListIntegrationsResponse>({ method: 'GET', url: buildApiGatewayUrl(INTEGRATIONS_PATH) })
   },
 
   register: async (integrationType: PushIntegrationType, data: PushIntegrationRequest): Promise<RegisterIntegrationResponse> => {
     return sigv4Request<RegisterIntegrationResponse>({
       method: 'POST',
-      url: buildUrl(`${INTEGRATIONS_PATH}?integration_type=${integrationType}`),
+      url: buildApiGatewayUrl(`${INTEGRATIONS_PATH}?integration_type=${integrationType}`),
       body: data,
     })
   },
@@ -171,7 +108,7 @@ export const pushIntegrationsApi = {
   update: async (integrationId: string, data: PushIntegrationRequest): Promise<IntegrationStatusResponse> => {
     return sigv4Request<IntegrationStatusResponse>({
       method: 'PUT',
-      url: buildUrl(`${INTEGRATIONS_PATH}/${encodeURIComponent(integrationId)}`),
+      url: buildApiGatewayUrl(`${INTEGRATIONS_PATH}/${encodeURIComponent(integrationId)}`),
       body: data,
     })
   },
@@ -179,7 +116,7 @@ export const pushIntegrationsApi = {
   remove: async (integrationId: string): Promise<IntegrationStatusResponse> => {
     return sigv4Request<IntegrationStatusResponse>({
       method: 'DELETE',
-      url: buildUrl(`${INTEGRATIONS_PATH}/${encodeURIComponent(integrationId)}`),
+      url: buildApiGatewayUrl(`${INTEGRATIONS_PATH}/${encodeURIComponent(integrationId)}`),
     })
   },
 } as const

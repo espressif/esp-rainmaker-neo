@@ -58,7 +58,7 @@ var _ = Describe("NodeIDReservationsDB", func() {
 		It("should create a reservation and stamp created_at", func() {
 			Expect(reservationDB.CreateReservation(testEntry)).To(Succeed())
 
-			entry, err := reservationDB.GetReservation(testMacAddr, testClaimantID)
+			entry, err := reservationDB.GetReservation(testClaimantID, testMacAddr)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry).NotTo(BeNil())
 			Expect(entry.NodeID).To(Equal(testNodeID))
@@ -74,7 +74,7 @@ var _ = Describe("NodeIDReservationsDB", func() {
 			Expect(err).To(HaveOccurred())
 
 			// The original reservation must be untouched.
-			entry, err := reservationDB.GetReservation(testMacAddr, testClaimantID)
+			entry, err := reservationDB.GetReservation(testClaimantID, testMacAddr)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry.NodeID).To(Equal(testNodeID))
 		})
@@ -89,7 +89,7 @@ var _ = Describe("NodeIDReservationsDB", func() {
 			}
 			Expect(reservationDB.CreateReservation(other)).To(Succeed())
 
-			entry, err := reservationDB.GetReservation(testMacAddr, "claimant-user-2")
+			entry, err := reservationDB.GetReservation("claimant-user-2", testMacAddr)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry.NodeID).To(Equal("rnd-000000000002"))
 		})
@@ -101,7 +101,7 @@ var _ = Describe("NodeIDReservationsDB", func() {
 			Expect(err).To(HaveOccurred())
 
 			// Nothing must have been written.
-			entry, err := reservationDB.GetReservation(testMacAddr, testClaimantID)
+			entry, err := reservationDB.GetReservation(testClaimantID, testMacAddr)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry).To(BeNil())
 		})
@@ -109,7 +109,7 @@ var _ = Describe("NodeIDReservationsDB", func() {
 
 	Describe("GetReservation", func() {
 		It("should return nil for a missing reservation", func() {
-			entry, err := reservationDB.GetReservation("11:22:33:44:55:66", testClaimantID)
+			entry, err := reservationDB.GetReservation(testClaimantID, "11:22:33:44:55:66")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry).To(BeNil())
 		})
@@ -117,7 +117,7 @@ var _ = Describe("NodeIDReservationsDB", func() {
 		It("should fail without NodeAdminGetReservation permission", func() {
 			deniedCtx := rmngctx.NewRmngContext(user.NewUser(testClaimantID))
 			deniedDB := node_id_reservation_db.NewNodeIDReservationsDB(deniedCtx)
-			_, err := deniedDB.GetReservation(testMacAddr, testClaimantID)
+			_, err := deniedDB.GetReservation(testClaimantID, testMacAddr)
 			Expect(err).To(HaveOccurred())
 		})
 	})
@@ -127,13 +127,13 @@ var _ = Describe("NodeIDReservationsDB", func() {
 			Expect(reservationDB.CreateReservation(testEntry)).To(Succeed())
 
 			// Empty until a certificate is actually issued.
-			entry, err := reservationDB.GetReservation(testMacAddr, testClaimantID)
+			entry, err := reservationDB.GetReservation(testClaimantID, testMacAddr)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry.CAID).To(BeEmpty())
 
-			Expect(reservationDB.SetCAID(testMacAddr, testClaimantID, "claiming-ca-1")).To(Succeed())
+			Expect(reservationDB.SetCAID(testClaimantID, testMacAddr, "claiming-ca-1")).To(Succeed())
 
-			entry, err = reservationDB.GetReservation(testMacAddr, testClaimantID)
+			entry, err = reservationDB.GetReservation(testClaimantID, testMacAddr)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry.CAID).To(Equal("claiming-ca-1"))
 			// The reservation's identity must survive the update.
@@ -142,10 +142,10 @@ var _ = Describe("NodeIDReservationsDB", func() {
 
 		It("should overwrite the CA on re-issue under a different CA", func() {
 			Expect(reservationDB.CreateReservation(testEntry)).To(Succeed())
-			Expect(reservationDB.SetCAID(testMacAddr, testClaimantID, "claiming-ca-1")).To(Succeed())
-			Expect(reservationDB.SetCAID(testMacAddr, testClaimantID, "claiming-ca-2")).To(Succeed())
+			Expect(reservationDB.SetCAID(testClaimantID, testMacAddr, "claiming-ca-1")).To(Succeed())
+			Expect(reservationDB.SetCAID(testClaimantID, testMacAddr, "claiming-ca-2")).To(Succeed())
 
-			entry, err := reservationDB.GetReservation(testMacAddr, testClaimantID)
+			entry, err := reservationDB.GetReservation(testClaimantID, testMacAddr)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry.CAID).To(Equal("claiming-ca-2"))
 		})
@@ -153,17 +153,17 @@ var _ = Describe("NodeIDReservationsDB", func() {
 		// A reservation removed between initiate and verify must not be
 		// resurrected by the issuance path writing to it.
 		It("should not create a reservation that does not exist", func() {
-			err := reservationDB.SetCAID("00:00:00:00:00:01", testClaimantID, "claiming-ca-1")
+			err := reservationDB.SetCAID(testClaimantID, "00:00:00:00:00:01", "claiming-ca-1")
 			Expect(err).To(HaveOccurred())
 
-			entry, getErr := reservationDB.GetReservation("00:00:00:00:00:01", testClaimantID)
+			entry, getErr := reservationDB.GetReservation(testClaimantID, "00:00:00:00:00:01")
 			Expect(getErr).NotTo(HaveOccurred())
 			Expect(entry).To(BeNil())
 		})
 
 		It("should reject an empty ca_id", func() {
 			Expect(reservationDB.CreateReservation(testEntry)).To(Succeed())
-			Expect(reservationDB.SetCAID(testMacAddr, testClaimantID, "")).NotTo(Succeed())
+			Expect(reservationDB.SetCAID(testClaimantID, testMacAddr, "")).NotTo(Succeed())
 		})
 
 		It("should fail without NodeAdminReserveID permission", func() {
@@ -171,7 +171,7 @@ var _ = Describe("NodeIDReservationsDB", func() {
 
 			deniedCtx := rmngctx.NewRmngContext(user.NewUser(testClaimantID))
 			deniedDB := node_id_reservation_db.NewNodeIDReservationsDB(deniedCtx)
-			Expect(deniedDB.SetCAID(testMacAddr, testClaimantID, "claiming-ca-1")).NotTo(Succeed())
+			Expect(deniedDB.SetCAID(testClaimantID, testMacAddr, "claiming-ca-1")).NotTo(Succeed())
 		})
 	})
 

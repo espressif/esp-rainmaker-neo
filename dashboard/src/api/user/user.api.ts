@@ -5,7 +5,7 @@
  */
 
 import axios from "axios";
-import { getApiGatewayUrl } from "@/lib/config";
+import { buildApiGatewayUrl } from "@/lib/config";
 import { getAccessToken, getIdToken } from "@/lib/auth";
 import type { UserCredsResponse } from "./user.types";
 
@@ -30,19 +30,14 @@ export const userApi = {
    * both came from the same sign-in, so they must be from one login.
    */
   getCreds: async (): Promise<UserCredsResponse> => {
-    const baseUrl = getApiGatewayUrl()
+    const url = buildApiGatewayUrl(ENDPOINTS.creds)
     const accessToken = getAccessToken()
     const idToken = getIdToken()
-
-    if (!baseUrl) {
-      throw new Error('API Gateway URL is not configured')
-    }
 
     if (!accessToken || !idToken) {
       throw new Error('Both an access token and an ID token are required')
     }
 
-    const url = `${baseUrl.replace(/\/$/, '')}${ENDPOINTS.creds}`
     const response = await axios.post(url, { id_token: idToken }, {
       headers: {
         Authorization: `Bearer ${accessToken}`,

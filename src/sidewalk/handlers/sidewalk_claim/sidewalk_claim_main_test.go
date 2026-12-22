@@ -171,7 +171,7 @@ var _ = Describe("Sidewalk Claim", func() {
 	reservation := func() *node_id_reservation_db.ReservationEntry {
 		readCtx := rmngctx.NewRmngContext(user.NewUser("reader"))
 		readCtx.SetAllow(utils.NodeAdminGetReservation, normMac)
-		entry, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(normMac, callerID)
+		entry, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(callerID, normMac)
 		ExpectWithOffset(1, err).To(BeNil())
 		return entry
 	}
@@ -1103,7 +1103,7 @@ var _ = Describe("Sidewalk Claim", func() {
 
 			readCtx := rmngctx.NewRmngContext(user.NewUser("reader"))
 			readCtx.SetAllow(utils.NodeAdminGetReservation, normMac)
-			reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(normMac, callerID)
+			reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(callerID, normMac)
 			Expect(err).To(BeNil())
 			Expect(reservation.CAID).To(Equal(caID))
 		})
@@ -1219,7 +1219,7 @@ var _ = Describe("Sidewalk Claim", func() {
 			Expect(iotMock.VerifyCertificateActive(out.Certificate)).To(BeTrue())
 			readCtx := rmngctx.NewRmngContext(user.NewUser("reader"))
 			readCtx.SetAllow(utils.NodeAdminGetReservation, normMac)
-			reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(normMac, callerID)
+			reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(callerID, normMac)
 			Expect(err).To(BeNil())
 			Expect(reservation.CAID).To(BeEmpty())
 		})

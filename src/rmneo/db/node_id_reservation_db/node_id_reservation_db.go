@@ -21,7 +21,7 @@ cannot slip past the quota through an eventually-consistent under-count.
 
 This only stays free of a hot partition because every claimant value is
 high-cardinality: a real caller's user ID under user_authenticated, or the
-per-MAC-sharded sentinel under device_attested (see claim.NewKey). A fixed
+per-MAC-sharded sentinel under device_attested (see claim.NewClaimKey). A fixed
 sentinel would concentrate every device_attested write onto one partition key.
 
 Schema:
@@ -106,7 +106,7 @@ type ReservationEntry struct {
 	CreatedAt int64  `dynamodbav:"created_at,omitempty"`
 }
 
-// CreateReservation stores a new {mac_addr, claimant_id} -> node_id reservation.
+// CreateReservation stores a new {claimant_id, mac_addr} -> node_id reservation.
 // The underlying create is conditional on the item not existing, so concurrent
 // calls for the same pair cannot overwrite an earlier reservation.
 func (db *NodeIDReservationsDB) CreateReservation(entry ReservationEntry) error {
@@ -122,9 +122,9 @@ func (db *NodeIDReservationsDB) CreateReservation(entry ReservationEntry) error 
 	return nil
 }
 
-// GetReservation returns the reservation for a {mac_addr, claimant_id} pair, or
+// GetReservation returns the reservation for a {claimant_id, mac_addr} pair, or
 // nil when no reservation exists.
-func (db *NodeIDReservationsDB) GetReservation(macAddr string, claimantID string) (*ReservationEntry, error) {
+func (db *NodeIDReservationsDB) GetReservation(claimantID string, macAddr string) (*ReservationEntry, error) {
 	if err := db.Ctx.IsAuthorized(utils.NodeAdminGetReservation, macAddr); err != nil {
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func (db *NodeIDReservationsDB) GetReservation(macAddr string, claimantID string
 // once a certificate is actually produced. The update is conditional on the
 // reservation existing, so it cannot resurrect a reservation that was removed
 // between initiate and verify.
-func (db *NodeIDReservationsDB) SetCAID(macAddr string, claimantID string, caID string) error {
+func (db *NodeIDReservationsDB) SetCAID(claimantID string, macAddr string, caID string) error {
 	if err := db.Ctx.IsAuthorized(utils.NodeAdminReserveID, macAddr); err != nil {
 		return err
 	}
