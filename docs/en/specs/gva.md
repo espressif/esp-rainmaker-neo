@@ -8,6 +8,14 @@ GVA is the Google Smart Home integration that allows users to control their Rain
 
 To enable voice control and Google Home app integration for RainMaker devices. Users link their RainMaker account with Google via OAuth against the ESP User OIDC identity provider and can then say things like "Hey Google, turn on the light" to control their devices.
 
+## Key design decisions
+
+1. **Google Home linking uses its own OIDC client, `rainmaker-neo-gva-client`, and asks for `offline_access`, for the reasons in [alexa.md](alexa.md#key-design-decisions).**
+2. **A `gva` row in `rmng-user-endpoints`, written at the first `SYNC` and deleted at `DISCONNECT`, marks linked users, because Google offers no link or unlink callback.**
+3. **Report State authenticates with one service-account JWT, because Google identifies the linked account from `agentUserId` in the body.**
+4. **Report State sends only the devices whose params changed, plus every device of the node when it goes online or offline, because Google expects deltas and an online change affects every device on the node.**
+5. **Report State has its own service account, because the Firebase Admin SDK default account cannot write to the Home Graph.**
+
 ## Pre-requisites
 
 - User is registered and authenticated

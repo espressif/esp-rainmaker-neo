@@ -28,6 +28,12 @@ Applied at deploy time by a CDK custom resource calling
 }
 ```
 
+## Key design decisions
+
+1. **Online status uses the `iparams` shadow rather than connectivity indexing, because its `online` field turns true only when the node accepts commands, which can be later than its MQTT connect.**
+2. **Online status and its filter read only the `iparams` shadow's `online` field, and `connectivity.timestamp` only fills Last seen when the shadow has none, so turning connectivity indexing on changes no online status.**
+3. **Only `type`, `model` and `fw_version` are custom fields, because AWS allows at most 5 and these bounded identity fields gain most from value suggestions.**
+
 ## Online Status: Two Approaches
 
 | Approach                          | Source                                                                    | Reliability                                  | Currently                                              |
@@ -37,7 +43,7 @@ Applied at deploy time by a CDK custom resource calling
 
 **Design decision:** Connectivity indexing was intentionally not enabled. The shadow-based approach was chosen because it indicates not just that the MQTT connection is alive, but that the node has completed initialization and is ready to accept to-node messages. A node can be "connected" at the MQTT level but not yet ready (e.g. still fetching group info, setting up shadows).
 
-**Dashboard implementation:** Prefers `connectivity` data when available (future-proof), falls back to iparams shadow. No code changes needed when connectivity indexing is enabled.
+**Dashboard implementation:** Online status and its filter read only the iparams shadow's `online` field; `connectivity.timestamp` only fills Last seen when the shadow has none. Using connectivity indexing for online status needs a dashboard change.
 
 ## Shadow Access by Actor
 

@@ -67,6 +67,16 @@ flowchart LR
     RC --> Reset
 ```
 
+### Key design decisions
+
+1. **IoT Rules republish child traffic under `rainmaker/bridges/<parent>/children/...`, because MQTT filters allow only `+` and `#`, so each child would need its own subscribe, and AWS IoT allows 50 subscriptions per connection by default.**
+2. **Children are named `<parent>--<suffix>`, so pure SQL finds the parent; a bridge or direct device name and a child suffix never contain `--`.**
+3. **Child shadow writes use the stock shadow topics, because one policy statement on `$aws/things/${iot:Connection.Thing.ThingName}--*/shadow/...` covers every child's shadow.**
+4. **Child shadow updates expect no response, because subscribing per child to `/update/accepted` and `/update/rejected` on each of its shadows would soon pass AWS IoT's 50 subscriptions per connection.**
+5. **A bridge's role is a DynamoDB attribute, not a thing attribute, because nothing queries device classes through Fleet Indexing and things allow three attributes without a thing type.**
+6. **The bridge policy lists each child publish topic, because a trailing `/*` would also match `jobs`, `streams` and any future topic.**
+7. **The node-left-group and node-roles-changed cascades are asynchronous Lambdas, because a bridge's child count is unbounded.**
+
 ## 2. Background
 
 | Existing model | Detail |

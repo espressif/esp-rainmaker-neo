@@ -12,6 +12,13 @@ Schedules execute **on the device itself**, not in the cloud. This is the ESP Ra
 - A single API surface for clients to read/replace/clear schedules without talking MQTT directly.
 - A change-notification path: any edit is pushed to the device over MQTT so the on-device schedule set stays in sync with the cloud copy.
 
+## Key design decisions
+
+1. **The firmware stores schedules in NVS and runs them on its own clock, so they run even when the node has lost its cloud connection.**
+2. **The cloud renames the API's `schedules` key to the firmware's `Schedules` in both directions, so the API stays snake_case and the device contract is unchanged.**
+3. **After a `PUT` or `DELETE` the device receives the set the `UpdateItem` returned, so no read follows the write; a `DELETE` sends only the new `version`.**
+4. **Every `PUT` and `DELETE` sets `scheduleVer` to the current Unix time and sends it with the set, so firmware can spot a stale copy.**
+
 ## Architecture
 
 - **Schedule service** — the schedule-specific logic: key translation, storage, and the device push.
@@ -199,7 +206,7 @@ Clears the node's entire schedule set and notifies the device. There is no per-s
 1. Router verifies group access.
 2. The schedule service checks `node:deleteconfig` on `nodeId`.
 3. `REMOVE` the `schedule` column and `SET` a fresh `scheduleVer` in one `UpdateItem`.
-4. Push the (now empty) schedule set to the device.
+4. Push `getSchedDetails` with the new `version` and no `Schedules` to the device.
 
 **Response**:
 ```json

@@ -4,6 +4,12 @@ How an admin session is established, and what the IAM role behind it can do.
 [user_auth.md](../user_auth.md) is the authority for the identity model as a
 whole; this page covers the admin half of it.
 
+## Key design decisions
+
+1. **Cognito is called only after the admin chooses a code or a password, because for an `EMAIL_OTP`-only admin `InitiateAuth` itself mails a code.**
+2. **`sts:AssumeRole` is explicitly denied, so assuming a broader role cannot enlarge an admin's scope.**
+3. **`AdminDeviceUsersRole` holds no `dynamodb:*` action, so all table access passes through a Lambda API, where RBAC applies.**
+
 ## Identity providers
 
 ESP RainMaker Neo uses **two separate Cognito User Pools**:
@@ -15,7 +21,7 @@ ESP RainMaker Neo uses **two separate Cognito User Pools**:
 
 The `ESP-End-Users` Cognito pool exists, but end users do not present its tokens
 to ESP RainMaker Neo: it sits behind the ESP User issuer, which is what the Identity Pool
-trusts. An admin token and an end-user tofperefore differ in issuer, which is
+trusts. An admin token and an end-user token therefore differ in issuer, which is
 how `POST /v1/user/credentials` tells them apart.
 
 The admin pool declares two custom attributes: `custom:user_id`, which carries the
@@ -49,9 +55,8 @@ Nothing in the dashboard enrols MFA today.
 around 50 emails/day per pool. `selectOtp` (the `SELECT_CHALLENGE` step) is
 unauthenticated and sends one email per call, so anyone who knows one admin
 address can loop `USER_AUTH` → `SELECT_CHALLENGE` and exhaust that quota.
-Before this feature, exhausting it blocked only `/forgot-password`; now it also
-blocks sign-in outright for every admin whose *sole* factor is `EMAIL_OTP` — the
-`AdminTempPassword` break-glass output no longer exists to fall back on.
+Exhausting it blocks `/forgot-password`, and also blocks sign-in outright for every
+admin whose *sole* factor is `EMAIL_OTP`, with no break-glass password to fall back on.
 Mitigations, either of which closes the vector: configure an Amazon SES sending
 account for the pool (`EmailSendingAccount: DEVELOPER`, its own daily limits
 under SES rather than Cognito's default sender), or ensure at least one admin

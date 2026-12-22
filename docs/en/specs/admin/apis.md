@@ -1,5 +1,9 @@
 # Admin APIs
 
+## Key design decisions
+
+1. **Status queries see a bulk registration job before its ECS container starts, because the Lambda records `requested` at once.**
+
 ## Admin Lambda API Endpoints
 
 

@@ -33,6 +33,14 @@ from provisioning.
 - Cross-group control. A controller belongs to exactly one group, like any node.
 - Group-level write or admin — create, delete, share, edit membership. Read and control only.
 
+### Key design decisions
+
+1. **A controller's only root of trust is its MQTT X.509 certificate, so deactivating the certificate revokes the controller once its issued credentials expire, within an hour.**
+2. **The controller role admits only certificates carrying `rmng-controller-policy` and no access check reads the stored `roles`, which keeps who may act as a controller on the certificate.**
+3. **Each request reads the node's current group membership, so a controller moved to another group follows on its next request with the same credentials.**
+4. **Read-only access comes from the role's `execute-api` grant of `GET` on `/v1/groups/*`, because RBAC grants `node:*` on every node a group listing returns.**
+5. **The controller takes its group from the `from_cloud` group info it already receives for its group topics, so `group_id` is not a bootstrap input.**
+
 ## 2. Background
 
 ### 2.1 Two planes

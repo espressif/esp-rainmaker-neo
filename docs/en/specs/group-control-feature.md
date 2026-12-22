@@ -17,6 +17,13 @@ name. A single broadcast carries an envelope keyed by device type
 (e.g., `esp.device.light`); each receiving node applies the payload only to
 its own devices whose type matches one of the top-level keys.
 
+### Key design decisions
+
+1. **Group control topics start with `nodes/groups/<groupID>/` and end in `control`, so a single IoT policy statement keeps groups isolated.**
+2. **One static device policy statement, keyed on the `group_id` Thing attribute, serves all groups, so policy size and count stay fixed as groups grow.**
+3. **Firmware, not policy, keeps devices to their own subgroups, because devices in one group are trusted alike and the device policy admits `subgroups/+/control`; the session policy guards the user-facing boundary.**
+4. **Devices ask for membership on `rainmaker/nodes/<nodeID>/to_cloud`, which needs no shadow name, so a device that missed a membership change can recover.**
+
 ---
 
 ## 2. Background
@@ -533,13 +540,12 @@ device cannot subscribe to another device's unicast topic.
 All devices in the same group share the same `group_id` attribute value. The
 third policy statement therefore grants all of them subscribe permission to
 `nodes/groups/<groupID>/*control`, which encompasses all subgroup control
-topics within that group. A device could in principle subscribe to a sibling
-subgroup's control topic.
+topics within that group. A device can subscribe to a sibling subgroup's
+control topic without knowing its ID: a `subgroups/+/control` filter matches
+the policy, and bridges subscribe this way.
 
 **This is accepted by design** for the following reasons:
 
-- Subgroup IDs are randomly generated and not discoverable by sibling devices
-  through any platform mechanism.
 - All devices in the same group are in the same physical deployment (e.g., one
   home) and are within the same trust boundary.
 - Exploiting this requires firmware modification, which implies physical access

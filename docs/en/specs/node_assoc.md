@@ -8,6 +8,16 @@ Node association is the process of associating a node to a home/group and establ
 
 Node association establishes ownership of a node by a user, where both are already registered with the backend. Once ownership is established, the client can send Wi-Fi credentials to the node so it can join the network.
 
+## Key design decisions
+
+1. **A RainMaker node signs the challenge with its registered key over a local link, which proves the node is registered and the user is near it; a pure Matter node proves only proximity, by returning the challenge as its CSR nonce.**
+2. **An association request is single-use and lasts 5 minutes: a failed `challenge_response` signature deletes it to stop brute force, a Matter verify moves it to `verified` so it issues one NOC, and it is deleted once the node is added to stop replay.**
+3. **Associating a node to the group it is already in succeeds and keeps its subgroups, shadows and data, so a Wi-Fi reconfiguration loses nothing; only a changed transport or role is rewritten on its row.**
+4. **RBAC derives node access from group membership on each request, so leaving the group ends access with no grant to revoke.**
+5. **Association always targets a group, because subgroups are a scoping layer assigned afterwards.**
+6. **`challenge_response` also adds a RainMaker node to a Matter-capable group without a NOC, because it verifies the node by its registered AWS IoT certificate.**
+7. **`rmng-nodes.config` is never deleted, because it is intrinsic to the node: a node publishes it again on boot, and for a plugin node the app uploads it at setup.**
+
 ## Pre-requisites
 
 - User is registered and authenticated

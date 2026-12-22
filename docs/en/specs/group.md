@@ -8,6 +8,18 @@ Group is a logical collection of nodes and subgroups. It is the base context for
 
 Groups simplify user access control: what nodes a user can reach is scoped by the group or subgroup they have access to.
 
+## Key design decisions
+
+1. **An empty `sub_entity_ids` list grants the whole group, so a `subentity` grant without a subgroup is refused at write time.**
+2. **Matter roles travel as CAT tags in the NOC, so adding a member issues a NOC instead of changing every device.**
+3. **Only members with primary access get a device NOC, because a NOC places a new identity in the group's Matter fabric and needs the same permission as adding a node.**
+4. **Removing a member rotates a CAT version, but only device ACL rewrites revoke, because devices accept any NOC at or above their ACL entry's version.**
+5. **Invitees are named by user name, because the owner knows them by their sign-in, not by an opaque UUID.**
+6. **A share to a nonexistent username gets a decoy request and the usual `201`, so sharing cannot probe whether an account exists.**
+7. **QR-code invites are single-use because the code is the credential, and last 7 days because a QR code lives offline.**
+8. **Unshare uses a user ID, because a path segment is recorded in logs and browser history, where a user ID exposes nothing.**
+9. **Unsharing or removing a node from a subgroup deletes no node data, because that data does not record which user created it.**
+
 ## Pre-requisites
 
 - User is registered and authenticated

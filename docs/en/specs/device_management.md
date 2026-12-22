@@ -12,11 +12,15 @@ Two things consume it:
   what makes the admin dashboard's node search and filtering possible. See
   [Fleet Indexing](admin/fleet-indexing.md).
 - **An IoT topic rule** (`iparams_index_rule`) mirrors every accepted shadow
-  document into DynamoDB, so the tags can be read back through the REST API
-  without a shadow read per node.
+  document into the `rmng-node-init-params` DynamoDB table. The REST API still
+  reads tags from the shadow; no code reads the table.
 
 This page documents that shadow: who writes which part of it, how the mirror
 rule works, and the exact document shape it produces.
+
+## Key design decisions
+
+1. **Tags are read from the `iparams` shadow and node search goes through fleet indexing; `iparams_index_rule` also copies each accepted document into `rmng-node-init-params`, which no code reads.**
 
 ## Who writes what
 

@@ -10,6 +10,11 @@ Devices should not know about APNS, GCM, OAuth bearer tokens, or which user has 
 
 This also lets us add new delivery channels (e.g. SMS, email, a new voice assistant) without touching device firmware or the dispatcher — a new channel is just a new entry in the service registry.
 
+## Key design decisions
+
+1. **The dispatcher drops a device-originated event unless its topic or shadow name carries exactly the node's group and subgroups, so a device cannot target another group.**
+2. **A failing service is logged without stopping the dispatch loop, so one channel cannot block the rest.**
+
 ## Pre-requisites
 
 - Node is registered and bound to a group/subgroup.
@@ -155,9 +160,10 @@ Every delivery channel a user has registered is one *endpoint*. An endpoint is t
 
 | Integration | What "multi" means                                                              | endpoint_id                                                                                                                                                                  |
 | ----------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Alexa       | Multiple Amazon accounts the same user has linked (rare — most users link once) | Amazon user ID from LWA `/user/profile`                                                                                                                                      |
+| Alexa       | None: re-linking overwrites the user's one row                                  | The `integration_id` doubles as the `endpoint_id`, so a user has one Alexa row and the previously linked Alexa app stops receiving updates.                                   |
 | APNS / GCM  | Multiple devices the same user installs the app on                              | SNS Endpoint ARN (per device token)                                                                                                                                          |
 | GVA         | Multiple Google accounts the same user has linked (also rare)                   | The `integration_id` doubles as the `endpoint_id` today, which implicitly caps a user at one linked Google account. Lifting the cap needs the Google user id captured at link time. |
+| SmartThings | Multiple SmartThings installations, each with its own state-callback URL       | The state-callback URL SmartThings sends at grant time                                                                                                                       |
 | Webhook     | Multiple webhook subscriptions per user                                         | The `integration_id` doubles as the `endpoint_id` today, so there is one row per user per webhook channel. User-supplied URLs would key on the URL or a generated subscription id instead. |
 
 ## Multiple integrations per type
