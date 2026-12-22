@@ -3,6 +3,80 @@
 All notable changes to the ESP RainMaker Neo cloud backend are documented here.
 
 
+## [0.10.0] (2026-12-22)
+
+### Before you upgrade
+
+- **If you run your own deployment**
+  - Assisted claiming quota: a claiming config saved without `max_nodes_per_claimant`, or with 0, used the default of 20; now 0 blocks every new claim. After upgrading, save the whole config again; an omitted quota is now stored as 20.
+  - Claiming config API: `POST /v1/admin/claiming/config` is now `PUT`, and `max_nodes_per_claimant` must be 0–10000.
+- **If you build your own phone app, for any deployment including RainMaker Neo Public**
+  - Shadow writes: a user's MQTT credentials can no longer publish to a node's AWS IoT Core shadow `update` or `delete` topics. Send control messages on the node's control topic.
+  - HTTP status code change:
+    - sender rejecting their own sharing request: 200 → 400
+    - `GET` and `DELETE /v1/groups/{groupId}/nodes/{nodeId}/timeseries`: 200 → 404. Read `timeseries/raw`, `timeseries/latest` or `timeseries/aggregates` instead.
+    - storage failure while checking group access (update, delete, share, unshare, list or withdraw sharing requests): 403 → 500
+- **If you build your own firmware**
+  - Batch time-series: send `t` in Unix milliseconds, as the single-point topic and our firmware already do. The spec used to say seconds, and points sent in seconds landed in 1970 aggregate windows.
+
+### Added
+
+- **User identity**
+  - Tokens and userinfo carry `email_verified` and `phone_number_verified` (OpenID Connect), so a service that accepts only verified emails can sign users in with ESP User.
+  - OAuth client `rainmaker-neo-home-web-client` for the Home web app, since a native client cannot redirect to https.
+- **Node identity**
+  - **Amazon Sidewalk**: Amazon's low-bandwidth shared network. A device with no Wi-Fi sends to the cloud through any nearby Amazon Echo or Ring device (US, Canada and Mexico only).
+    - Claiming: `POST /v1/sidewalk/claim`.
+    - Control and reporting: the cloud writes the device's params and sends them over the radio.
+    - Node setup: a group's primary user gets per-node `params` credentials from `POST /v1/groups/{groupId}/nodes/{nodeId}/assumed-roles`.
+  - **Per-user claim quota (`/v1/admin/claiming/quota-overrides`)**: an admin raises or lowers one user's assisted claiming quota. The admin dashboard enables assisted claiming, shows the default quota and manages these overrides.
+- **User node management**
+  - **Withdraw a sharing request (`DELETE /v1/groups/{groupId}/sharing-requests/{requestId}`)**: any primary user of the group takes back a pending named, QR-code or subgroup invite, whoever sent it.
+- **Node data**
+  - Raw time-series points expire after the `d` days the node sends with them (1–65535), so raw storage stops growing; aggregates are kept. Points without `d` are kept as before.
+- **User messaging**
+  - Push notifications when a node goes offline (`node_disconnected`) or comes back online (`node_connected`), category `node_connectivity`. Not sent for a bridge's child nodes.
+
+### Changed
+
+- **Node identity**
+  - Claim and admin node registration take `services` (`s3`, `kvs`) and `roles` (`bridge`, `controller`) as separate lists.
+- **User node management**
+  - `GET /v1/groups` node details carry `cloud_transport`, `transports`, `roles` and `transport_details`.
+
+### Fixed
+
+- **Node identity**
+  - Assisted claiming: the claiming config showed a CA that no longer matched its key as working. It now reports `ca_matches_key`.
+- **Node data**
+  - Any user who could delete a node's config could also delete all of its time-series history through the API. Only removing or resetting a node deletes it now.
+  - **Time-series aggregates** were wrong when samples arrived late, out of order or twice:
+    - a late, lower cumulative reading counted as a meter reset
+    - an older sample replaced the aggregate's last value
+    - a late sample from an earlier hour overwrote that hour's aggregate
+    - a redelivered batch was counted twice
+- **Voice assistants (Alexa, Google Home, SmartThings)**
+  - **Google Home**: the configuration showed a redirect URI rebuilt from the project ID instead of the registered one, so account linking failed with no visible error.
+- **AI assistants (MCP)**
+  - ChatGPT could not connect since 0.9.0: ESP User refused its client registration, which prefers `private_key_jwt`. Now works.
+
+### Security
+
+- Updated dependencies with published security advisories: Go 1.26.12 (GO-2026-7049, GO-2026-7051, GO-2026-7052) and minimatch.
+
+### Deprecated
+
+- **Node identity**
+  - `capabilities` in claim and admin node registration: send `services` and `roles` instead.
+- **User node management**
+  - `capabilities` and `capability_details` in `GET /v1/groups` node details: read `transports` and `transport_details` instead.
+- **Node control**
+  - **Schedules, triggers and automations**: these APIs are deprecated and will be removed fully.
+    - APIs: `/v1/groups/{groupId}/nodes/{nodeId}/schedules`, `/v1/groups/{groupId}/nodes/{nodeId}/triggers`, `/v1/groups/{groupId}/service/automations` and `/v1/groups/{groupId}/service/automations/{automationId}`.
+    - Data: deletes every existing schedule, trigger and automation.
+    - Firmware and apps: need an update.
+
+
 ## [0.9.0] (2026-12-04)
 
 ### Before you upgrade
@@ -213,7 +287,8 @@ First tagged release!
 - **Deployment**
   - A fresh install can roll back the Alexa, Google Home and SmartThings stacks on a race condition. Fixed in 0.8.1 ([!894](https://gitlab.espressif.cn:6688/app-frameworks/esp-rainmaker-neo/-/merge_requests/894)).
 
-[Unreleased]: https://github.com/espressif/esp-rainmaker-neo/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/espressif/esp-rainmaker-neo/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/espressif/esp-rainmaker-neo/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/espressif/esp-rainmaker-neo/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/espressif/esp-rainmaker-neo/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/espressif/esp-rainmaker-neo/releases/tag/v0.8.0

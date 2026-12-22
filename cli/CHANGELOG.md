@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- `sharing withdraw <group_id> <request_id>` takes back a pending sharing request.
+- `sidewalk-sim <name>` simulates an Amazon Sidewalk device (`--init` creates one), and `app-sim sidewalk-prov <name>` provisions it into the selected group.
+- `admin claiming quota-overrides list | show | create | update | delete` manages one user's assisted claiming quota.
+
+### Changed
+
+- With no deployment outputs given or found, commands use RainMaker Neo Public's published outputs, so public installation works without a checkout.
+- `user <id> node camera-stream` reaches the first frame about 5 s sooner, by caching the KVS channel and node group lookups.
+
+### Fixed
+
+- `camera-stream --stats-only` always showed a bitrate of 0 Mbps and 0% loss. It now reads both from the video stream's statistics.
+- `app-sim automation add-trigger` wrote triggers in a format firmware rejects, so no automation ever ran. It now writes `"path": "<device>.<param>"` and accepts only the operators `eq`, `ne`, `gt`, `lt`, `ge` and `le`.
+- `app-sim automation add-trigger` on an existing automation dropped its status, description and `or` conditions. It now keeps them.
+- `app-sim automation delete` left the automation's triggers on its nodes. It now removes them from each node.
+- `device-sim` notifications and time-series data were dropped for a node in two or more subgroups, because the topic joined the subgroup IDs with `,`. It now joins them with `-`, as firmware does.
+
 ## 1.1.0
 
 - `admin clients` lists, shows, creates, updates and deletes ESP User's OAuth clients; `admin clients apply <file>` registers or replaces every client in a file and refuses unknown fields before writing anything. Secrets show only with `--secrets`.
