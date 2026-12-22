@@ -51,6 +51,7 @@ const NAMESPACE_OWNERS = {
   "push-notifications": "/home/settings/push-notifications",
   "post-deployment": "/home/settings/post-deployment",
   branding: "/home/settings/branding",
+  claiming: "/home/settings/claiming",
   "account-settings": "/home/account-settings",
 };
 

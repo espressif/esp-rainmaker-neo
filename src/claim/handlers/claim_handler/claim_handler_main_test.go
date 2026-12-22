@@ -13,11 +13,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
+	"regexp"
+	"sync"
+	"testing"
 	"time"
-
-	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/aws/aws-lambda-go/events"
 	. "github.com/onsi/ginkgo/v2"
@@ -26,15 +27,40 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/kmsutil"
 	"github.com/espressif/esp-rainmaker-neo/src/claim"
 	"github.com/espressif/esp-rainmaker-neo/src/claim/ca_bootstrap"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_id_reservation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/certissuer"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
+
+func TestClaimHandler(t *testing.T) {
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "Claim Handler Suite")
+}
+
+// storeClaimingConfig writes the claiming configuration to the mocked SSM, the
+// way the runtime reads its mode and quota (replacing the former env vars).
+// TestSetup clears the SSM parameter cache, so a store here is picked up by the
+// handler's cached read.
+func storeClaimingConfig(ctx context.Context, cfg ca_bootstrap.ClaimingConfig) {
+	Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, cfg)).To(BeNil())
+}
+
+// enabledConfig is the baseline "claiming on" configuration used by most specs.
+func enabledConfig() ca_bootstrap.ClaimingConfig {
+	return ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: claim.DefaultMaxNodesPerClaimant}
+}
+
+// A canonical RFC 4122 v4 UUID: lowercase hyphenated, version nibble 4 and
+// variant nibble 8/9/a/b.
+var nodeIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // makeCSR returns a PEM CSR for a fresh P-256 key, with a subject the handler
 // must ignore.
@@ -51,6 +77,337 @@ func makeCSR(commonName string) (string, *ecdsa.PrivateKey) {
 
 // originalBuildIssuer restores the real issuer after a spec supplied its own.
 var originalBuildIssuer = claim.BuildIssuer
+
+// seedReservation writes a reservation the way claim-initiate would, and returns its node ID.
+func seedReservation(callerID, mac string) string {
+	seedCtx := rmngctx.NewRmngContext(user.NewUser(callerID))
+	seedCtx.SetAllow(utils.NodeAdminReserveID, "*")
+	seedCtx.SetAllow(utils.NodeAdminGetReservation, "*")
+	claimKey, err := claim.VariantUserAuthenticated.NewClaimKey(mac, callerID)
+	Expect(err).To(BeNil())
+	nodeID, err := claim.GenerateNodeID()
+	Expect(err).To(BeNil())
+	Expect(node_id_reservation_db.NewNodeIDReservationsDB(seedCtx).CreateReservation(
+		node_id_reservation_db.ReservationEntry{ClaimantID: claimKey.ClaimantID, MacAddr: claimKey.MacAddr, NodeID: nodeID},
+	)).To(Succeed())
+	return nodeID
+}
+
+var _ = Describe("Claim Initiate", func() {
+	var ctx context.Context
+
+	const (
+		callerA   = "claim-caller-a"
+		callerB   = "claim-caller-b"
+		testMac   = "AA:BB:CC:DD:EE:FF"
+		otherMac  = "11:22:33:44:55:66"
+		adminUser = "claim-admin"
+	)
+
+	authProviderFor := func(userID string) string {
+		if userID == adminUser {
+			return ":CognitoSignIn:" + userID
+		}
+		return test_utils.OIDCAuthProvider(userID)
+	}
+
+	makeRequest := func(userID, body string) events.APIGatewayProxyRequest {
+		return events.APIGatewayProxyRequest{
+			HTTPMethod: http.MethodPost,
+			Resource:   claimInitiateResource,
+			Path:       "/v1/claim/initiate",
+			Body:       body,
+			RequestContext: events.APIGatewayProxyRequestContext{
+				Identity: events.APIGatewayRequestIdentity{
+					CognitoIdentityID: userID,
+					// Admin-pool callers carry a CognitoSignIn provider; ordinary
+					// claiming callers are federated end users, so they carry the OIDC one.
+					CognitoAuthenticationProvider: authProviderFor(userID),
+				},
+			},
+		}
+	}
+
+	macBody := func(mac string) string {
+		b, err := json.Marshal(map[string]string{"mac_addr": mac})
+		Expect(err).To(BeNil())
+		return string(b)
+	}
+
+	nodeIDFrom := func(resp events.APIGatewayProxyResponse) string {
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(resp.Body), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveKey("node_id"))
+		return parsed["node_id"].(string)
+	}
+
+	initiateFor := func(userID, mac string) events.APIGatewayProxyResponse {
+		resp, err := handleRequest(ctx, makeRequest(userID, macBody(mac)))
+		Expect(err).To(BeNil())
+		return resp
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		test_utils.TestSetup()
+		storeClaimingConfig(ctx, enabledConfig())
+		test_utils.SetupTestNonAdminUser(ctx, callerA, "caller-a@example.com")
+		test_utils.SetupTestNonAdminUser(ctx, callerB, "caller-b@example.com")
+		test_utils.SetupTestAdminUser(ctx, adminUser, "admin@example.com")
+	})
+
+	Describe("reservation", func() {
+		It("creates a reservation and returns 201 with only the node ID", func() {
+			resp := initiateFor(callerA, testMac)
+			Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
+
+			var parsed map[string]any
+			Expect(json.Unmarshal([]byte(resp.Body), &parsed)).To(Succeed())
+			Expect(nodeIDRe.MatchString(parsed["node_id"].(string))).To(BeTrue())
+			// The response must not echo request fields.
+			Expect(parsed).NotTo(HaveKey("mac_addr"))
+		})
+
+		It("is idempotent: a repeat returns 200 and the same node ID", func() {
+			first := initiateFor(callerA, testMac)
+			Expect(first.StatusCode).To(Equal(http.StatusCreated))
+
+			second := initiateFor(callerA, testMac)
+			Expect(second.StatusCode).To(Equal(http.StatusOK))
+			Expect(nodeIDFrom(second)).To(Equal(nodeIDFrom(first)))
+		})
+
+		// One device, however the caller spells its address, is one
+		// reservation — otherwise the same hardware burns several node IDs,
+		// certificates, and quota slots.
+		It("treats every spelling of one MAC as the same reservation", func() {
+			canonical := nodeIDFrom(initiateFor(callerA, "AA:BB:CC:DD:EE:FF"))
+
+			for _, form := range []string{"aa:bb:cc:dd:ee:ff", "AA-BB-CC-DD-EE-FF", "aabbccddeeff", "AABB.CCDD.EEFF"} {
+				resp := initiateFor(callerA, form)
+				Expect(resp.StatusCode).To(Equal(http.StatusOK), "form %q should hit the existing reservation", form)
+				Expect(nodeIDFrom(resp)).To(Equal(canonical), "form %q diverged", form)
+			}
+		})
+
+		It("gives distinct MACs distinct node IDs", func() {
+			a := nodeIDFrom(initiateFor(callerA, testMac))
+			b := nodeIDFrom(initiateFor(callerA, otherMac))
+			Expect(a).NotTo(Equal(b))
+		})
+
+		It("mints a valid UUID node ID", func() {
+			id := nodeIDFrom(initiateFor(callerA, testMac))
+			Expect(nodeIDRe.MatchString(id)).To(BeTrue(), "bad node id %q", id)
+		})
+	})
+
+	Describe("caller isolation", func() {
+		// Without this, a second caller claiming the same MAC would resolve to
+		// the first caller's node ID, and their later verify would replace the
+		// certificate on a device already in service.
+		It("gives different callers different node IDs for the same MAC", func() {
+			a := initiateFor(callerA, testMac)
+			Expect(a.StatusCode).To(Equal(http.StatusCreated))
+
+			b := initiateFor(callerB, testMac)
+			Expect(b.StatusCode).To(Equal(http.StatusCreated), "second caller must get its own reservation")
+			Expect(nodeIDFrom(b)).NotTo(Equal(nodeIDFrom(a)))
+		})
+
+		It("does not let one caller's repeat disturb another's reservation", func() {
+			a := nodeIDFrom(initiateFor(callerA, testMac))
+			_ = initiateFor(callerB, testMac)
+
+			again := initiateFor(callerA, testMac)
+			Expect(again.StatusCode).To(Equal(http.StatusOK))
+			Expect(nodeIDFrom(again)).To(Equal(a))
+		})
+	})
+
+	Describe("quota", func() {
+		It("rejects a new reservation past the limit with 403", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 3})
+
+			for i := 0; i < 3; i++ {
+				resp := initiateFor(callerA, fmt.Sprintf("AA:BB:CC:DD:EE:%02X", i))
+				Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
+			}
+
+			resp := initiateFor(callerA, "AA:BB:CC:DD:EE:FF")
+			Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+			Expect(resp.Body).To(ContainSubstring("quota"))
+		})
+
+		It("still honours a repeat claim for an already-reserved device at the limit", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 2})
+			first := initiateFor(callerA, "AA:BB:CC:DD:EE:00")
+			Expect(first.StatusCode).To(Equal(http.StatusCreated))
+			Expect(initiateFor(callerA, "AA:BB:CC:DD:EE:01").StatusCode).To(Equal(http.StatusCreated))
+
+			repeat := initiateFor(callerA, "AA:BB:CC:DD:EE:00")
+			Expect(repeat.StatusCode).To(Equal(http.StatusOK))
+			Expect(nodeIDFrom(repeat)).To(Equal(nodeIDFrom(first)))
+		})
+
+		It("counts quota per caller, not globally", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})
+			Expect(initiateFor(callerA, testMac).StatusCode).To(Equal(http.StatusCreated))
+			Expect(initiateFor(callerA, otherMac).StatusCode).To(Equal(http.StatusForbidden))
+			// A different caller is unaffected by A exhausting its quota.
+			Expect(initiateFor(callerB, otherMac).StatusCode).To(Equal(http.StatusCreated))
+		})
+
+		Context("with a per-claimant override", func() {
+			setOverride := func(claimantID string, maxNodes int) {
+				adminCtx := rmngctx.NewRmngContext(user.NewUser(adminUser))
+				adminCtx.SetAllow(utils.NodeAdminWriteClaimantQuota, claimantID)
+				_, err := claimant_quota_db.NewClaimantQuotasDB(adminCtx).CreateClaimantQuota(claimantID, maxNodes)
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			It("lets the claimant past the configured quota up to the override, and names it in the 403", func() {
+				storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})
+				setOverride(callerA, 3)
+
+				for i := 0; i < 3; i++ {
+					resp := initiateFor(callerA, fmt.Sprintf("AA:BB:CC:DD:EE:%02X", i))
+					Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
+				}
+
+				resp := initiateFor(callerA, "AA:BB:CC:DD:EE:FF")
+				Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+				Expect(resp.Body).To(ContainSubstring("max 3"))
+			})
+
+			It("holds the claimant below the configured quota when the override is lower", func() {
+				setOverride(callerA, 1)
+				Expect(initiateFor(callerA, testMac).StatusCode).To(Equal(http.StatusCreated))
+
+				resp := initiateFor(callerA, otherMac)
+				Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+				Expect(resp.Body).To(ContainSubstring("max 1"))
+			})
+
+			It("blocks every new claim at zero but still honours a repeat claim", func() {
+				first := initiateFor(callerA, testMac)
+				Expect(first.StatusCode).To(Equal(http.StatusCreated))
+				setOverride(callerA, 0)
+
+				repeat := initiateFor(callerA, testMac)
+				Expect(repeat.StatusCode).To(Equal(http.StatusOK))
+				Expect(nodeIDFrom(repeat)).To(Equal(nodeIDFrom(first)))
+
+				resp := initiateFor(callerA, otherMac)
+				Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+				Expect(resp.Body).To(ContainSubstring("max 0"))
+			})
+
+			It("leaves other claimants on the configured quota", func() {
+				storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})
+				setOverride(callerA, 0)
+
+				Expect(initiateFor(callerB, testMac).StatusCode).To(Equal(http.StatusCreated))
+				Expect(initiateFor(callerB, otherMac).StatusCode).To(Equal(http.StatusForbidden))
+			})
+		})
+	})
+
+	Describe("concurrency", func() {
+		// Both callers asked the same question and must get the same answer:
+		// the conditional create means one request loses the race, and it has
+		// to return the winner's node ID rather than an error.
+		It("converges on one reservation under concurrent claims", func() {
+			const parallel = 8
+			var wg sync.WaitGroup
+			results := make([]events.APIGatewayProxyResponse, parallel)
+
+			for i := 0; i < parallel; i++ {
+				wg.Add(1)
+				go func(idx int) {
+					defer GinkgoRecover()
+					defer wg.Done()
+					resp, err := handleRequest(ctx, makeRequest(callerA, macBody(testMac)))
+					Expect(err).To(BeNil())
+					results[idx] = resp
+				}(i)
+			}
+			wg.Wait()
+
+			created := 0
+			ids := map[string]bool{}
+			for _, r := range results {
+				Expect(r.StatusCode).To(BeElementOf(http.StatusCreated, http.StatusOK), r.Body)
+				if r.StatusCode == http.StatusCreated {
+					created++
+				}
+				ids[nodeIDFrom(r)] = true
+			}
+			Expect(ids).To(HaveLen(1), "all concurrent claims must agree on one node ID")
+			Expect(created).To(Equal(1), "exactly one request should have created the reservation")
+		})
+	})
+
+	Describe("request validation", func() {
+		DescribeTable("rejects a bad body with 400",
+			func(body string) {
+				resp, err := handleRequest(ctx, makeRequest(callerA, body))
+				Expect(err).To(BeNil())
+				Expect(resp.StatusCode).To(Equal(http.StatusBadRequest), resp.Body)
+			},
+			Entry("missing mac_addr", "{}"),
+			Entry("empty mac_addr", macBody("")),
+			Entry("whitespace mac_addr", macBody("   ")),
+			Entry("malformed JSON", "{not-json"),
+			Entry("too short", macBody("AABBCCDDEE")),
+			Entry("non-hex", macBody("GG:BB:CC:DD:EE:FF")),
+		)
+
+		It("rejects a non-POST method with 405", func() {
+			req := makeRequest(callerA, macBody(testMac))
+			req.HTTPMethod = http.MethodGet
+			resp, err := handleRequest(ctx, req)
+			Expect(err).To(BeNil())
+			Expect(resp.StatusCode).To(Equal(http.StatusMethodNotAllowed))
+		})
+
+		It("rejects an unauthenticated caller with 401", func() {
+			resp, err := handleRequest(ctx, makeRequest("", macBody(testMac)))
+			Expect(err).To(BeNil())
+			Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
+		})
+	})
+
+	Describe("deployment gating", func() {
+		It("returns 404 when claiming is disabled", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{})
+			resp, err := handleRequest(ctx, makeRequest(callerA, macBody(testMac)))
+			Expect(err).To(BeNil())
+			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("returns 404 for an unrecognized variant rather than guessing", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "nonsense"})
+			resp, err := handleRequest(ctx, makeRequest(callerA, macBody(testMac)))
+			Expect(err).To(BeNil())
+			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		It("returns 404 for a recognized but unimplemented variant set outside the admin API", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "device_attested"})
+			resp, err := handleRequest(ctx, makeRequest(callerA, macBody(testMac)))
+			Expect(err).To(BeNil())
+			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+		})
+
+		// Claiming is open to any authenticated caller; an admin is not a
+		// special case here, and gets a reservation like anyone else.
+		It("serves an admin caller the same way", func() {
+			resp := initiateFor(adminUser, testMac)
+			Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
+		})
+	})
+})
 
 var _ = Describe("Claim Verify", func() {
 	var (
@@ -85,21 +442,6 @@ var _ = Describe("Claim Verify", func() {
 				},
 			},
 		}
-	}
-
-	// reserve seeds a reservation the way claim-initiate would.
-	reserve := func(callerID, mac string) string {
-		seedCtx := rmngctx.NewRmngContext(user.NewUser(callerID))
-		seedCtx.SetAllow(utils.NodeAdminReserveID, "*")
-		seedCtx.SetAllow(utils.NodeAdminGetReservation, "*")
-		key, err := claim.NewKey(claim.VariantUserAuthenticated, mac, callerID)
-		Expect(err).To(BeNil())
-		id, err := claim.GenerateNodeID()
-		Expect(err).To(BeNil())
-		Expect(node_id_reservation_db.NewNodeIDReservationsDB(seedCtx).CreateReservation(
-			node_id_reservation_db.ReservationEntry{MacAddr: key.MacAddr, ClaimantID: key.ClaimantID, NodeID: id},
-		)).To(Succeed())
-		return id
 	}
 
 	verifyFor := func(callerID, mac string, extra ...map[string]interface{}) events.APIGatewayProxyResponse {
@@ -157,7 +499,7 @@ var _ = Describe("Claim Verify", func() {
 			return issuer, caID, nil
 		}
 
-		nodeID = reserve(callerA, testMac)
+		nodeID = seedReservation(callerA, testMac)
 	})
 
 	AfterEach(func() {
@@ -229,10 +571,10 @@ var _ = Describe("Claim Verify", func() {
 
 			readCtx := rmngctx.NewRmngContext(user.NewUser(callerA))
 			readCtx.SetAllow(utils.NodeAdminGetReservation, "*")
-			key, err := claim.NewKey(claim.VariantUserAuthenticated, testMac, callerA)
+			claimKey, err := claim.VariantUserAuthenticated.NewClaimKey(testMac, callerA)
 			Expect(err).To(BeNil())
 			entry, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).
-				GetReservation(key.MacAddr, key.ClaimantID)
+				GetReservation(claimKey.ClaimantID, claimKey.MacAddr)
 			Expect(err).To(BeNil())
 			Expect(entry.CAID).To(Equal(caID))
 		})
@@ -533,6 +875,13 @@ var _ = Describe("Claim Verify", func() {
 			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
 		})
 
+		It("returns 404 for a recognized but unimplemented variant set outside the admin API", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "device_attested"})
+			resp := verifyFor(callerA, testMac)
+			Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+			Expect(iotMock.Certificates).To(BeEmpty())
+		})
+
 		It("rejects a non-POST method with 405", func() {
 			csr, _ := makeCSR("x")
 			req := makeRequest(callerA, map[string]interface{}{"mac_addr": testMac, "csr": csr})
@@ -541,5 +890,114 @@ var _ = Describe("Claim Verify", func() {
 			Expect(err).To(BeNil())
 			Expect(resp.StatusCode).To(Equal(http.StatusMethodNotAllowed))
 		})
+	})
+})
+
+// A device onboarded by assisted claiming must be able to come up as a controller: the claim request carries capabilities straight through to the shared registration path, so the certificate gets rmng-controller-policy and the node_details row records what core attached it for. Re-claim after a factory erase is the ordinary path here, not a rare correction, so it has to hold there too.
+var _ = Describe("Claim Verify - capabilities", func() {
+	const (
+		caller  = "capability-caller"
+		testMac = "AA:BB:CC:DD:EE:01"
+		kmsKey  = "arn:aws:kms:us-east-1:111122223333:key/claiming-ca"
+		caID    = "claiming-ca-1"
+	)
+
+	var (
+		ctx     context.Context
+		iotMock *mock.IoTClientMock
+		nodeID  string
+	)
+
+	claimWith := func(capabilities []string) events.APIGatewayProxyResponse {
+		csr, _ := makeCSR("ignored-subject")
+		body := map[string]interface{}{"mac_addr": testMac, "csr": csr}
+		if capabilities != nil {
+			body["capabilities"] = capabilities
+		}
+		b, err := json.Marshal(body)
+		Expect(err).To(BeNil())
+		resp, err := handleRequest(ctx, events.APIGatewayProxyRequest{
+			HTTPMethod: http.MethodPost,
+			Resource:   claimVerifyResource,
+			Path:       "/v1/claim/verify",
+			Body:       string(b),
+			RequestContext: events.APIGatewayProxyRequestContext{
+				Identity: events.APIGatewayRequestIdentity{
+					CognitoIdentityID:             caller,
+					CognitoAuthenticationProvider: test_utils.OIDCAuthProvider(caller),
+				},
+			},
+		})
+		Expect(err).To(BeNil())
+		return resp
+	}
+
+	attachedPolicies := func(resp events.APIGatewayProxyResponse) []string {
+		var parsed ClaimVerifyResponse
+		Expect(json.Unmarshal([]byte(resp.Body), &parsed)).To(Succeed())
+		cert, _, found := iotMock.FindCertificateByPEMDirect(parsed.Certificate)
+		Expect(found).To(BeTrue(), "issued certificate was never registered with IoT")
+		return iotMock.GetAttachedPolicies(cert.Arn)
+	}
+
+	storedRoles := func() []string {
+		readCtx := rmngctx.NewRmngContext(user.NewUser("reader"))
+		readCtx.SetAllow(utils.NodeGet, "*")
+		roles, err := node_details_db.NewNodeDetailsDB(readCtx).GetRoles(nodeID)
+		Expect(err).To(BeNil())
+		return roles
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		test_utils.TestSetup()
+		iotMock = awscommon.GetIoTClient().(*mock.IoTClientMock)
+
+		storeClaimingConfig(ctx, enabledConfig())
+		test_utils.SetupTestNonAdminUser(ctx, caller, "capability@example.com")
+
+		kmsMock := mock.NewMockKMS()
+		kmsMock.AddKey(kmsKey)
+		awscommon.SetKMSClient(kmsMock)
+		kmsutil.ResetPublicKeyCache()
+
+		signer, err := kmsutil.NewSigner(ctx, kmsKey)
+		Expect(err).To(BeNil())
+		caPEM, err := certissuer.NewSelfSignedCA("RMNG Claiming CA", certissuer.Subject{}, signer, 20*365*24*time.Hour)
+		Expect(err).To(BeNil())
+		issuer, err := certissuer.NewSigningIssuer(caPEM, signer)
+		Expect(err).To(BeNil())
+		claim.BuildIssuer = func(context.Context) (certissuer.Issuer, string, error) {
+			return issuer, caID, nil
+		}
+
+		nodeID = seedReservation(caller, testMac)
+	})
+
+	It("registers a claimed controller with its policy and recorded role", func() {
+		resp := claimWith([]string{"controller"})
+		Expect(resp.StatusCode).To(Equal(http.StatusCreated))
+
+		Expect(attachedPolicies(resp)).To(ContainElement("rmng-controller-policy"))
+		Expect(storedRoles()).To(ConsistOf("controller"))
+	})
+
+	It("keeps the controller role across a re-claim", func() {
+		Expect(claimWith([]string{"controller"}).StatusCode).To(Equal(http.StatusCreated))
+
+		// A factory erase sends the device back through claim with a fresh CSR; the replacement cert must come back with the same policy and the row must still say controller.
+		resp := claimWith([]string{"controller"})
+		Expect(resp.StatusCode).To(Equal(http.StatusCreated))
+
+		Expect(attachedPolicies(resp)).To(ContainElement("rmng-controller-policy"))
+		Expect(storedRoles()).To(ConsistOf("controller"))
+	})
+
+	It("does not make a plain claimed node a controller", func() {
+		resp := claimWith(nil)
+		Expect(resp.StatusCode).To(Equal(http.StatusCreated))
+
+		Expect(attachedPolicies(resp)).ToNot(ContainElement("rmng-controller-policy"))
+		Expect(storedRoles()).To(BeEmpty())
 	})
 })

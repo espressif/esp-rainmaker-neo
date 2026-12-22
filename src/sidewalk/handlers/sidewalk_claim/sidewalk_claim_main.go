@@ -96,7 +96,7 @@ type ClaimResponse struct {
 
 func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
 	// Fail closed when claiming is off, as the Wi-Fi claim does. A Sidewalk claim is always user-authenticated.
-	if request.Resource != claimResource || claim.CurrentVariant(ctx) != claim.VariantUserAuthenticated {
+	if request.Resource != claimResource || claim.LoadActiveClaimVariant(ctx) != claim.VariantUserAuthenticated {
 		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("Not found")), nil
 	}
 	if request.HTTPMethod != http.MethodPost {
@@ -104,7 +104,7 @@ func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 	}
 
 	// The caller dimension is what bounds minting: a wireless device is minted against the caller's own claiming allowance, and two callers claiming one MAC get two node ids.
-	rctx, callerID, status := claim.ResolveCaller(ctx, request, claim.VariantUserAuthenticated)
+	rctx, callerID, status := claim.ResolveCaller(ctx, request)
 	if status != 0 {
 		return utils.APIGwRespJSON(status, utils.NewAPIStatus("Unauthorized")), nil
 	}
@@ -123,7 +123,7 @@ func claimDevice(rctx *rmngctx.RmngContext, callerID string, request events.APIG
 	if err := rmngrequest.ExtractRequestStruct(request, &req); err != nil {
 		return nil, rmerror.NewRMError(err, "invalid claim request").WithClientStatus(http.StatusBadRequest, "mac_addr is required")
 	}
-	key, err := claim.NewKey(claim.VariantUserAuthenticated, req.MacAddr, callerID)
+	key, err := claim.VariantUserAuthenticated.NewClaimKey(req.MacAddr, callerID)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "invalid mac_addr").WithClientStatus(http.StatusBadRequest, "mac_addr must be 12 or 16 hexadecimal characters")
 	}
@@ -161,7 +161,7 @@ func newMinter(rctx *rmngctx.RmngContext) (*minter, error) {
 // minter carries one claim's fixed inputs through the reservation, the device and its certificate.
 type minter struct {
 	rctx        *rmngctx.RmngContext
-	key         claim.Key
+	key         claim.ClaimKey
 	nodeID      string                       // the caller's reserved node; empty until reserved
 	details     *node_details_db.NodeDetails // the record retireOtherType judged; nil when there is none
 	profileID   string
@@ -173,7 +173,7 @@ type minter struct {
 }
 
 // claim checks the deployment, reserves and types the node, then reuses the device the record names or mints one.
-func (m *minter) claim(key claim.Key) (*ClaimResponse, error) {
+func (m *minter) claim(key claim.ClaimKey) (*ClaimResponse, error) {
 	// Ahead of the reservation, so a misconfigured deployment changes nothing and spends none of the caller's quota.
 	reads := []func() error{
 		func() error { _, err := m.deviceProfile(); return err },
@@ -210,11 +210,11 @@ func (m *minter) claim(key claim.Key) (*ClaimResponse, error) {
 }
 
 // reserve gets or creates the caller's node id for the MAC, spending quota only on a new one.
-func (m *minter) reserve(key claim.Key) error {
-	nodeID, _, err := claim.Reserve(m.rctx, claim.VariantUserAuthenticated, key)
-	if errors.Is(err, claim.ErrQuotaExceeded) {
-		limit, _ := claim.Quota(m.rctx.Context, claim.VariantUserAuthenticated)
-		return rmerror.NewRMError(err, "no claiming allowance left").WithClientStatus(http.StatusForbidden, fmt.Sprintf("node quota reached (max %d)", limit))
+func (m *minter) reserve(key claim.ClaimKey) error {
+	nodeID, _, err := claim.ReserveNodeID(m.rctx, claim.VariantUserAuthenticated, key)
+	var exceeded claim.QuotaExceededError
+	if errors.As(err, &exceeded) {
+		return rmerror.NewRMError(err, "no claiming allowance left").WithClientStatus(http.StatusForbidden, fmt.Sprintf("node quota reached (max %d)", exceeded.Max))
 	}
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to reserve node id")

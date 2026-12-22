@@ -57,3 +57,6 @@ export * from './post-deployment'
 
 // Branding domain
 export * from './branding'
+
+// Assisted-claiming domain
+export * from './claiming'

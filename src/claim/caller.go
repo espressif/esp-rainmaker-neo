@@ -11,19 +11,13 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
 
-// ResolveCaller returns the request context and the caller's ID; a non-zero status means the request is rejected with it. The caller is part of the claim key, so one caller's claim never replaces the certificate on another caller's device.
-func ResolveCaller(ctx context.Context, request events.APIGatewayProxyRequest, variant Variant) (*rmngctx.RmngContext, string, int) {
-	if !variant.RequiresCaller() {
-		return rmngctx.NewRmngContextWithCtx(ctx, user.NewUser("")), "", 0
-	}
-
+// ResolveCaller returns the request context and the caller's ID; a non-zero status means the request is rejected with it. Every implemented variant needs an authenticated user, and the caller is part of the claim key, so one caller's claim never replaces the certificate on another caller's device.
+func ResolveCaller(ctx context.Context, request events.APIGatewayProxyRequest) (*rmngctx.RmngContext, string, int) {
 	rctx := principal.FromAPIRequest(ctx, request)
 	callerID := rctx.GetID()
-	// An empty ID would share the no-caller variant's claim key.
 	if callerID == "" {
 		return nil, "", http.StatusUnauthorized
 	}

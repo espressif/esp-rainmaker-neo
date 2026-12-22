@@ -361,6 +361,7 @@ stacks:
     template: rmng-claim-core.template.json
     depends_on:
       - rmng-claim-base
+      - rmng-core
     regions:
       mode: all
       explicit: []

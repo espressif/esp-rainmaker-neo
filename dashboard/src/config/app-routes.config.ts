@@ -349,6 +349,13 @@ export const routesConfig: RouteConfig[] = [
             },
           },
           {
+            path: "/claiming",
+            breadcrumb: {
+              i18nKey: "common:sidebar.claiming",
+              fallback: "Assisted claiming",
+            },
+          },
+          {
             path: "/post-deployment",
             breadcrumb: {
               i18nKey: "common:sidebar.postDeployment",

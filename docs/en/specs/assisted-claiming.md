@@ -44,6 +44,19 @@ certificate's identity is free to be registered again by anyone.
 node from an account does not return its slot. A reclaimable quota would be no
 bound at all, since a caller could mint, release and mint again without limit.
 
+**A per-user override replaces the configured quota, and an unreadable one fails
+the claim.** An admin can hold one user to a different limit than the
+deployment-wide `max_nodes_per_claimant`. Overrides live in their own table,
+one item per user, so they scale with the number of users who have one and
+cost the claim path a single point read; the claiming configuration stays one
+small document. When the override cannot be read the claim is refused with
+`500` rather than falling back to the configured quota, because an override
+may be lower than the default and a fallback would hand that user back the
+headroom an admin took away. An override of `0` is a real limit that blocks
+new claims; removing the override is how a user returns to the default. The
+Sidewalk claim reserves through the same path, so one override bounds a user's
+Wi-Fi and Sidewalk claims together.
+
 **One certificate serves two roles.** Omitting `ExtendedKeyUsage` is what allows
 the issued certificate to be both the AWS IoT client certificate and (when
 Matter is enabled) a Matter attestation certificate: IoT does not require
@@ -100,8 +113,10 @@ Request:  { "mac_addr": "AA:BB:CC:DD:EE:FF" }
 so a factory-erased device returns as the same node. The response carries only
 server-generated fields; `mac_addr` is not echoed.
 
-Errors: `400` malformed MAC, `401` unauthenticated, `403` quota reached, `404`
-claiming disabled, `405` non-POST, `500` reservation store unavailable.
+Errors: `400` malformed MAC, `401` unauthenticated, `403` quota reached (the
+message names the limit that applied, e.g. `node quota reached (max 20)`),
+`404` claiming disabled, `405` non-POST, `500` reservation or quota store
+unavailable.
 
 **`POST /v1/claim/verify`** — exchanges a CSR for a signed certificate.
 
@@ -216,7 +231,7 @@ registers as searchable fleet-index fields:
 
 | Tag | Value |
 |---|---|
-| `registered_from` | `claim`, or `auth-claim` under `device_attested` |
+| `registered_from` | `claim`, or `self-claim` under `device_attested` |
 | `created_by` | internal user ID of whoever drove the claim |
 | `registered_at` | RFC 3339 UTC, first registration only |
 
@@ -263,6 +278,20 @@ stable and idempotent, to bound minting, and to isolate callers from each other.
 There is no delete method on the data layer, and the initiate Lambda has no
 `dynamodb:DeleteItem` grant.
 
+`rmng-claimant-quotas`, partition `claimant_id`, no sort key, no GSIs.
+
+| Attribute | Role |
+|---|---|
+| `claimant_id` | the user's internal user ID, the same value as the reservation partition key |
+| `max_nodes` | the user's lifetime quota; `0` blocks new claims |
+| `updated_at` | Unix epoch of the last write |
+
+An item exists only for a user an admin has overridden; every other user is
+held to the configured `max_nodes_per_claimant`. Only the admin API writes or
+deletes items, and only it scans the table, to list the overrides; the claim and
+Sidewalk claim Lambdas read their caller's item and nothing else. The table holds only the users
+an admin chose, so that scan stays small.
+
 ### 3.9 CA configuration and bootstrap
 
 The whole claiming feature is configured and the CA minted at runtime through a
@@ -277,7 +306,8 @@ Claiming configuration is a single JSON document held in SSM:
   and the initiate/verify handlers fail closed. It must name an implemented
   variant (`user_authenticated`) when set, validated at the config API.
 - `max_nodes_per_claimant` — the per-caller lifetime quota for the
-  `user_authenticated` variant; 0/omitted uses the default (§5.5).
+  `user_authenticated` variant, 0 to 10000; omitted stores the default 20, and
+  `0` blocks new claims, the same as an override of `0` (§5.5).
 - the subject shared by the CA and every leaf (country, state, locality,
   organization, organizational unit, email), the CA common name, the CA validity
   and the leaf validity.
@@ -288,10 +318,30 @@ Common Name is always the node ID and is never taken from configuration. The
 
 | Endpoint | Effect |
 |---|---|
-| `POST /v1/admin/claiming/config` | store the certificate configuration |
-| `GET /v1/admin/claiming/config` | read the configuration and CA status |
+| `PUT /v1/admin/claiming/config` | replace the configuration |
+| `GET /v1/admin/claiming/config` | read the configuration, whose `max_nodes_per_claimant` is the default quota, and CA status: `ca_minted`, and `ca_matches_key` when the CA was signed by the current key |
 | `POST /v1/admin/claiming/ca` | mint the CA — mint-once; `{"force": true}` rotates |
 | `GET /v1/admin/claiming/ca` | return the CA certificate and status |
+| `GET /v1/admin/claiming/quota-overrides` | list the overrides, each with its user's `user_id`, `user_name`, `max_nodes` and `updated_at`; paged with `page_size`/`start_key`, `next_key` |
+| `POST /v1/admin/claiming/quota-overrides` | create one: `{"user_id" \| "user_name", "max_nodes": n}`, `0 <= n <= 10000`; `201 {"user_id"}`, `404` for an unknown user, `409` when the user already has one |
+| `GET /v1/admin/claiming/quota-overrides/{userId}` | read a user's override; `404` when none is set |
+| `PATCH /v1/admin/claiming/quota-overrides/{userId}` | change it: `{"max_nodes": n}`; `404` when none is set |
+| `DELETE /v1/admin/claiming/quota-overrides/{userId}` | remove it, restoring the default quota; `204`, or `404` when none is set |
+
+The resource is the override, since every user has a quota: a `404` on an
+override means the user is held to the default, and `DELETE` returns them to it
+rather than lifting their limit.
+
+A quota override takes effect on the user's next claim. It counts the
+reservations the user already holds, so lowering it below that count blocks
+further claims without releasing any node. `POST` names the user by exactly one
+of `user_id` or `user_name` (the email or E.164 phone number they sign in with)
+and refuses a user that does not exist, so a mistyped identifier cannot hold an
+override that applies to nobody. Creating and changing are separate (`POST`
+answers `409` for an existing override, `PATCH` answers `404` for a missing
+one), so an admin never silently replaces a limit they did not know was set.
+`DELETE` does not require the user to exist, so an override left by a deleted
+account can still be removed; it lists with an empty `user_name` until then.
 
 Minting reads the current configuration, signs a self-signed CA with the KMS key
 (§3.5) and publishes the certificate. Mint-once is enforced by the write itself,
@@ -300,7 +350,10 @@ unchanged — provided it was signed by the current key. A CA that was not
 (typically one left in SSM by a previous install, since the certificate is
 written at runtime and outlives the stack while the key does not) is reported as
 `409` rather than as present, since no leaf could be issued against it; the
-operator re-mints with `force`. Rotation is an explicit `force` on the mint call — the sole action
+operator re-mints with `force`. The config API reports the same check as
+`ca_matches_key`, so a stale CA shows before a mint is tried; it answers `500`
+when the key cannot be checked rather than reporting a mismatch, which would
+prompt replacing a working CA. Rotation is an explicit `force` on the mint call — the sole action
 that overwrites the published CA, and therefore the one that leaves every
 certificate already issued by the previous CA unverifiable against the published
 one. There is no delete: the CA is never removed through the API, so a rotation
@@ -328,11 +381,12 @@ fail closed until a admin sets a `mode` in the claiming configuration (§3.9)
 runtime configuration document, not in `rmng-inputs.json` — the claim group has
 no dependency on that file at all.
 
-- `ClaimBase` (base stack): reservation table and CA key, both `DESTROY`, so
-  tearing down `rmng-claim-base` leaves nothing behind to block a reinstall. The
-  teardown deletes the {device, claimant} → node ID mapping, so every device
-  claimed afterwards gets a fresh node ID, orphaning the Thing, certificate and
-  shadow it already has; and it schedules the CA key for deletion (recoverable
+- `ClaimBase` (base stack): reservation table, quota override table and CA key,
+  all `DESTROY`, so tearing down `rmng-claim-base` leaves nothing behind to
+  block a reinstall. The teardown deletes the {device, claimant} → node ID
+  mapping, so every device claimed afterwards gets a fresh node ID, orphaning
+  the Thing, certificate and shadow it already has; it deletes every quota
+  override, returning all users to the configured quota; and it schedules the CA key for deletion (recoverable
   within the KMS pending window), after which every certificate the CA issued is
   permanently unverifiable. The published CA certificate is not a CDK resource
   and survives the teardown; a reinstall must re-mint it with `force` (§3.9).
@@ -344,7 +398,13 @@ no dependency on that file at all.
   via the SSM-published key ARN rather than a cross-stack export.
 - claim-initiate holds `GetItem`/`PutItem`/`Query` on the reservation table
   (the `Query` is the quota count on the base table — no index ARN, since there
-  is no GSI) — deliberately no `DeleteItem`.
+  is no GSI) — deliberately no `DeleteItem` — and `GetItem` alone on
+  `rmng-claimant-quotas`; the Sidewalk claim Lambda gets the same through the
+  shared `grant_claim_chain`.
+- the admin Lambda holds `GetItem`/`PutItem`/`UpdateItem`/`DeleteItem`/`Scan`
+  on `rmng-claimant-quotas`, the only principal that writes it, plus
+  `BatchGetItem` on the user details table and `Query` on its email and phone
+  indexes to name and resolve the users an override applies to.
 
 ## 5. Security Analysis
 
@@ -377,7 +437,11 @@ holding a superseded certificate would retain access indefinitely.
 ### 5.5 Abuse bounds
 
 Per-caller lifetime quota (default 20, overridable at runtime via the
-`max_nodes_per_claimant` field of the claiming configuration). Under
+`max_nodes_per_claimant` field of the claiming configuration, and per user via
+a quota override, which an admin can set to `0` to stop one account claiming
+new devices without disabling claiming for everyone; the account can still
+re-claim the devices it already reserved, since a re-claim takes no new
+reservation). Under
 `device_attested` the secrets service is the abuse control and there is no user
 quota — its claim key carries no caller to count against.
 
@@ -387,7 +451,12 @@ quota — its claim key carries no caller to count against.
 
 Certificate profile pinned field by field, including the absence of
 `ExtendedKeyUsage` and the leaf-never-outlives-CA clamp; claim-key isolation;
-MAC normalization equivalence; quota including repeat-claim exemption;
+MAC normalization equivalence; quota including repeat-claim exemption; a
+per-user override winning over the configured quota in either direction, `0`
+blocking new claims, and an unreadable override failing the claim; the admin
+quota API's status codes and its admin gate, creating by user ID, email or
+phone number, create-only and update-only semantics, paging the override list,
+and the stored default quota when the configuration omits it;
 concurrent-claim convergence on one reservation; fail-closed paths; mint-once
 idempotence; provenance tag construction.
 
@@ -401,7 +470,10 @@ node per `{user, MAC}`; admin visibility of all three provenance tags;
 `registered_at` surviving a re-claim. CA bootstrap is exercised through the
 admin API — configuring identity, a first mint, an idempotent repeat, and a
 forced rotation that replaces the published CA — and a non-admin caller is
-refused.
+refused. The quota admin API is exercised the same way: the configuration
+reports the default quota, an override created by user name is read, listed, changed,
+refused a duplicate and removed, and an override of `0` refuses a new claim at
+initiate until it is deleted.
 
 The quota test is skipped by default — it permanently consumes the pooled test
 user's lifetime allowance. Run with `RUN_CLAIM_QUOTA_TEST=1` against a throwaway

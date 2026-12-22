@@ -1088,8 +1088,8 @@ class User:
     # --- Assisted-claiming CA administration (admin only, §3.9) ---
 
     def claim_admin_set_config(self, config, skip_cors_check=False):
-        """POST /v1/admin/claiming/config — set the certificate configuration."""
-        return self.make_api_request('POST', '/v1/admin/claiming/config', data=json.dumps(config),
+        """PUT /v1/admin/claiming/config — set the claiming configuration."""
+        return self.make_api_request('PUT', '/v1/admin/claiming/config', data=json.dumps(config),
                                      skip_cors_check=skip_cors_check)
 
     def claim_admin_get_config(self):
@@ -1105,6 +1105,33 @@ class User:
     def claim_admin_get_ca(self):
         """GET /v1/admin/claiming/ca — return the published CA certificate."""
         return self.make_api_request('GET', '/v1/admin/claiming/ca')
+
+    def claim_admin_list_quota_overrides(self, page_size=None, start_key=None):
+        """GET /v1/admin/claiming/quota-overrides — one page of per-user quota overrides."""
+        params = {key: value for key, value in (("page_size", page_size), ("start_key", start_key)) if value is not None}
+        return self.make_api_request('GET', '/v1/admin/claiming/quota-overrides', params=params or None)
+
+    def claim_admin_create_quota_override(self, max_nodes, user_id=None, user_name=None):
+        """POST /v1/admin/claiming/quota-overrides — give one user, named by user_id or user_name, their own quota."""
+        body = {"max_nodes": max_nodes}
+        if user_id is not None:
+            body["user_id"] = user_id
+        if user_name is not None:
+            body["user_name"] = user_name
+        return self.make_api_request('POST', '/v1/admin/claiming/quota-overrides', data=json.dumps(body))
+
+    def claim_admin_get_quota_override(self, user_id):
+        """GET /v1/admin/claiming/quota-overrides/{userId} — read one user's override."""
+        return self.make_api_request('GET', f'/v1/admin/claiming/quota-overrides/{user_id}')
+
+    def claim_admin_update_quota_override(self, user_id, max_nodes):
+        """PATCH /v1/admin/claiming/quota-overrides/{userId} — change an existing override."""
+        return self.make_api_request('PATCH', f'/v1/admin/claiming/quota-overrides/{user_id}',
+                                     data=json.dumps({"max_nodes": max_nodes}))
+
+    def claim_admin_delete_quota_override(self, user_id):
+        """DELETE /v1/admin/claiming/quota-overrides/{userId} — return the user to the default quota."""
+        return self.make_api_request('DELETE', f'/v1/admin/claiming/quota-overrides/{user_id}')
 
     def assume_role(self):
 

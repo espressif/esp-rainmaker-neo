@@ -8,44 +8,30 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/certissuer"
 
 	ssm_types "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 )
 
-// Default certificate lifetimes in years, mirroring the Go issuer defaults
-// (certissuer.DeviceCertValidity is 100 years; DefaultCAValidity is leaf + 20).
-// Used only to validate operator input; the authoritative defaults apply when
-// these are left unset.
+// Default certificate lifetimes in years, mirroring certissuer's DeviceCertValidity and DefaultCAValidity; used only to validate operator input, since the issuer applies its own defaults.
 const (
 	defaultLeafValidityYears = 100
 	defaultCAValidityYears   = defaultLeafValidityYears + 20
 )
 
-// ClaimingConfig is the operator-set claiming configuration, held as a single
-// JSON document in SSM (ParamConfig) and read by every part of the feature at
-// runtime: CA minting, leaf issuance, the initiate/verify handlers, and the
-// admin config API. Every field is optional; an empty one falls back to the
-// built-in default. The subject is applied to both the CA and every leaf; the
-// leaf Common Name is always the node ID and never comes from here.
+// ClaimingConfig is the operator-set claiming configuration, one JSON document in SSM (ParamConfig) and the single source of truth for every part of claiming. Every field is optional and falls back to its default. The subject applies to the CA and every leaf; a leaf's Common Name is always its node ID.
 //
-// This is the single source of truth for claiming — it deliberately replaces
-// the deploy-time rmng-inputs.json block, so the claim stack group carries no
-// dependency on that file. Deploying the group stands up the infrastructure;
-// this document (plus a minted CA) is what turns claiming on.
+// It replaces the deploy-time rmng-inputs.json block, so the claim stack group does not depend on that file: deploying the group stands up the infrastructure, and this document plus a minted CA turns claiming on.
 type ClaimingConfig struct {
-	// Mode is the claiming variant (e.g. "user_authenticated"). Empty means
-	// claiming is configured off: the handlers fail closed until it is set.
-	// Its value is validated against the implemented variants at the admin API
-	// (in the claim package, which owns the Variant type) rather than here, to
-	// avoid an import cycle.
+	// Mode is the claiming variant; empty means claiming is off. The admin API validates it through the claim package, since checking it here would be an import cycle.
 	Mode string `json:"mode"`
-	// MaxNodesPerClaimant is the per-caller reservation quota for the
-	// user_authenticated variant; 0 means the built-in default applies.
+	// MaxNodesPerClaimant is the per-caller reservation quota for the user_authenticated variant; 0 blocks new claims. The admin API stores the default when it is omitted.
 	MaxNodesPerClaimant int                `json:"max_nodes_per_claimant"`
 	Subject             certissuer.Subject `json:"subject"`
 	CACommonName        string             `json:"ca_common_name"`
@@ -53,12 +39,7 @@ type ClaimingConfig struct {
 	LeafValidityYears   int                `json:"leaf_validity_years"`
 }
 
-// Validate rejects operator input that would produce an unusable certificate or
-// an out-of-range quota, so a bad configuration fails at the config API rather
-// than silently at issuance. The leaf<=CA check reasons about effective values
-// (0 means the default) — the issuer also clamps a leaf to the CA's expiry, so
-// this only surfaces the mistake earlier and more clearly. Mode is validated by
-// the caller via claim.ValidateConfiguredMode (see the type doc).
+// Validate rejects a configuration that would yield an unusable certificate or a negative quota, so it fails at the config API rather than at issuance. The leaf-within-CA check uses effective values; the issuer clamps a leaf to its CA anyway, so this only surfaces the mistake earlier. Mode is not checked here (see Mode).
 func (c ClaimingConfig) Validate() error {
 	if c.Subject.Country != "" && len(c.Subject.Country) != 2 {
 		return rmerror.NewRMError(nil, "subject country must be a two-letter ISO 3166 code")
@@ -66,8 +47,8 @@ func (c ClaimingConfig) Validate() error {
 	if c.CAValidityYears < 0 || c.LeafValidityYears < 0 {
 		return rmerror.NewRMError(nil, "certificate validity years must not be negative")
 	}
-	if c.MaxNodesPerClaimant < 0 {
-		return rmerror.NewRMError(nil, "max_nodes_per_claimant must not be negative")
+	if c.MaxNodesPerClaimant < 0 || c.MaxNodesPerClaimant > claimant_quota_db.MaxNodesLimit {
+		return rmerror.NewRMError(nil, fmt.Sprintf("max_nodes_per_claimant must be between 0 and %d", claimant_quota_db.MaxNodesLimit))
 	}
 
 	effectiveLeaf := c.LeafValidityYears
@@ -84,38 +65,32 @@ func (c ClaimingConfig) Validate() error {
 	return nil
 }
 
-// LoadClaimingConfig reads the claiming configuration from SSM. A configuration
-// that has never been set (parameter absent) is not an error: it returns the
-// zero ClaimingConfig so every consumer falls back to defaults (and claiming
-// reads as off). cached enables the process-lifetime cache for hot read paths
-// like leaf issuance and per-request variant/quota lookups.
-func LoadClaimingConfig(ctx context.Context, param string, cached bool) (ClaimingConfig, error) {
-	raw, err := ssmutil.GetParameterEnvCached(ctx, param, false, cached)
+// LoadClaimingConfig reads the claiming configuration from SSM. A parameter never set returns the zero config, so consumers fall back to defaults and claiming reads as off. cached turns on the process-lifetime cache for hot paths.
+func LoadClaimingConfig(ctx context.Context, paramName string, cached bool) (ClaimingConfig, error) {
+	configJSON, err := ssmutil.GetParameterEnvCached(ctx, paramName, false, cached)
 	if err != nil {
-		var notFound *ssm_types.ParameterNotFound
-		if errors.As(err, &notFound) {
+		var paramNotFound *ssm_types.ParameterNotFound
+		if errors.As(err, &paramNotFound) {
 			return ClaimingConfig{}, nil
 		}
 		return ClaimingConfig{}, rmerror.NewRMError(err, "could not read the claiming configuration")
 	}
-	if raw == "" {
+	if configJSON == "" {
 		return ClaimingConfig{}, nil
 	}
 
-	var cfg ClaimingConfig
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+	var claimingConfig ClaimingConfig
+	if err := json.Unmarshal([]byte(configJSON), &claimingConfig); err != nil {
 		return ClaimingConfig{}, rmerror.NewRMError(err, "the stored claiming configuration is not valid JSON")
 	}
-	return cfg, nil
+	return claimingConfig, nil
 }
 
-// StoreClaimingConfig writes the claiming configuration to SSM as a plain-string
-// JSON document. It holds no secret — the private key is a non-exportable KMS
-// key and never appears here — so it is a String, not a SecureString.
-func StoreClaimingConfig(ctx context.Context, param string, cfg ClaimingConfig) error {
-	raw, err := json.Marshal(cfg)
+// StoreClaimingConfig writes the claiming configuration to SSM as a String, not a SecureString: it holds no secret, since the CA key is a non-exportable KMS key.
+func StoreClaimingConfig(ctx context.Context, paramName string, claimingConfig ClaimingConfig) error {
+	configJSON, err := json.Marshal(claimingConfig)
 	if err != nil {
 		return rmerror.NewRMError(err, "could not encode the claiming configuration")
 	}
-	return ssmutil.StoreParameterWithType(ctx, param, string(raw), ssm_types.ParameterTypeString)
+	return ssmutil.StoreParameterWithType(ctx, paramName, string(configJSON), ssm_types.ParameterTypeString)
 }

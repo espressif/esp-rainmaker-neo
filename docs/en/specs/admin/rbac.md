@@ -33,7 +33,10 @@ node:editgroups, node:writeshadow, node:readshadow, node:publishtodevice
 **Node admin actions:**
 ```
 nodeadmin:*, nodeadmin:add, nodeadmin:registerstatus, nodeadmin:reserveid,
-nodeadmin:getreservation, nodeadmin:countreservations
+nodeadmin:getreservation, nodeadmin:countreservations,
+nodeadmin:listclaimantquotas, nodeadmin:getclaimantquota,
+nodeadmin:createclaimantquota, nodeadmin:updateclaimantquota,
+nodeadmin:deleteclaimantquota
 ```
 
 **Admin config actions** — gate the `rmng_admin_config` table, granted only to

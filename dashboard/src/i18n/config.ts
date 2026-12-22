@@ -11,6 +11,7 @@ import type { SupportedLanguage } from '@/lib/constants'
 import accountSettingsEn from './locales/en/account-settings.json'
 import alexaLwaCallbackEn from './locales/en/alexa-lwa-callback.json'
 import brandingEn from './locales/en/branding.json'
+import claimingEn from './locales/en/claiming.json'
 import commonEn from './locales/en/common.json'
 import forgotPasswordEn from './locales/en/forgot-password.json'
 import generateEn from './locales/en/generate.json'
@@ -30,6 +31,7 @@ import voiceAssistantsEn from './locales/en/voice-assistants.json'
 import accountSettingsZh from './locales/zh/account-settings.json'
 import alexaLwaCallbackZh from './locales/zh/alexa-lwa-callback.json'
 import brandingZh from './locales/zh/branding.json'
+import claimingZh from './locales/zh/claiming.json'
 import commonZh from './locales/zh/common.json'
 import forgotPasswordZh from './locales/zh/forgot-password.json'
 import generateZh from './locales/zh/generate.json'
@@ -72,6 +74,7 @@ const resources = {
     'push-notifications': pushNotificationsEn,
     'post-deployment': postDeploymentEn,
     branding: brandingEn,
+    claiming: claimingEn,
     'account-settings': accountSettingsEn,
   },
   zh: {
@@ -93,6 +96,7 @@ const resources = {
     'push-notifications': pushNotificationsZh,
     'post-deployment': postDeploymentZh,
     branding: brandingZh,
+    claiming: claimingZh,
     'account-settings': accountSettingsZh,
   },
 } satisfies Record<SupportedLanguage, object>

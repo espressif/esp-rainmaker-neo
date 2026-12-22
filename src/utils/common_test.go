@@ -35,3 +35,13 @@ var _ = Describe("APIErrorRespJSON", func() {
 		Expect(resp.Body).To(MatchJSON(`{"message":"Internal Server Error"}`))
 	})
 })
+
+var _ = Describe("APIGwRespNoContent", func() {
+	It("answers a bodyless 204 that a browser will still accept cross-origin", func() {
+		resp := APIGwRespNoContent()
+		Expect(resp.StatusCode).To(Equal(http.StatusNoContent))
+		Expect(resp.Body).To(BeEmpty())
+		Expect(resp.Headers).NotTo(HaveKey("Content-Type"))
+		Expect(resp.Headers).To(HaveKeyWithValue("Access-Control-Allow-Origin", "*"))
+	})
+})

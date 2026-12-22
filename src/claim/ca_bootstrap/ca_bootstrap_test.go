@@ -68,35 +68,35 @@ var _ = Describe("Claiming CA bootstrap", func() {
 
 	Describe("first run", func() {
 		It("mints a CA and publishes only the certificate", func() {
-			res, err := BootstrapCA(ctx, cfg)
+			claimingCA, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
-			Expect(res.AlreadyPresent).To(BeFalse())
-			Expect(res.KeyARN).To(Equal(keyARN))
+			Expect(claimingCA.AlreadyPresent).To(BeFalse())
+			Expect(claimingCA.KeyARN).To(Equal(keyARN))
 
 			stored := ssmMock.Parameters[certPemParam]
 			Expect(stored).NotTo(BeNil())
-			Expect(*stored.Value).To(Equal(res.CertPEM))
+			Expect(*stored.Value).To(Equal(claimingCA.CertPEM))
 			Expect(*stored.Value).To(ContainSubstring("BEGIN CERTIFICATE"))
 			// The one thing that must never appear in SSM.
 			Expect(*stored.Value).NotTo(ContainSubstring("PRIVATE KEY"))
 		})
 
 		It("produces a usable CA whose key is the KMS key", func() {
-			res, err := BootstrapCA(ctx, cfg)
+			claimingCA, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
 
 			signer, err := kmsutil.NewSigner(ctx, keyARN)
 			Expect(err).To(BeNil())
 			// NewSigningIssuer refuses a CA whose key does not match the
 			// signer, so this succeeding proves the two agree.
-			_, err = certissuer.NewSigningIssuer(res.CertPEM, signer)
+			_, err = certissuer.NewSigningIssuer(claimingCA.CertPEM, signer)
 			Expect(err).To(BeNil())
 		})
 
 		It("issues a CA that outlives the certificates it will sign", func() {
-			res, err := BootstrapCA(ctx, cfg)
+			claimingCA, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
-			caCert, err := certissuer.ParseCertificatePEM(res.CertPEM)
+			caCert, err := certissuer.ParseCertificatePEM(claimingCA.CertPEM)
 			Expect(err).To(BeNil())
 
 			// A CA expiring before its leaves would break every chain on that
@@ -116,25 +116,25 @@ var _ = Describe("Claiming CA bootstrap", func() {
 	})
 
 	Describe("subject", func() {
-		subjectOf := func(res Result) string {
-			cert, err := certissuer.ParseCertificatePEM(res.CertPEM)
+		subjectOf := func(claimingCA ClaimingCA) string {
+			cert, err := certissuer.ParseCertificatePEM(claimingCA.CertPEM)
 			Expect(err).To(BeNil())
 			return cert.Subject.CommonName
 		}
 
 		It("derives the subject from the deployment when none is given", func() {
 			cfg.CommonName = ""
-			res, err := BootstrapCA(ctx, cfg)
+			claimingCA, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
-			Expect(subjectOf(res)).To(Equal("RMNG Claiming CA 111122223333/us-east-1"))
-			Expect(res.CommonName).To(Equal(subjectOf(res)))
+			Expect(subjectOf(claimingCA)).To(Equal("RMNG Claiming CA 111122223333/us-east-1"))
+			Expect(claimingCA.CommonName).To(Equal(subjectOf(claimingCA)))
 		})
 
 		It("lets an explicit subject override the derived one", func() {
 			cfg.CommonName = "Explicit Override"
-			res, err := BootstrapCA(ctx, cfg)
+			claimingCA, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
-			Expect(subjectOf(res)).To(Equal("Explicit Override"))
+			Expect(subjectOf(claimingCA)).To(Equal("Explicit Override"))
 		})
 
 		// Operator-supplied organizational attributes travel into the CA
@@ -145,9 +145,9 @@ var _ = Describe("Claiming CA bootstrap", func() {
 				Organization:       "Acme IoT",
 				OrganizationalUnit: "Devices",
 			}
-			res, err := BootstrapCA(ctx, cfg)
+			claimingCA, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
-			cert, err := certissuer.ParseCertificatePEM(res.CertPEM)
+			cert, err := certissuer.ParseCertificatePEM(claimingCA.CertPEM)
 			Expect(err).To(BeNil())
 			Expect(cert.Subject.Country).To(ConsistOf("IN"))
 			Expect(cert.Subject.Organization).To(ConsistOf("Acme IoT"))
@@ -156,24 +156,24 @@ var _ = Describe("Claiming CA bootstrap", func() {
 	})
 
 	Describe("validity", func() {
-		lifetimeOf := func(res Result) time.Duration {
-			cert, err := certissuer.ParseCertificatePEM(res.CertPEM)
+		lifetimeOf := func(claimingCA ClaimingCA) time.Duration {
+			cert, err := certissuer.ParseCertificatePEM(claimingCA.CertPEM)
 			Expect(err).To(BeNil())
 			return cert.NotAfter.Sub(cert.NotBefore)
 		}
 
 		It("uses the default lifetime when none is configured", func() {
-			res, err := BootstrapCA(ctx, cfg)
+			claimingCA, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
 			// Allow a day of slack for rounding in cert date encoding.
-			Expect(lifetimeOf(res)).To(BeNumerically("~", DefaultCAValidity, 24*time.Hour))
+			Expect(lifetimeOf(claimingCA)).To(BeNumerically("~", DefaultCAValidity, 24*time.Hour))
 		})
 
 		It("honors an explicit validity in years", func() {
 			cfg.ValidityYears = 5
-			res, err := BootstrapCA(ctx, cfg)
+			claimingCA, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
-			Expect(lifetimeOf(res)).To(BeNumerically("~", 5*365*24*time.Hour, 24*time.Hour))
+			Expect(lifetimeOf(claimingCA)).To(BeNumerically("~", 5*365*24*time.Hour, 24*time.Hour))
 		})
 	})
 
@@ -195,10 +195,10 @@ var _ = Describe("Claiming CA bootstrap", func() {
 			first, err := BootstrapCA(ctx, cfg)
 			Expect(err).To(BeNil())
 			for i := 0; i < 5; i++ {
-				res, err := BootstrapCA(ctx, cfg)
+				claimingCA, err := BootstrapCA(ctx, cfg)
 				Expect(err).To(BeNil())
-				Expect(res.AlreadyPresent).To(BeTrue())
-				Expect(res.CertPEM).To(Equal(first.CertPEM))
+				Expect(claimingCA.AlreadyPresent).To(BeTrue())
+				Expect(claimingCA.CertPEM).To(Equal(first.CertPEM))
 			}
 		})
 
@@ -249,6 +249,32 @@ var _ = Describe("Claiming CA bootstrap", func() {
 			Expect(err).To(BeNil())
 			Expect(rotated.KeyARN).To(Equal(reinstalledKeyARN))
 			Expect(*ssmMock.Parameters[certPemParam].Value).To(Equal(rotated.CertPEM))
+		})
+	})
+
+	Describe("signing key check", func() {
+		It("matches a CA the current key minted and not one a previous key minted", func() {
+			minted, err := BootstrapCA(ctx, cfg)
+			Expect(err).To(BeNil())
+			matches, err := CAMatchesSigningKey(ctx, keyArnParam, minted.CertPEM)
+			Expect(err).To(BeNil())
+			Expect(matches).To(BeTrue())
+
+			const reinstalledKeyARN = "arn:aws:kms:us-east-1:111122223333:key/claiming-ca-reinstalled"
+			kmsMock.AddKey(reinstalledKeyARN)
+			putParam(keyArnParam, reinstalledKeyARN)
+			matches, err = CAMatchesSigningKey(ctx, keyArnParam, minted.CertPEM)
+			Expect(err).To(BeNil())
+			Expect(matches).To(BeFalse())
+		})
+
+		It("fails rather than reporting a mismatch when the key is unusable", func() {
+			minted, err := BootstrapCA(ctx, cfg)
+			Expect(err).To(BeNil())
+			putParam(keyArnParam, "arn:aws:kms:us-east-1:111122223333:key/does-not-exist")
+
+			_, err = CAMatchesSigningKey(ctx, keyArnParam, minted.CertPEM)
+			Expect(err).NotTo(BeNil())
 		})
 	})
 

@@ -174,6 +174,8 @@ esp-morpheus [--client-outputs SRC] [--json] [--raw] [-v]
       nodes                  register | bulk-register | bulk-status
       iot-event-mode         get | set
       claiming               enable
+      claiming quota-overrides  list | show <user_id> | create <max_nodes> | update <user_id> <max_nodes>
+                             delete <user_id>
       ses                    setup-sender | request-production
       sns                    request-production
       test-data              setup | destroy
@@ -309,6 +311,7 @@ integrations smartthings setup st-config.json
 nodes bulk-register nodes.csv --tags created_by:ci
 iot-event-mode set sqs
 claiming enable
+claiming quota-overrides create 5 --user-name someone@example.com
 ses setup-sender otp@company.com           # SES mails a link; the owner opens it
 ses setup-sender --mailpit                  # mint a test address and open the link for you
 test-data setup

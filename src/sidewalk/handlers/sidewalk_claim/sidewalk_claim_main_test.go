@@ -171,7 +171,7 @@ var _ = Describe("Sidewalk Claim", func() {
 	reservation := func() *node_id_reservation_db.ReservationEntry {
 		readCtx := rmngctx.NewRmngContext(user.NewUser("reader"))
 		readCtx.SetAllow(utils.NodeAdminGetReservation, normMac)
-		entry, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(normMac, callerID)
+		entry, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(callerID, normMac)
 		ExpectWithOffset(1, err).To(BeNil())
 		return entry
 	}
@@ -254,7 +254,7 @@ var _ = Describe("Sidewalk Claim", func() {
 		DeferCleanup(func() { claim.BuildIssuer = original })
 
 		Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, ca_bootstrap.ClaimingConfig{
-			Mode: string(claim.VariantUserAuthenticated)})).To(Succeed())
+			Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: claim.DefaultMaxNodesPerClaimant})).To(Succeed())
 
 		// A configured deployment; the empty cases are covered on their own below.
 		os.Setenv(deviceProfileParameterEnv, profileParameter)
@@ -325,7 +325,7 @@ var _ = Describe("Sidewalk Claim", func() {
 
 		It("should 404 under a mode other than user_authenticated, minting nothing", func() {
 			Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, ca_bootstrap.ClaimingConfig{
-				Mode: string(claim.VariantDeviceAttested)})).To(Succeed())
+				Mode: claim.VariantDeviceAttested.Mode()})).To(Succeed())
 
 			Expect(claimMac(testMac).StatusCode).To(Equal(http.StatusNotFound))
 			Expect(wireless.Created).To(BeEmpty())
@@ -387,12 +387,12 @@ var _ = Describe("Sidewalk Claim", func() {
 			Expect(wireless.Created).To(HaveLen(1))
 		})
 
-		It("should write the node record twice, the cloud transport and the device, in seven reads and four writes", func() {
+		It("should write the node record twice, the cloud transport and the device, in eight reads and four writes", func() {
 			resetProfile()
 			decode(claimMac(testMac))
 
 			reads, writes, recordWrites := profiled()
-			Expect(reads).To(Equal(7), "the caller, the reservation and its count, the record three times, and the group row")
+			Expect(reads).To(Equal(8), "the caller, the reservation, the caller's quota override and reservation count, the record three times, and the group row")
 			Expect(writes).To(Equal(4), "the reservation, its CA, and the record twice")
 			Expect(recordWrites).To(Equal(2))
 		})
@@ -439,7 +439,7 @@ var _ = Describe("Sidewalk Claim", func() {
 
 		It("should refuse a past-quota claim without minting", func() {
 			Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, ca_bootstrap.ClaimingConfig{
-				Mode: string(claim.VariantUserAuthenticated), MaxNodesPerClaimant: 1})).To(Succeed())
+				Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})).To(Succeed())
 			decode(claimMac(testMac))
 
 			resp := claimMac("11:22:33:44:55:66")
@@ -486,7 +486,7 @@ var _ = Describe("Sidewalk Claim", func() {
 
 		It("should reserve nothing and spend no quota when the profile fetch fails", func() {
 			Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, ca_bootstrap.ClaimingConfig{
-				Mode: string(claim.VariantUserAuthenticated), MaxNodesPerClaimant: 1})).To(Succeed())
+				Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: 1})).To(Succeed())
 			profile := wireless.Profiles[profileID]
 			delete(wireless.Profiles, profileID)
 
@@ -1103,14 +1103,14 @@ var _ = Describe("Sidewalk Claim", func() {
 
 			readCtx := rmngctx.NewRmngContext(user.NewUser("reader"))
 			readCtx.SetAllow(utils.NodeAdminGetReservation, normMac)
-			reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(normMac, callerID)
+			reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(callerID, normMac)
 			Expect(err).To(BeNil())
 			Expect(reservation.CAID).To(Equal(caID))
 		})
 
 		It("should carry the operator's subject and validity", func() {
 			Expect(ca_bootstrap.StoreClaimingConfig(ctx, ca_bootstrap.ParamConfig, ca_bootstrap.ClaimingConfig{
-				Mode: string(claim.VariantUserAuthenticated), LeafValidityYears: 2,
+				Mode: claim.VariantUserAuthenticated.Mode(), MaxNodesPerClaimant: claim.DefaultMaxNodesPerClaimant, LeafValidityYears: 2,
 				Subject: certissuer.Subject{Organization: "Example Org"}})).To(Succeed())
 
 			cert := certFrom(decode(claimMac(testMac)))
@@ -1219,7 +1219,7 @@ var _ = Describe("Sidewalk Claim", func() {
 			Expect(iotMock.VerifyCertificateActive(out.Certificate)).To(BeTrue())
 			readCtx := rmngctx.NewRmngContext(user.NewUser("reader"))
 			readCtx.SetAllow(utils.NodeAdminGetReservation, normMac)
-			reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(normMac, callerID)
+			reservation, err := node_id_reservation_db.NewNodeIDReservationsDB(readCtx).GetReservation(callerID, normMac)
 			Expect(err).To(BeNil())
 			Expect(reservation.CAID).To(BeEmpty())
 		})

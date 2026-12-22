@@ -36,11 +36,16 @@ from src.rmneo.stacks.base_res_constants import (
 
 
 def grant_claim_chain(scope: Construct, role: iam.Role, region: str) -> str:
-    """Grant what claim.Reserve and claim.BuildIssuer need: the reservation table, the claiming config and CA material in SSM, and signing with the CA key. Returns the CA key ARN."""
+    """Grant what claim.ReserveNodeID and claim.BuildIssuer need: the reservation and quota-override tables, the claiming config and CA material in SSM, and signing with the CA key. Returns the CA key ARN."""
     # Point read, conditional create and the quota count (a base-table Query on claimant_id); no path removes a reservation.
     role.add_to_policy(iam.PolicyStatement(
         actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"],
         resources=[get_table_arn(TABLE_NAMES['NODE_ID_RESERVATIONS'], region)]
+    ))
+    # The quota check reads the caller's override; only the admin API writes it.
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["dynamodb:GetItem"],
+        resources=[get_table_arn(TABLE_NAMES['CLAIMANT_QUOTAS'], region)]
     ))
     # The claiming config (quota, leaf subject and validity), the CA key ARN and the public CA certificate. The private key is never in SSM.
     role.add_to_policy(iam.PolicyStatement(
@@ -216,10 +221,23 @@ class ClaimCore(Construct):
                 get_ssm_parameter_arn(SSM_PARAMETERS['CLAIMING_CONFIG'], region),
             ]
         ))
-        # Resolving the caller's admin status reads the user-details row.
+        # Resolving the caller's admin status reads the user-details row; naming the users in the quota overrides batch-reads them.
         admin_role.add_to_policy(iam.PolicyStatement(
-            actions=["dynamodb:GetItem"],
+            actions=["dynamodb:GetItem", "dynamodb:BatchGetItem"],
             resources=[get_table_arn(USER_TABLE_NAMES['USER_DETAILS'], region)]
+        ))
+        # An override can name its user by email or phone, resolved through these GSIs; a table ARN does not cover its indexes.
+        admin_role.add_to_policy(iam.PolicyStatement(
+            actions=["dynamodb:Query"],
+            resources=[
+                get_index_arn('USER_DETAILS_EMAIL', region),
+                get_index_arn('USER_DETAILS_PHONE', region),
+            ]
+        ))
+        # Per-user quota overrides: the admin API is the only writer.
+        admin_role.add_to_policy(iam.PolicyStatement(
+            actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Scan"],
+            resources=[get_table_arn(TABLE_NAMES['CLAIMANT_QUOTAS'], region)]
         ))
         # Minting signs the CA with the one key; GetPublicKey builds the cert.
         admin_role.add_to_policy(iam.PolicyStatement(
@@ -236,24 +254,42 @@ class ClaimCore(Construct):
             lambda_role=admin_role,
         )
 
-        # /v1/admin/claiming/{config,ca}, both wired to the one admin function.
+        # /v1/admin/claiming/{config,ca,quota-overrides[/{userId}]}, all wired to the one admin function.
         # /v1/admin is the shared admin resource (created by rmng-base, its id
         # published to SSM); attach /claiming under it rather than recreating it.
         claiming_parent_id = get_or_create_api_resource(
             self, "AdminClaimingResource", common_resources,
             common_resources.admin_api_resource_id, "claiming"
         )
-        for name, path in (("Config", "config"), ("CA", "ca")):
-            resource_id = get_or_create_api_resource(
-                self, f"AdminClaiming{name}Resource", common_resources,
-                claiming_parent_id, path
-            )
-            for method in ("POST", "GET"):
+        config_id = get_or_create_api_resource(
+            self, "AdminClaimingConfigResource", common_resources,
+            claiming_parent_id, "config"
+        )
+        ca_id = get_or_create_api_resource(
+            self, "AdminClaimingCAResource", common_resources,
+            claiming_parent_id, "ca"
+        )
+        overrides_id = get_or_create_api_resource(
+            self, "AdminClaimingQuotaOverridesResource", common_resources,
+            claiming_parent_id, "quota-overrides"
+        )
+        override_id = get_or_create_api_resource(
+            self, "AdminClaimingQuotaOverrideResource", common_resources,
+            overrides_id, "{userId}"
+        )
+        admin_routes = (
+            ("Config", config_id, ["GET", "PUT"]),
+            ("CA", ca_id, ["GET", "POST"]),
+            ("QuotaOverrides", overrides_id, ["GET", "POST"]),
+            ("QuotaOverride", override_id, ["GET", "PATCH", "DELETE"]),
+        )
+        for name, resource_id, methods in admin_routes:
+            for method in methods:
                 create_cfn_api_method(
                     self, f"AdminClaiming{name}{method}Method", common_resources,
                     resource_id, method, self.claim_admin_function
                 )
             add_cors_options(
                 self, f"AdminClaiming{name}OptionsMethod", common_resources,
-                resource_id, allowed_methods=["GET", "POST"]
+                resource_id, allowed_methods=methods
             )

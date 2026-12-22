@@ -1,0 +1,131 @@
+{
+  "notDeployed": {
+    "title": "Assisted claiming is not deployed",
+    "description": "Deploy the assisted-claiming stack to manage claim quotas."
+  },
+  "configFetchError": "Failed to load the claiming configuration.",
+  "enable": {
+    "heading": "Enable assisted claiming",
+    "secondaryText": "The claiming stack is deployed but claiming is off. Set the configuration below; enabling stores it and mints the claiming CA.",
+    "caAlreadyMinted": "A claiming CA already exists and is kept, so the CA fields below do not change it. Subject and device validity apply to certificates issued from now on.",
+    "submit": "Enable claiming",
+    "success": "Assisted claiming is enabled",
+    "sections": {
+      "claiming": "Claiming",
+      "subject": "Certificate subject",
+      "certificates": "Certificate authority"
+    },
+    "fields": {
+      "mode": "Claiming mode",
+      "maxNodesPerClaimant": "Default quota per user",
+      "country": "Country",
+      "state": "State or province",
+      "locality": "Locality",
+      "organization": "Organization",
+      "organizationalUnit": "Organizational unit",
+      "email": "Email",
+      "caCommonName": "CA common name",
+      "caValidityYears": "CA validity (years)",
+      "leafValidityYears": "Device certificate validity (years)"
+    },
+    "placeholders": {
+      "country": "Two letters, e.g. IN"
+    },
+    "hints": {
+      "maxNodesPerClaimant": "Nodes each user can claim unless overridden. Blank uses {{count}}.",
+      "subject": "Shared by the CA and every device certificate. Blank attributes are left out.",
+      "caCommonName": "Blank derives a name from this account and region.",
+      "leafValidityYears": "Cannot exceed the CA validity."
+    },
+    "replaceCA": {
+      "title": "Replace the claiming CA",
+      "description": "A new CA is minted from the current signing key and published. Device certificates issued by the old CA no longer chain to the published one.",
+      "confirm": "Replace CA",
+      "button": "Replace CA and enable"
+    },
+    "errors": {
+      "maxNodesPerClaimantInvalid": "Enter a whole number from 0 to {{max}}, or leave it blank for the default.",
+      "positiveWholeNumber": "Enter a whole number of 1 or more, or leave it blank for the default.",
+      "countryInvalid": "Enter a two-letter country code, e.g. IN.",
+      "emailInvalid": "Enter a valid email address.",
+      "leafExceedsCA": "Device certificate validity cannot exceed the CA validity.",
+      "invalidConfig": "The configuration was rejected. Check the fields and try again.",
+      "caKeyMismatch": "The published claiming CA does not match the current signing key, as happens after the claiming stack is reinstalled. Replace the CA to enable claiming."
+    }
+  },
+  "defaultQuota": {
+    "heading": "Default claim quota",
+    "secondaryText": "The number of nodes a user can claim when no override is set for them.",
+    "mode": "Claiming mode",
+    "maxNodes": "Nodes per user"
+  },
+  "overrides": {
+    "heading": "Quota overrides",
+    "secondaryText": "Users whose claim quota differs from the default. A quota of 0 blocks new claims.",
+    "addButton": "Add override",
+    "fetchError": "Failed to load quota overrides.",
+    "deletedUser": "Account deleted",
+    "emptyHeading": "No quota overrides yet",
+    "emptyDescription": "Every user gets the default quota. Add an override to change it for one user.",
+    "noMatchesHeading": "No matching overrides",
+    "noMatchesDescription": "Try a different search term or field.",
+    "columns": {
+      "userId": "User ID",
+      "userName": "User name",
+      "maxNodes": "Quota",
+      "actions": "Actions"
+    },
+    "search": {
+      "userIdPlaceholder": "Search by user ID",
+      "userNamePlaceholder": "Search by email or phone number",
+      "maxNodesPlaceholder": "Exact quota, e.g. 10"
+    }
+  },
+  "form": {
+    "createTitle": "Add quota override",
+    "createDescription": "Set a claim quota for one user that replaces the default.",
+    "editTitle": "Edit claim quota",
+    "editDescription": "Change how many nodes this user can claim.",
+    "userLabel": "User",
+    "identifierTypes": {
+      "userName": "User name",
+      "userId": "User ID"
+    },
+    "userNameLabel": "User name",
+    "userNamePlaceholder": "Email or phone number",
+    "userIdLabel": "User ID",
+    "userIdPlaceholder": "User ID",
+    "maxNodesLabel": "Quota",
+    "maxNodesPlaceholder": "e.g. 50",
+    "maxNodesHint": "Nodes this user can claim. 0 blocks new claims.",
+    "createSubmit": "Add override",
+    "updateSubmit": "Save quota",
+    "createSuccess": "Quota override added",
+    "updateSuccess": "Quota updated",
+    "errors": {
+      "maxNodesInvalid": "Enter a whole number from 0 to {{max}}.",
+      "userNameRequired": "Enter the user's email or phone number.",
+      "userIdRequired": "Enter the user ID."
+    }
+  },
+  "edit": {
+    "tooltip": "Edit quota"
+  },
+  "delete": {
+    "tooltip": "Remove override",
+    "title": "Remove quota override",
+    "description": "{{user}} will go back to the default claim quota. Nodes already claimed stay with them.",
+    "success": "Quota override removed"
+  },
+  "errors": {
+    "invalidRequest": "The request was rejected. Check the user and quota and try again.",
+    "notPermitted": "You are not allowed to manage assisted claiming.",
+    "userNotFound": "No user matches that ID, email or phone number.",
+    "alreadyExists": "This user already has an override. Edit it from the table instead.",
+    "overrideNotFound": "This override no longer exists. Reload the page to see the current list.",
+    "generic": "Something went wrong. Try again."
+  },
+  "modes": {
+    "userAuthenticated": "User authenticated"
+  }
+}

@@ -35,7 +35,6 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/claim"
-	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_id_reservation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/certissuer"
@@ -47,37 +46,33 @@ import (
 	"github.com/aws/aws-lambda-go/lambda"
 )
 
-// The API Gateway resource paths the two claim routes map to. handleRequest
-// dispatches on request.Resource so one Lambda serves both.
 const (
 	claimInitiateResource = "/v1/claim/initiate"
 	claimVerifyResource   = "/v1/claim/verify"
 )
 
-// handleRequest routes to the initiate or verify logic by resource path, then
-// logs once and builds the API Gateway response once. initiate and verify each
-// return (status, body, error) and neither logs nor builds the response, so a
-// single rmlog and a single APIGwRespJSON live here.
+// handleRequest fails closed until a claiming variant is configured, then routes on the resource template and method.
 func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
-	var (
-		status int
-		body   interface{}
-		err    error
-	)
+	// The routes exist once the claim group is deployed, but claiming stays off until an admin sets a variant.
+	variant := claim.LoadActiveClaimVariant(ctx)
+	if variant == nil {
+		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("Not found")), nil
+	}
 
 	switch request.Resource {
 	case claimInitiateResource:
-		status, body, err = initiate(ctx, request)
+		if request.HTTPMethod == http.MethodPost {
+			return handleClaimInitiate(ctx, request, variant)
+		}
 	case claimVerifyResource:
-		status, body, err = verify(ctx, request)
+		if request.HTTPMethod == http.MethodPost {
+			return handleClaimVerify(ctx, request, variant)
+		}
 	default:
-		status, body = http.StatusNotFound, utils.NewAPIStatus("Not found")
+		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("Not found")), nil
 	}
 
-	if err != nil {
-		rlog.Error(ctx).Err(err).Send()
-	}
-	return utils.APIGwRespJSON(status, body), nil
+	return utils.APIGwRespJSON(http.StatusMethodNotAllowed, utils.NewAPIStatus("Method not allowed")), nil
 }
 
 // ----------------------------------------------------------------------------
@@ -95,71 +90,47 @@ type ClaimInitiateResponse struct {
 	NodeID string `json:"node_id"`
 }
 
-// initiate performs the claim and returns the response status and body. It
-// neither logs nor builds the API Gateway response, so handleRequest keeps a
-// single rmlog call and a single APIGwRespJSON.
-//
-// A non-nil error is for the log only; the status and body returned alongside
-// it are what the caller sees, so internal detail never reaches the client.
-func initiate(ctx context.Context, request events.APIGatewayProxyRequest) (int, interface{}, error) {
-	// Fail closed when claiming is disabled. The route only exists in
-	// deployments that enable it, so this guards direct invocation.
-	variant := claim.CurrentVariant(ctx)
-	if !variant.IsValid() {
-		return http.StatusNotFound, utils.NewAPIStatus("Not found"), nil
-	}
-
-	if request.HTTPMethod != http.MethodPost {
-		return http.StatusMethodNotAllowed, utils.NewAPIStatus("Method not allowed"), nil
-	}
-
-	rctx, callerID, status := claim.ResolveCaller(ctx, request, variant)
+// handleClaimInitiate assigns a node ID to the caller's device. Internal errors are logged here and never reach the client.
+func handleClaimInitiate(ctx context.Context, request events.APIGatewayProxyRequest, variant claim.ClaimVariant) (events.APIGatewayProxyResponse, error) {
+	rctx, callerID, status := claim.ResolveCaller(ctx, request)
 	if status != 0 {
-		return status, utils.NewAPIStatus("Unauthorized"), nil
+		return utils.APIGwRespJSON(status, utils.NewAPIStatus("Unauthorized")), nil
 	}
 
 	var req ClaimInitiateRequest
 	if err := rmngrequest.ExtractRequestStruct(request, &req); err != nil {
-		return http.StatusBadRequest, utils.NewAPIStatus("mac_addr is required"), nil
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("mac_addr is required")), nil
 	}
 
-	key, err := claim.NewKey(variant, req.MacAddr, callerID)
+	claimKey, err := variant.NewClaimKey(req.MacAddr, callerID)
 	if err != nil {
-		if errors.Is(err, claim.ErrUnknownVariant) {
-			// A variant the binary does not understand is a misconfigured
-			// deployment, not a bad request.
-			return http.StatusInternalServerError, utils.NewAPIStatus("Claiming is misconfigured"), err
-		}
-		return http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err)), nil
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
 	}
 
-	nodeID, created, err := claim.Reserve(rctx, variant, key)
+	nodeID, created, err := claim.ReserveNodeID(rctx, variant, claimKey)
 	if err != nil {
-		if errors.Is(err, claim.ErrQuotaExceeded) {
-			max, _ := claim.Quota(ctx, variant)
-			return http.StatusForbidden,
-				utils.NewAPIStatus(fmt.Sprintf("node quota reached (max %d)", max)), nil
+		var exceeded claim.QuotaExceededError
+		if errors.As(err, &exceeded) {
+			return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus(fmt.Sprintf("node quota reached (max %d)", exceeded.Max))), nil
 		}
-		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to initiate claim"), err
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to initiate claim")), nil
 	}
 
 	if created {
-		return http.StatusCreated, ClaimInitiateResponse{NodeID: nodeID}, nil
+		return utils.APIGwRespJSON(http.StatusCreated, ClaimInitiateResponse{NodeID: nodeID}), nil
 	}
-	return http.StatusOK, ClaimInitiateResponse{NodeID: nodeID}, nil
+	return utils.APIGwRespJSON(http.StatusOK, ClaimInitiateResponse{NodeID: nodeID}), nil
 }
 
 // ----------------------------------------------------------------------------
 // verify — exchange a device CSR for a signed certificate and bind it.
 // ----------------------------------------------------------------------------
 
-// maxCSRPEMBytes bounds a submitted CSR. A P-256 CSR is a few hundred bytes in
-// PEM form, so this generous cap rejects oversized input before it reaches the
-// parser (Req 3.1).
+// maxCSRPEMBytes is far above a P-256 CSR's few hundred bytes; it rejects oversized input before parsing (Req 3.1).
 const maxCSRPEMBytes = 8 * 1024
 
-// errNotClaimed is returned when the caller holds no reservation for the
-// requested device; mapped to 403.
+// errNotClaimed means the caller holds no reservation for the device; mapped to 403.
 var errNotClaimed = errors.New("node not claimed")
 
 // errInvalidCSR marks a malformed or unusable CSR; mapped to 400.
@@ -182,120 +153,103 @@ type ClaimVerifyResponse struct {
 	CACertificate string `json:"ca_certificate"`
 }
 
-// verify runs the claim and returns the response status and body. It neither
-// logs nor builds the API Gateway response, so handleRequest keeps a single
-// rmlog call and a single APIGwRespJSON. A non-nil error is for the log only.
-func verify(ctx context.Context, request events.APIGatewayProxyRequest) (int, interface{}, error) {
-	variant := claim.CurrentVariant(ctx)
-	if !variant.IsValid() {
-		return http.StatusNotFound, utils.NewAPIStatus("Not found"), nil
-	}
-	if request.HTTPMethod != http.MethodPost {
-		return http.StatusMethodNotAllowed, utils.NewAPIStatus("Method not allowed"), nil
-	}
-
-	rctx, callerID, status := claim.ResolveCaller(ctx, request, variant)
+// handleClaimVerify exchanges a device CSR for a signed certificate bound to the caller's reserved node. Internal errors are logged here and never reach the client.
+func handleClaimVerify(ctx context.Context, request events.APIGatewayProxyRequest, variant claim.ClaimVariant) (events.APIGatewayProxyResponse, error) {
+	rctx, callerID, status := claim.ResolveCaller(ctx, request)
 	if status != 0 {
-		return status, utils.NewAPIStatus("Unauthorized"), nil
+		return utils.APIGwRespJSON(status, utils.NewAPIStatus("Unauthorized")), nil
 	}
 
 	var req ClaimVerifyRequest
 	if err := rmngrequest.ExtractRequestStruct(request, &req); err != nil {
-		return http.StatusBadRequest, utils.NewAPIStatus("mac_addr and csr are required"), nil
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("mac_addr and csr are required")), nil
 	}
 
-	key, err := claim.NewKey(variant, req.MacAddr, callerID)
+	claimKey, err := variant.NewClaimKey(req.MacAddr, callerID)
 	if err != nil {
-		if errors.Is(err, claim.ErrUnknownVariant) {
-			return http.StatusInternalServerError, utils.NewAPIStatus("Claiming is misconfigured"), err
-		}
-		return http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err)), nil
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
 	}
 
 	pub, err := parseCSRPublicKey(req.CSR)
 	if err != nil {
-		return http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err)), nil
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
 	}
 
-	// Reservation-table access is keyed on the caller's own MAC, so scope these
-	// grants to it rather than every device. GetReservation needs the read
-	// grant now; SetCAID (after a successful bind) needs the reserve grant.
-	if err := rctx.SetAllowMultiple([]string{utils.NodeAdminGetReservation.String(), utils.NodeAdminReserveID.String()}, key.MacAddr); err != nil {
-		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to authorize request"), err
+	// Scoped to the caller's own MAC: reading the reservation needs the read grant now, and recording the issuing CA after the bind needs the reserve grant.
+	if err := rctx.SetAllowMultiple([]string{utils.NodeAdminGetReservation.String(), utils.NodeAdminReserveID.String()}, claimKey.MacAddr); err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to authorize request")), nil
 	}
 
-	reservationDB := node_id_reservation_db.NewNodeIDReservationsDB(rctx)
-	reservation, err := reservationDB.GetReservation(key.MacAddr, key.ClaimantID)
+	nodeID, err := claim.LoadReservedNodeID(rctx, claimKey)
 	if err != nil {
 		// Fail closed: an unreadable reservation is never treated as absent
 		// permission to proceed.
-		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to validate claim"), err
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to validate claim")), nil
 	}
-	if reservation == nil || reservation.NodeID == "" {
-		return http.StatusForbidden, utils.NewAPIStatus(errNotClaimed.Error()), nil
+	if nodeID == "" {
+		return utils.APIGwRespJSON(http.StatusForbidden, utils.NewAPIStatus(errNotClaimed.Error())), nil
 	}
 
-	// The certificate is bound to exactly the node reserved for this caller, so
-	// scope the node-level grants the register/update helpers need to that one
-	// node ID — never "*". Only the reserved node ID reaches the bind path, so
-	// this confines the request to the caller's own device and keeps the RBAC
-	// layer a real backstop rather than a rubber stamp.
-	if err := rctx.SetAllowMultiple([]string{utils.NodeAdminAll.String(), utils.NodeAll.String(), utils.NodeWriteShadow.String()}, reservation.NodeID); err != nil {
-		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to authorize request"), err
+	// Scoped to the reserved node, never "*", so RBAC confines the bind to the caller's own device.
+	if err := rctx.SetAllowMultiple([]string{utils.NodeAdminAll.String(), utils.NodeAll.String(), utils.NodeWriteShadow.String()}, nodeID); err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to authorize request")), nil
 	}
 
 	issuer, caID, err := claim.BuildIssuer(ctx)
 	if err != nil {
-		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to issue certificate"), err
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to issue certificate")), nil
 	}
 
 	subject, validity, err := claim.LeafProfileDefaults(ctx)
 	if err != nil {
-		return http.StatusInternalServerError, utils.NewAPIStatus("Claiming is misconfigured"), err
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Claiming is misconfigured")), nil
 	}
 
 	result, err := issuer.Issue(ctx, pub, certissuer.Profile{
 		CAID:       caID,
-		CommonName: reservation.NodeID,
+		CommonName: nodeID,
 		Subject:    subject,
 		Validity:   validity,
 	})
 	if err != nil {
-		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to issue certificate"), err
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to issue certificate")), nil
 	}
 
 	// Provenance is stamped by the server, never taken from the request — see
 	// claim.ProvenanceTags.
 	tags := claim.ProvenanceTags(variant, callerID)
 
-	if err := bindCertificate(rctx, reservation.NodeID, result.CertPEM, node.RegistrationOf(req.Services, req.Roles, req.Capabilities), tags, callerID); err != nil {
-		// The certificate was signed but never bound, so it is not returned:
-		// handing back key material for an unbound Thing would leave the
-		// caller holding a credential the cloud does not recognize.
+	if err := bindCertificate(rctx, nodeID, result.CertPEM, node.RegistrationOf(req.Services, req.Roles, req.Capabilities), tags, callerID); err != nil {
+		// A signed but unbound certificate is never returned: the cloud would not recognise it.
 		var unavailable *node.RoleUnavailableError
 		if errors.As(err, &unavailable) {
 			rlog.Warn(rctx).Err(err).Send()
-			return http.StatusBadRequest, utils.NewAPIStatus(unavailable.Error()), nil
+			return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus(unavailable.Error())), nil
 		}
-		return http.StatusInternalServerError, utils.NewAPIStatus("Failed to register certificate"), err
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to register certificate")), nil
 	}
 
-	if err := reservationDB.SetCAID(key.MacAddr, key.ClaimantID, caID); err != nil {
+	if err := claim.RecordIssuingCA(rctx, claimKey, caID); err != nil {
 		// The node is bound and usable; only the bookkeeping of which CA
 		// signed it failed. Log it rather than failing a completed claim.
 		rlog.Error(ctx).Err(err).Msg("failed to record issuing CA on reservation")
 	}
 
-	return http.StatusCreated, ClaimVerifyResponse{
-		NodeID:        reservation.NodeID,
+	return utils.APIGwRespJSON(http.StatusCreated, ClaimVerifyResponse{
+		NodeID:        nodeID,
 		Certificate:   result.CertPEM,
 		CACertificate: result.ChainPEM,
-	}, nil
+	}), nil
 }
 
-// parseCSRPublicKey validates the CSR and returns its public key. Nothing else
-// from the CSR is used — in particular its subject is discarded, so the
-// certificate's identity cannot be influenced by the caller.
+// parseCSRPublicKey validates the CSR and returns only its public key; the subject is discarded so the caller cannot influence the certificate's identity.
 func parseCSRPublicKey(csrPEM string) (*ecdsa.PublicKey, error) {
 	if len(csrPEM) > maxCSRPEMBytes {
 		return nil, errInvalidCSR
@@ -320,21 +274,11 @@ func parseCSRPublicKey(csrPEM string) (*ecdsa.PublicKey, error) {
 	return pub, nil
 }
 
-// bindCertificate attaches the issued certificate to the node's Thing,
-// creating the Thing on a first claim and replacing the previous certificate
-// on a re-claim.
-//
-// Re-claim is the ordinary path here — a factory-erased device comes back and
-// asks again — so the replacement carries the claim's services and roles rather than
-// silently reverting the node to the base policy, and re-stamps provenance so
-// the tags survive too.
+// bindCertificate attaches the certificate to the node's Thing, creating it on a first claim and replacing the old certificate on a re-claim. A re-claim, the usual path after a factory erase, keeps the claim's services, roles and provenance tags rather than reverting to the base policy.
 func bindCertificate(rctx *rmngctx.RmngContext, nodeID, certPEM string, reg node.Registration, tags []string, adminID string) error {
 	err := node.ReplaceNodeInRmng(rctx, nodeID, certPEM, tags, reg)
 	if errors.Is(err, node.ErrNodeNotFound) {
-		// First claim only. Re-stamping on every re-claim would turn
-		// "registered at" into "last claimed at" and lose the date the node
-		// actually entered the fleet; the replacement certificate's own
-		// notBefore already records when it was re-issued.
+		// First claim only, so registered_at keeps the date the node joined the fleet; a re-issued certificate's notBefore records the re-claim.
 		firstTags := append(append([]string{}, tags...), claim.RegisteredAtTag(time.Now()))
 		_, err = node.RegisterNodeInRmng(rctx, certPEM, "", nil, firstTags, adminID, reg)
 	}

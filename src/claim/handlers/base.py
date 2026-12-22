@@ -36,24 +36,6 @@ class ClaimBase(Construct):
     def __init__(self, scope: Construct, id: str, common_resources: CommonResources, **kwargs) -> None:
         super().__init__(scope, id, **kwargs)
 
-        # A ManagedTable with no GSIs today. claimant_id is the partition key,
-        # so the only query beyond a point read — counting a caller's
-        # reservations for quota — is a base-table partition Query needing no
-        # index (see src/db/node_id_reservation_db). It is a ManagedTable, not a
-        # plain dynamodb.Table, so that a future GSI is added through the
-        # serialized orchestrator path (add_global_secondary_index) that every
-        # other table in the fleet uses, rather than a one-off CreateTable index.
-        #
-        # common_resources is deliberately omitted: with no GSIs the orchestrator
-        # is never invoked, and this separate stack has no GsiInfraCore to invoke
-        # anyway. Adding the first GSI here is therefore NOT free — it needs the
-        # rmng-base orchestrator's ARNs (published to SSM as GSI_TRIGGER_LAMBDA_ARN
-        # / GSI_STATE_MACHINE_ARN), resolved to a concrete string at synth time
-        # rather than a CFN dynamic ref (a ref as the custom-resource ServiceToken
-        # trips AWS::EarlyValidation::ResourceExistenceCheck), plus a
-        # GsiReadinessGate in this stack. See commit 43b3e645, which removed the
-        # earlier ManagedTable for exactly these cross-stack reasons; ManagedTable
-        # is reintroduced here only for the no-GSI ergonomics above.
         self.node_id_reservations_table = ManagedTable(
             self,
             "NodeIDReservationsTable",
@@ -72,18 +54,21 @@ class ClaimBase(Construct):
             removal_policy=RemovalPolicy.DESTROY,
         )
 
-        # Claiming CA signing key.
+        # Per-claimant quota overrides, keyed like the reservations so a claim reads its override with one GetItem.
+        self.claimant_quotas_table = ManagedTable(
+            self,
+            "ClaimantQuotasTable",
+            table_name=TABLE_NAMES['CLAIMANT_QUOTAS'],
+            partition_key=dynamodb.Attribute(
+                name="claimant_id",
+                type=dynamodb.AttributeType.STRING
+            ),
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+
+        # Claiming CA signing key, P-256 to match the ECDSA-SHA256 certificates it signs. It never leaves KMS, so even a compromised Lambda cannot sign offline, and every use is logged as kms:Sign in CloudTrail.
         #
-        # ECC_NIST_P256 / SIGN_VERIFY because every certificate this service
-        # issues is P-256 signed with ECDSA-SHA256. The key material is
-        # generated inside KMS and is not exportable, so no code path — and no
-        # compromise of a Lambda — can yield an offline signing capability.
-        # Each use is a kms:Sign entry in CloudTrail.
-        #
-        # DESTROY schedules key deletion (KMS pending window, recoverable until
-        # it lapses). Once deleted, the certificate chain of every device
-        # claimed by this deployment is permanently invalid and the key cannot
-        # be regenerated.
+        # DESTROY schedules deletion; once the KMS pending window lapses, every claimed device's chain is permanently invalid.
         self.claiming_ca_key = kms.Key(
             self,
             "ClaimingCAKey",

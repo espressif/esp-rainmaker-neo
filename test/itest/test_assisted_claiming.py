@@ -15,7 +15,6 @@ the suite stays green wherever claiming is switched off.
 """
 import calendar
 import json
-import os
 import tempfile
 import time
 import uuid
@@ -67,6 +66,8 @@ CLAIM_CONFIG = {
     "ca_validity_years": 30,
     "leaf_validity_years": 10,
 }
+# CLAIM_CONFIG sets no max_nodes_per_claimant, so a user without an override gets the server's built-in default.
+DEFAULT_MAX_NODES_PER_CLAIMANT = 20
 
 
 # ---------------------------------------------------------------- helpers
@@ -754,7 +755,7 @@ def test_user1(unpooled_user):
 
 def test_quota_is_enforced_and_is_a_lifetime_cap(unpooled_user, claimed_nodes):
     """Minting is bounded per caller, and repeat claims stay exempt."""
-    limit = int(os.environ.get("CLAIM_QUOTA_LIMIT", "20"))
+    limit = DEFAULT_MAX_NODES_PER_CLAIMANT
 
     first_mac = None
     rejected_at = None
@@ -778,6 +779,86 @@ def test_quota_is_enforced_and_is_a_lifetime_cap(unpooled_user, claimed_nodes):
     assert repeat.status_code == 200, repeat.text
 
 
+def _find_quota_override(admin, user_id):
+    """The listed override for user_id, walking every page, or None."""
+    start_key = None
+    while True:
+        resp = admin.claim_admin_list_quota_overrides(page_size=100, start_key=start_key)
+        assert resp.status_code == 200, resp.text
+        page = resp.json()
+        for listed in page["overrides"]:
+            if listed["user_id"] == user_id:
+                return listed
+        start_key = page.get("next_key")
+        if not start_key:
+            return None
+
+
+@pytest.fixture
+def quota_override_cleanup(admin_user):
+    """Deletes every override a test created, so a failed assertion cannot leave a user held to it."""
+    user_ids = []
+    yield user_ids
+    for user_id in user_ids:
+        admin_user.claim_admin_delete_quota_override(user_id)
+
+
+def test_admin_manages_a_users_quota_override(admin_user, unpooled_user, quota_override_cleanup):
+    """An admin creates an override by user name, reads, lists and changes it, and removing it returns the user to the default."""
+    user_id = unpooled_user.user_id
+
+    for denied in (
+        unpooled_user.claim_admin_list_quota_overrides(),
+        unpooled_user.claim_admin_create_quota_override(100, user_id=user_id),
+        unpooled_user.claim_admin_get_quota_override(user_id),
+    ):
+        assert denied.status_code == 403, denied.text
+
+    assert admin_user.claim_admin_get_quota_override(user_id).status_code == 404
+
+    created = admin_user.claim_admin_create_quota_override(5, user_name=unpooled_user.username)
+    assert created.status_code == 201, created.text
+    quota_override_cleanup.append(user_id)
+    assert created.json() == {"user_id": user_id}
+
+    got = admin_user.claim_admin_get_quota_override(user_id)
+    assert got.status_code == 200, got.text
+    assert got.json()["user_name"] == unpooled_user.username
+    assert got.json()["max_nodes"] == 5
+
+    listed = _find_quota_override(admin_user, user_id)
+    assert listed is not None, "the new override is missing from the list"
+    assert listed["user_name"] == unpooled_user.username
+    assert listed["max_nodes"] == 5
+
+    patched = admin_user.claim_admin_update_quota_override(user_id, 7)
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["max_nodes"] == 7
+    assert admin_user.claim_admin_get_quota_override(user_id).json()["max_nodes"] == 7
+
+    deleted = admin_user.claim_admin_delete_quota_override(user_id)
+    assert deleted.status_code == 204, deleted.text
+    assert admin_user.claim_admin_get_quota_override(user_id).status_code == 404
+
+
+def test_an_override_of_zero_blocks_new_claims_until_removed(admin_user, unpooled_user, claimed_nodes, quota_override_cleanup):
+    """An override of 0 stops a user claiming at initiate and names the limit; deleting it lets them claim again."""
+    user_id = unpooled_user.user_id
+    created = admin_user.claim_admin_create_quota_override(0, user_id=user_id)
+    assert created.status_code == 201, created.text
+    quota_override_cleanup.append(user_id)
+
+    blocked = _initiate(unpooled_user, _random_mac())
+    assert blocked.status_code == 403, blocked.text
+    assert "max 0" in blocked.json().get("message", ""), blocked.text
+
+    assert admin_user.claim_admin_delete_quota_override(user_id).status_code == 204
+
+    allowed = _initiate(unpooled_user, _random_mac())
+    assert allowed.status_code == 201, allowed.text
+    claimed_nodes.append(allowed.json()["node_id"])
+
+
 @pytest.mark.parametrize(
     "body,expected",
     [
@@ -798,7 +879,7 @@ def _not_before(cert):
 
 def test_admin_config_round_trips_and_mint_is_idempotent(admin_user, test_user1):
     """The admin config + mint API: a non-admin is refused, config
-    round-trips, and a repeat mint is a no-op against the already-bootstrapped CA."""
+    round-trips with the default quota stored, and a repeat mint is a no-op against the already-bootstrapped CA."""
     # A regular authenticated user is refused at the admin gate.
     denied = test_user1.claim_admin_set_config(CLAIM_CONFIG)
     assert denied.status_code == 403, denied.text
@@ -813,6 +894,8 @@ def test_admin_config_round_trips_and_mint_is_idempotent(admin_user, test_user1)
     assert cfg["subject"]["organization"] == "Espressif Systems"
     assert cfg["ca_validity_years"] == 30
     assert cfg["leaf_validity_years"] == 10
+    # CLAIM_CONFIG omits the quota, so the stored value is the default every user without an override gets.
+    assert cfg["max_nodes_per_claimant"] == DEFAULT_MAX_NODES_PER_CLAIMANT
 
     # A recognized-but-unimplemented mode is refused at the config API.
     bad = admin_user.claim_admin_set_config({**CLAIM_CONFIG, "mode": "device_attested"})

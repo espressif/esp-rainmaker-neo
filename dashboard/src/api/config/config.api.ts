@@ -85,6 +85,7 @@ function mapClientOutputs(outputs: ClientOutputs): RuntimeConfig {
     SMARTTHINGS_ENABLED: Boolean(outputs['rmng-st-cfg-core']),
     BRIDGE_ENABLED: Boolean(outputs['rmng-bridge-core']),
     CONTROLLER_ENABLED: Boolean(outputs['rmng-controller-base']),
+    CLAIMING_DEPLOYED: Boolean(outputs['rmng-claim-core']),
   }
 }
 

@@ -51,6 +51,8 @@ export interface RuntimeConfig {
   BRIDGE_ENABLED?: boolean
   /** Whether the optional `rmng-controller-base` stack, which owns the controller IoT policy, is deployed. */
   CONTROLLER_ENABLED?: boolean
+  /** Whether the optional `rmng-claim-core` stack, which serves assisted claiming and its admin API, is deployed. Claiming itself stays off until an admin enables it at runtime. */
+  CLAIMING_DEPLOYED?: boolean
   /** URL of the published client-outputs document this config was fetched from. */
   SERVER_URL?: string
 }
@@ -129,6 +131,11 @@ export function isControllerEnabled(): boolean {
   return useConfigStore.getState().config?.CONTROLLER_ENABLED === true
 }
 
+/** Whether the optional assisted-claiming stack (`rmng-claim-core`) is deployed, i.e. the claiming admin API is available. Whether claiming is on is runtime state read from that API. */
+export function isClaimingDeployed(): boolean {
+  return useConfigStore.getState().config?.CLAIMING_DEPLOYED === true
+}
+
 /** Get ESP User API base URL. */
 export function getEspUserApiUrl(): string {
   return fromConfig('ESP_USER_API_URL') ?? ''
@@ -137,6 +144,15 @@ export function getEspUserApiUrl(): string {
 /** Get API Gateway base URL. */
 export function getApiGatewayUrl(): string {
   return fromConfig('API_GATEWAY_URL') ?? ''
+}
+
+/** The API Gateway URL of path: "/v1/admin/x" -> "https://api.example.com/v1/admin/x". Throws when the base URL is not configured yet. */
+export function buildApiGatewayUrl(path: string): string {
+  const baseUrl = getApiGatewayUrl()
+  if (!baseUrl) {
+    throw new Error('API Gateway URL is not configured')
+  }
+  return `${baseUrl.replace(/\/$/, '')}${path}`
 }
 
 /** Get AWS region (defaults to us-east-1 before config resolves). */

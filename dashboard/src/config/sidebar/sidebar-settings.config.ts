@@ -7,7 +7,7 @@
 import type { TFunction } from "i18next";
 import type { SidebarGroupConfig } from "@espressif/dashboard-ui-components/components";
 import { sidebarIcons } from "./sidebar-icons.config";
-import { isAlexaEnabled, isGvaEnabled, isSmartThingsEnabled } from "@/lib/config";
+import { isAlexaEnabled, isClaimingDeployed, isGvaEnabled, isSmartThingsEnabled } from "@/lib/config";
 
 export function getSettingsSidebarGroup(t: TFunction): SidebarGroupConfig {
   const group = sidebarIcons.settings;
@@ -33,6 +33,17 @@ export function getSettingsSidebarGroup(t: TFunction): SidebarGroupConfig {
               label: t("sidebar.voiceAssistants", "Voice assistants"),
               icon: group.items["voice-assistants"],
               path: "/home/settings/voice-assistants",
+            },
+          ]
+        : []),
+      // Assisted claiming is its own optional stack; without it the admin API the page calls does not exist.
+      ...(isClaimingDeployed()
+        ? [
+            {
+              id: "claiming",
+              label: t("sidebar.claiming", "Assisted claiming"),
+              icon: group.items.claiming,
+              path: "/home/settings/claiming",
             },
           ]
         : []),

@@ -6,6 +6,8 @@ package claim_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -18,7 +20,13 @@ import (
 
 	"github.com/espressif/esp-rainmaker-neo/src/claim"
 	"github.com/espressif/esp-rainmaker-neo/src/claim/ca_bootstrap"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_id_reservation_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
+	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
+	"github.com/espressif/esp-rainmaker-neo/src/utils"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
 
 // clearConfigCache drops the process-lifetime cache for the claiming-config
@@ -94,19 +102,19 @@ var _ = Describe("Claim", func() {
 
 	Describe("claim keys", func() {
 		It("keys the user_authenticated variant on {mac, caller}", func() {
-			key, err := claim.NewKey(claim.VariantUserAuthenticated, "AA:BB:CC:DD:EE:FF", callerA)
+			claimKey, err := claim.VariantUserAuthenticated.NewClaimKey("AA:BB:CC:DD:EE:FF", callerA)
 			Expect(err).To(BeNil())
-			Expect(key.MacAddr).To(Equal("AABBCCDDEEFF"))
-			Expect(key.ClaimantID).To(Equal(callerA))
+			Expect(claimKey.MacAddr).To(Equal("AABBCCDDEEFF"))
+			Expect(claimKey.ClaimantID).To(Equal(callerA))
 		})
 
 		// The isolation property. Two callers claiming one MAC must not
 		// collide, or the second claim would replace the certificate on the
 		// first caller's in-service device.
 		It("gives different callers different keys for the same MAC", func() {
-			a, err := claim.NewKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", callerA)
+			a, err := claim.VariantUserAuthenticated.NewClaimKey("AABBCCDDEEFF", callerA)
 			Expect(err).To(BeNil())
-			b, err := claim.NewKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", callerB)
+			b, err := claim.VariantUserAuthenticated.NewClaimKey("AABBCCDDEEFF", callerB)
 			Expect(err).To(BeNil())
 			Expect(a).NotTo(Equal(b))
 			Expect(a.MacAddr).To(Equal(b.MacAddr))
@@ -115,100 +123,157 @@ var _ = Describe("Claim", func() {
 		// Possession is proven in this variant, so one device is one identity
 		// regardless of who is holding it.
 		It("keys device_attested on the MAC alone, ignoring the caller", func() {
-			a, err := claim.NewKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", callerA)
+			a, err := claim.VariantDeviceAttested.NewClaimKey("AABBCCDDEEFF", callerA)
 			Expect(err).To(BeNil())
-			b, err := claim.NewKey(claim.VariantDeviceAttested, "aa:bb:cc:dd:ee:ff", callerB)
+			b, err := claim.VariantDeviceAttested.NewClaimKey("aa:bb:cc:dd:ee:ff", callerB)
 			Expect(err).To(BeNil())
 			Expect(a).To(Equal(b))
 		})
 
 		It("never lets a caller ID collide with the device_attested sentinel", func() {
-			device, err := claim.NewKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", "")
+			device, err := claim.VariantDeviceAttested.NewClaimKey("AABBCCDDEEFF", "")
 			Expect(err).To(BeNil())
 			// A caller would have to authenticate as this literal ID to collide.
-			impostor, err := claim.NewKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", device.ClaimantID)
+			impostor, err := claim.VariantUserAuthenticated.NewClaimKey("AABBCCDDEEFF", device.ClaimantID)
 			Expect(err).To(BeNil())
 			Expect(impostor.ClaimantID).To(Equal(device.ClaimantID))
 			Expect(device.ClaimantID).To(HavePrefix("__"), "sentinel should be syntactically reserved")
 		})
 
 		It("requires an authenticated caller where the variant has no other proof", func() {
-			_, err := claim.NewKey(claim.VariantUserAuthenticated, "AABBCCDDEEFF", "")
+			_, err := claim.VariantUserAuthenticated.NewClaimKey("AABBCCDDEEFF", "")
 			Expect(err).NotTo(BeNil())
 		})
 
-		It("rejects an unknown variant", func() {
-			_, err := claim.NewKey(claim.Variant("nonsense"), "AABBCCDDEEFF", callerA)
-			Expect(err).To(MatchError(claim.ErrUnknownVariant))
-		})
-
 		It("rejects a malformed MAC before considering the caller", func() {
-			_, err := claim.NewKey(claim.VariantUserAuthenticated, "nope", callerA)
+			_, err := claim.VariantUserAuthenticated.NewClaimKey("nope", callerA)
 			Expect(err).NotTo(BeNil())
 		})
 	})
 
 	Describe("variant properties", func() {
-		It("requires a caller except in device_attested", func() {
-			Expect(claim.VariantUserAuthenticated.RequiresCaller()).To(BeTrue())
-			Expect(claim.VariantDeviceAttested.RequiresCaller()).To(BeFalse())
+		It("parses known modes only", func() {
+			Expect(claim.ParseVariant("user_authenticated")).To(Equal(claim.VariantUserAuthenticated))
+			Expect(claim.ParseVariant(" device_attested ")).To(Equal(claim.VariantDeviceAttested))
+			// Retired names must not quietly resolve to anything.
+			for _, mode := range []string{"", "nonsense", "owner", "convenience"} {
+				_, err := claim.ParseVariant(mode)
+				Expect(err).To(MatchError(claim.ErrUnknownVariant))
+			}
 		})
 
-		It("validates known variants only", func() {
-			Expect(claim.VariantUserAuthenticated.IsValid()).To(BeTrue())
-			Expect(claim.VariantDeviceAttested.IsValid()).To(BeTrue())
-			Expect(claim.Variant("").IsValid()).To(BeFalse())
-			// Retired names must not quietly resolve to anything.
-			Expect(claim.Variant("owner").IsValid()).To(BeFalse())
-			Expect(claim.Variant("convenience").IsValid()).To(BeFalse())
+		It("round-trips every variant through its mode", func() {
+			for _, v := range []claim.ClaimVariant{claim.VariantUserAuthenticated, claim.VariantDeviceAttested} {
+				Expect(claim.ParseVariant(v.Mode())).To(Equal(v))
+			}
 		})
 	})
 
 	Describe("quota", func() {
-		var ctx context.Context
+		const (
+			claimantID      = "quota-claimant"
+			otherClaimantID = "quota-other-claimant"
+		)
+
+		var (
+			rctx             *rmngctx.RmngContext
+			reservationCount int
+		)
+
+		setOverride := func(id string, maxNodes int) {
+			adminCtx := rmngctx.NewRmngContext(user.NewUser("quota-admin"))
+			adminCtx.SetAllow(utils.NodeAdminWriteClaimantQuota, id)
+			_, err := claimant_quota_db.NewClaimantQuotasDB(adminCtx).CreateClaimantQuota(id, maxNodes)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		// reserve gives the claimant n more reservations, each for a distinct MAC.
+		reserve := func(n int) {
+			for i := 0; i < n; i++ {
+				macAddr := fmt.Sprintf("AABBCCDD%04X", reservationCount)
+				seedCtx := rmngctx.NewRmngContext(user.NewUser("quota-seeder"))
+				seedCtx.SetAllow(utils.NodeAdminReserveID, macAddr)
+				entry := node_id_reservation_db.ReservationEntry{MacAddr: macAddr, ClaimantID: claimantID, NodeID: fmt.Sprintf("node-%d", reservationCount)}
+				Expect(node_id_reservation_db.NewNodeIDReservationsDB(seedCtx).CreateReservation(entry)).To(Succeed())
+				reservationCount++
+			}
+		}
+
+		enforce := func() error {
+			return claim.VariantUserAuthenticated.EnforceQuota(rctx, claimantID)
+		}
+
+		// expectLimit asserts the claimant may hold limit reservations and no more.
+		expectLimit := func(limit int) {
+			if limit > 0 {
+				reserve(limit - 1)
+				Expect(enforce()).To(Succeed())
+				reserve(1)
+			}
+			Expect(enforce()).To(MatchError(claim.QuotaExceededError{Max: limit}))
+		}
 
 		BeforeEach(func() {
-			ctx = context.Background()
-			awscommon.SetSSMClient(mock.NewMockSSM())
-			clearConfigCache()
+			test_utils.TestSetup()
+			reservationCount = 0
+			rctx = rmngctx.NewRmngContext(user.NewUser(claimantID))
+			rctx.SetAllow(utils.NodeAdminGetClaimantQuota, claimantID)
+			rctx.SetAllow(utils.NodeAdminCountReservations, claimantID)
 		})
 
-		It("applies the default limit when a caller is authenticated and none is configured", func() {
-			n, applies := claim.Quota(ctx, claim.VariantUserAuthenticated)
-			Expect(applies).To(BeTrue())
-			Expect(n).To(Equal(claim.DefaultMaxNodesPerClaimant))
+		It("honours a configured quota", func() {
+			storeClaimingConfig(context.Background(), ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 3})
+			expectLimit(3)
 		})
 
-		It("honours a configured override", func() {
-			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 3})
-			n, applies := claim.Quota(ctx, claim.VariantUserAuthenticated)
-			Expect(applies).To(BeTrue())
-			Expect(n).To(Equal(3))
+		It("blocks new claims when the configured quota is zero", func() {
+			storeClaimingConfig(context.Background(), ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 0})
+			expectLimit(0)
 		})
 
-		It("falls back to the default when the configured quota is zero", func() {
-			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 0})
-			n, applies := claim.Quota(ctx, claim.VariantUserAuthenticated)
-			Expect(applies).To(BeTrue())
-			Expect(n).To(Equal(claim.DefaultMaxNodesPerClaimant))
+		It("prefers a higher override to the configured quota", func() {
+			storeClaimingConfig(context.Background(), ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 3})
+			setOverride(claimantID, 5)
+			expectLimit(5)
 		})
 
-		// device_attested has no caller to count against, and needs no count:
-		// the secrets service bounds issuance to real manufactured devices.
-		It("does not apply to device_attested", func() {
-			n, applies := claim.Quota(ctx, claim.VariantDeviceAttested)
-			Expect(applies).To(BeFalse())
-			Expect(n).To(Equal(0))
+		It("prefers a lower override to the configured quota", func() {
+			storeClaimingConfig(context.Background(), ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 3})
+			setOverride(claimantID, 1)
+			expectLimit(1)
 		})
 
-		It("ignores a configured quota in a variant with no quota", func() {
-			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 99})
-			_, applies := claim.Quota(ctx, claim.VariantDeviceAttested)
-			Expect(applies).To(BeFalse())
+		It("holds a claimant overridden to zero at zero, not the default", func() {
+			setOverride(claimantID, 0)
+			expectLimit(0)
+		})
+
+		It("applies an override only to its own claimant", func() {
+			storeClaimingConfig(context.Background(), ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 3})
+			setOverride(otherClaimantID, 1)
+			expectLimit(3)
+		})
+
+		It("fails rather than falling back when the override cannot be read", func() {
+			setOverride(claimantID, 0)
+			unauthorized := rmngctx.NewRmngContext(user.NewUser(claimantID))
+			err := claim.VariantUserAuthenticated.EnforceQuota(unauthorized, claimantID)
+			Expect(err).To(HaveOccurred())
+			var exceeded claim.QuotaExceededError
+			Expect(errors.As(err, &exceeded)).To(BeFalse())
+		})
+
+		// device_attested has no caller to count against, and needs no count: the secrets service bounds issuance to real manufactured devices.
+		It("never refuses device_attested, whatever the configuration, override or count", func() {
+			storeClaimingConfig(context.Background(), ca_bootstrap.ClaimingConfig{MaxNodesPerClaimant: 1})
+			setOverride(claimantID, 0)
+			reserve(3)
+			unauthorized := rmngctx.NewRmngContext(user.NewUser(claimantID))
+			Expect(claim.VariantDeviceAttested.EnforceQuota(unauthorized, claimantID)).To(Succeed())
 		})
 	})
 
-	Describe("current variant", func() {
+	Describe("active variant", func() {
 		var ctx context.Context
 
 		BeforeEach(func() {
@@ -219,11 +284,16 @@ var _ = Describe("Claim", func() {
 
 		It("reads the variant from the claiming configuration", func() {
 			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "user_authenticated"})
-			Expect(claim.CurrentVariant(ctx)).To(Equal(claim.VariantUserAuthenticated))
+			Expect(claim.LoadActiveClaimVariant(ctx)).To(Equal(claim.VariantUserAuthenticated))
 		})
 
-		It("reports an invalid variant when no mode is configured", func() {
-			Expect(claim.CurrentVariant(ctx).IsValid()).To(BeFalse())
+		It("reports no variant when no mode is configured", func() {
+			Expect(claim.LoadActiveClaimVariant(ctx)).To(BeNil())
+		})
+
+		It("reports no variant for a recognized but unimplemented mode", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "device_attested"})
+			Expect(claim.LoadActiveClaimVariant(ctx)).To(BeNil())
 		})
 	})
 
@@ -268,29 +338,29 @@ var _ = Describe("Provenance tags", func() {
 	// proven by hardware. They must not be indistinguishable after the fact.
 	It("distinguishes device-attested claims", func() {
 		tags := claim.ProvenanceTags(claim.VariantDeviceAttested, "")
-		Expect(tags).To(ConsistOf("registered_from:auth-claim"))
+		Expect(tags).To(ConsistOf("registered_from:self-claim"))
 	})
 
 	// The device_attested claim key is the MAC alone, but a user may still
 	// have driven the claim — record who, without putting them in the key.
 	It("records the creator for a device-attested claim when a user drove it", func() {
 		tags := claim.ProvenanceTags(claim.VariantDeviceAttested, callerID)
-		Expect(tags).To(ConsistOf("registered_from:auth-claim", "created_by:"+callerID))
+		Expect(tags).To(ConsistOf("registered_from:self-claim", "created_by:"+callerID))
 	})
 
 	// The key's claimant under device_attested is a sentinel, not a person.
 	It("never surfaces the device sentinel as a creator", func() {
-		sentinelKey, err := claim.NewKey(claim.VariantDeviceAttested, "AABBCCDDEEFF", "")
+		sentinelKey, err := claim.VariantDeviceAttested.NewClaimKey("AABBCCDDEEFF", "")
 		Expect(err).To(BeNil())
 		tags := claim.ProvenanceTags(claim.VariantDeviceAttested, sentinelKey.ClaimantID)
-		Expect(tags).To(ConsistOf("registered_from:auth-claim"))
+		Expect(tags).To(ConsistOf("registered_from:self-claim"))
 		for _, t := range tags {
 			Expect(t).NotTo(ContainSubstring("__"))
 		}
 	})
 
 	It("never labels a claimed node as dashboard-registered", func() {
-		for _, v := range []claim.Variant{claim.VariantUserAuthenticated, claim.VariantDeviceAttested} {
+		for _, v := range []claim.ClaimVariant{claim.VariantUserAuthenticated, claim.VariantDeviceAttested} {
 			for _, t := range claim.ProvenanceTags(v, callerID) {
 				Expect(t).NotTo(Equal("registered_from:dashboard"))
 			}
@@ -317,10 +387,6 @@ var _ = Describe("Provenance tags", func() {
 		zone := time.FixedZone("IST", 5*3600+1800)
 		local := claim.RegisteredAtTag(time.Date(2026, 7, 29, 7, 45, 30, 0, zone))
 		Expect(local).To(Equal("registered_at:2026-07-29T02:15:30Z"))
-	})
-
-	It("returns nothing for an unknown variant", func() {
-		Expect(claim.ProvenanceTags(claim.Variant("nonsense"), callerID)).To(BeEmpty())
 	})
 
 	It("emits well-formed key:value tags", func() {

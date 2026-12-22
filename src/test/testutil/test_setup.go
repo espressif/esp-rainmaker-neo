@@ -16,6 +16,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/admin_config_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/assoc_request_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
@@ -148,6 +149,7 @@ func TestSetup() {
 	dynamoDBMock.AddSecondaryIndex(node_reg_req_db.NodeRegReqsListIndex, node_reg_req_db.NodeRegReqsTable, "gsi_pk", "created_at")
 	dynamoDBMock.AddTable(node_reg_failed_nodes_db.NodeRegFailedNodesTable, "request_id", "node_id")
 	dynamoDBMock.AddTable(node_id_reservation_db.NodeIDReservationsTable, "claimant_id", "mac_addr")
+	dynamoDBMock.AddTable(claimant_quota_db.ClaimantQuotasTable, "claimant_id", "")
 	dynamoDBMock.AddTable(timeseries_db.RawTSDataTable, "node_key_dt", "ts")
 	dynamoDBMock.AddTable(processed_ts_db.ProcessedTSDataTable, "node_key_dt", "interval_key")
 	dynamoDBMock.AddTable(admin_config_db.AdminConfigTableName, "config_key", "")

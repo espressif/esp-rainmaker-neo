@@ -12,6 +12,7 @@ import {
   Cpu,
   FileStack,
   Group,
+  KeyRound,
   Pencil,
   Package,
   Palette,
@@ -51,6 +52,7 @@ export const sidebarIcons = {
     items: {
       "voice-assistants": Bot,
       "push-notifications": BellRing,
+      claiming: KeyRound,
       "post-deployment": ShieldCheck,
       branding: Palette,
     },
