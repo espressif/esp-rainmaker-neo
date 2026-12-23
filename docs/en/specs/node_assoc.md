@@ -417,6 +417,7 @@ The Lambda iterates all registered node services and calls `Delete(nodeID)` on e
 2. **Delete schedules** via schedule service — removes `schedules` and `schedulesVer` from `rmng-nodes`, notifies device
 3. **Delete timeseries data** via timeseries service:
    - Reads node's parameter names and data types from `rmng-nodes.config`
+   - Each time_series device param is purged under `<device>.<param>` and the bare `<param>`; each time_series service param under `<service>.<param>`
    - For each `(key, dt)` combination:
      - Construct partition key: `<node_id>.<key>.<dt>`
      - TableName: `rmng-raw-ts-data` — Query by partition key, batch delete all items

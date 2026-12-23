@@ -71,7 +71,7 @@ node at one instant. As stored in the raw table it carries:
 | Field | Meaning |
 |---|---|
 | `node_id` | The publishing node |
-| `key` | Parameter name (e.g. `temperature`, `energy`) |
+| `key` | Data point key `<device>.<param>` (e.g. `Sensor.Temperature`); a single-device node may send the bare `<param>` |
 | `dt` | Data type string (e.g. `int`, `float`, `bool`, `string`) |
 | `value` | The reading — any JSON scalar |
 | `ts` | Sample timestamp (see §2.4 on units) |
@@ -239,7 +239,7 @@ SELECT
 FROM 'rainmaker/nodes/+/ts/+'
 ```
 
-The message payload therefore supplies `k` (key), `dt` (data type), `t`
+The message payload therefore supplies `k` (key: `<device>.<param>`, e.g. `Sensor.Temperature`; a single-device node may send the bare `<param>`), `dt` (data type), `t`
 (timestamp), `v` (value), and optionally `tz`, `cumulative` and `d`; the node ID
 and topic name are lifted from the topic itself. The rule's single action is
 a `DynamoDBv2` `PutItem` into the raw table (`raw_ts_data`), assuming an IoT
@@ -273,8 +273,8 @@ The `node_ts_batch_rule` subscribes to
   "topic_name": "group-1",
   "payload": {
     "data": [
-      {"k": "temperature", "dt": "float", "t": 1743656583000, "v": 25.5, "tz": "UTC"},
-      {"k": "energy", "dt": "int", "t": 1743656583000, "v": 42, "cumulative": true}
+      {"k": "Sensor.Temperature", "dt": "float", "t": 1743656583000, "v": 25.5, "tz": "UTC"},
+      {"k": "Meter.Energy", "dt": "int", "t": 1743656583000, "v": 42, "cumulative": true}
     ]
   }
 }
@@ -450,7 +450,7 @@ the three `GET` paths is documented under the `Node Timeseries` tag in
 `Put` is unsupported (data enters only via MQTT). `Delete` is an
 internal-only purge, not a user API: it removes all raw and processed data
 for the node — it reads the node config to learn the parameter list, then
-batch-deletes each `(key, data_type)` from both tables — and runs only from
+batch-deletes each `(key, data_type)` from both tables, where a device param's keys are `<device>.<param>` and the bare `<param>` too, which ingest stores as sent, and a service param's key is `<service>.<param>` — and runs only from
 the `node_data_reset` Lambda when a node is removed from its group or reset
 (see [node_assoc.md](node_assoc.md#async-cleanup-node_data_reset-lambda)).
 
