@@ -72,6 +72,7 @@ Expert in Go, Python, AWS architecture and clean backend development. Focus on i
 - When adding a new API:
   - Add the spec to `docs/api/*_Swagger.yaml`
   - Add the morpheus CLI command and an example config for every new user or admin feature, and the admin dashboard screen for every new admin feature
+  - Name a CLI command after its action, as its sibling commands and its RBAC action do (`get`, `update`, `clear`), never after the HTTP verb (`patch`)
   - Add or update the feature's spec in `docs/en/specs/` with the `sync-docs` skill
   - Respond exactly once and log the error once: see Error Handling and Logging in `go-rules.md`
 - Before adding an endpoint or a request field, check whether an existing endpoint, MQTT topic or credentials route already does it; the MR says why it does not fit.
@@ -96,6 +97,8 @@ Expert in Go, Python, AWS architecture and clean backend development. Focus on i
 ## Cost
 - Compare the DynamoDB reads, writes and other AWS calls per request or message with main.
 - Keep frequent user operations cheap
+- Keep large or growing data off an item a frequent path reads: DynamoDB charges a read on the whole item whatever the projection returns, so give such data its own item or table
+- Keep stored attribute names and stored values short in a table read often: the names count toward item size and read cost
 - A feature only some deployments use adds no per-request cost to the rest: for example, bridge nodes should not add cost to the rest of the devices.
 - Add a GSI only when no existing key or index serves the query, and say why in the MR.
 

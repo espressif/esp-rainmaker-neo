@@ -43,6 +43,9 @@ N. type(scope): title - feature
    Change: ...
    Tests and docs: ...
 
+## Tests
+One table per layer (rules, DB, service, handler, integration) listing the cases each commit adds.
+
 ## Merge requests
 One, or how the commits split into separate small MRs and their order.
 

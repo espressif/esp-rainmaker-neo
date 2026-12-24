@@ -23,7 +23,7 @@ Name each one that is missing and ask the user to add it. Do not design a part w
 
 1. Read what the user gave, the feature's spec in `docs/en/specs/` when one exists, and the specs of the features it builds on.
 2. State who uses the feature and what they can do when it is done.
-3. Ask about every behaviour the request leaves undecided, and recommend a default for each. Do not assume.
+3. Ask about every behaviour the request leaves undecided, and recommend a default for each. Do not assume. Ask them all at once, with the question tool when there is one.
 
 ## 2. Read how the codebase already solves it
 
@@ -92,4 +92,4 @@ Each decision: what was chosen, why, and what was rejected.
 
 ## 6. Write the spec
 
-Write the design into the feature's spec in `docs/en/specs/`, in the structure and style `sync-docs` sets: the diagrams, the decisions under `Key design decisions` with what was rejected and why, and new limits in `docs/en/specs/limits.md`. Then `implementation-plan` divides the feature into parts, and once it is built `sync-docs` brings the spec in line with what was actually built.
+Write the design into the feature's spec in `docs/en/specs/`, in the structure and style `sync-docs` sets: the diagrams, the decisions under `Key design decisions` with what was rejected and why, and new limits in `docs/en/specs/limits.md`. Write every new or changed API into the Swagger in `docs/api/` at the same time. Then `implementation-plan` divides the feature into parts, and once it is built `sync-docs` brings the spec in line with what was actually built.
