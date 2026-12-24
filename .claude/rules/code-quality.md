@@ -45,8 +45,10 @@ Before writing a function, search for one that already does it: `src/utils/`, `s
 ## Smallest Change
 Write the least code that does what was asked.
 - No code that nothing calls: no unused parameters, fields or return values, and no options or flags for a case nobody asked for.
+- No result struct, wrapper or filter helper whose output the caller can get from what it already holds.
 - Delete what the change leaves without a caller: functions, fields, environment variables, files, and checks that cannot fire. Before deleting a parameter of a hook or CDK helper, check `../addon_modules` for callers too.
 - No thin wrapper that only forwards to one function, and no 3 to 5 line function that has a single caller and provides no real abstraction, unless it adds significant readability: write those lines where they are used. Exception: the service-package operation that `go-rules.md` (Layers) puts between a handler and a DB package.
+- Count a package's functions as cost: fold a helper into its only caller unless it names a step of the operation, and let one helper serve near-identical cases.
 - Change existing code in place. Do not add a second code path next to the old one, and do not keep legacy or backward-compatibility code unless asked or `backend.md` (Compatibility) requires it.
 
 ## Commenting

@@ -41,6 +41,7 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 
 - A function that needs an upward import is in the wrong layer. Move the function, or rethink the service abstractions. Do not add the import, and do not copy the function to break an import cycle.
 - A type other than an entity struct that two layers need lives in the lower one.
+- Product rules (roles, permissions, defaults) live in a service package, never in `src/utils`; a DB package that stores them keeps its own storage struct instead of importing the rule types.
 - An entity has two or three structs: the storage struct in its DB package (see DynamoDB Access below), the external API or MQTT struct with `json` tags, and, when the service package needs fields the other two do not carry, one used inside the service package with no `json` tags. The API struct lives in the handler, or in the service package when two handlers share it.
 - Two handlers that need the same logic get it from a service package or a utility function in `src/utils`.
 - When a handler needs a DB call, add or extend an operation in the service package and call that.
@@ -59,6 +60,7 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 - If generating a new error (nothing to wrap), use `rmerror.NewRMError(nil, "<what went wrong>")`, not `fmt.Errorf`
 - Return API errors with `utils.APIErrorRespJSON(err)`. Set the HTTP status and client message on the `RMError` where the cause is known: `rmerror.NewRMError(err, "subgroup not in db").WithClientStatus(http.StatusNotFound, "Subgroup not found")`. An outer level can replace only the message with `WithClientMessage()`; the outermost level that set each value wins. An error with no client status returns `500 Internal Server Error`
 - A client message is short and says what went wrong and what the caller can do about it.
+- When a request did part of its work before it failed, the message says what was done and what is left: `Subgroup k3x was created, but its custom data was not saved: <reason>. Send it with PATCH`.
 - Never put `err.Error()` in a response body. `rmerror.TopMessage()` is temporary, for handlers not yet migrated; don't use it in new code
 - Branch on an error with `errors.Is` or `errors.As` against a sentinel or type, never on its message text
 - Log only through `rlog.<Level>(ctx)`
@@ -89,6 +91,7 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 - One test file per feature or source file (like the itests' `test_<feature>.py`), with a `Describe` per section, instead of many small test files
 - Assert a write, publish or delete on the mock's stored row or recorded call, not only on `err == nil` or the status code
 - Test edge cases and error conditions — always include **negative cases** (invalid input, missing resource, AWS error paths)
+- A permission rule gets one table spec over every role × operation × resource state, and a spec for each change of a member's access that checks the access before the change and again after it; a refusal also asserts the stored row is unchanged.
 - Keep tests readable and maintainable
 - Add DynamoDB read and write profiles to important unit tests using the mock.Profile struct and print them after suite using test_utils.CreateCommonSummaryFile()
 - Assert the read and write counts of each create, update and frequent path with `mock.Profile`; an MR that changes an existing count says why.
@@ -111,6 +114,9 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 - Single item: if the item doesn't exist, return an error.
 - Multiple items: if there are no items, return an empty list instead of an error.
 - Always create separate DB structs for each table, with a `dynamodbav:""` tag on each field.
+- The DB package owns the stored shape: it normalises what it reads and writes and refuses a corrupt item, so no caller repeats the check.
+- Update only the attributes or map keys a request names (`SET custom_data.#key`), never rewrite the whole item, so concurrent edits to other keys survive without a version check.
+- Prefer ordered single-item writes over a transaction; use a transaction only when a half-done write would be visible and harmful, and say why in a comment.
 - All DynamoDB access goes through `dynamodbutil.Table[T]`, never the raw client. Call `attributevalue` directly only for what a table does not handle, such as a single attribute value or a stream record.
 - Do not read an item you already hold or are about to write. Pass the item down to the function that needs it, and use the item `Table.Update` returns instead of a `Get` after the write. This holds across a Lambda invoke too: put the item in the event.
 - To check one item, read that item's row; never list the partition and search it.
@@ -123,6 +129,7 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 - **Checks live in the DB layer, not the caller.** Every DB helper performs its own `IsAuthorized` check, unless it serves a caller that has already checked (the `Authorized` suffix below); callers do not re-check before calling. A caller adds an explicit check only when the DB layer cannot express the constraint (rare). A DB method that needs no check at all says why in a one-line comment.
 - **Fail closed.** On an authorization path, an error, an empty allow-list or a missing value denies. It never falls back to allow, and identity comes only from the verified token, never from a body, path or query value.
 - **A DB function that leaves the `IsAuthorized` check to its caller ends in `Authorized`** (`removeUserFromGroupAuthorized`), so the caller knows the check is its responsibility. Call one only where the caller has already checked; never use it to get past an RBAC error.
+- **Decide with actions, not role names.** Who may do something is an action in `src/utils/actions.go` checked with `IsAuthorized`, never a comparison with a role string (`primary`, `secondary`).
 - **Avoid `*All` wildcards in `IsAuthorized` or `SetAllow`.** Use the most specific action in `src/utils/actions.go`. Wildcards are reserved for constructing fully-trusted accessors at process boundaries; a wildcard used on purpose carries a comment saying why.
 - **Use the caller's context.** Build a system-actor context (`rmngctx.NewRmngContextWithCtx(ctx, utils.NewSystemActor())`) only where the caller's own context cannot do the work or the actor is genuinely system-level.
 - **Grant the minimum a downstream chain needs.** When a function grants permissions for its caller's next step, grant the union of what that chain actually checks — not the convenience wildcard. Over-granting is a privilege escalation (a secondary user gains rights their primary's restrictions deny).

@@ -53,3 +53,5 @@ Say a change was intended only when the commit message, the MR description, a co
 - When the MR has a pipeline, read its result. Do not re-run lint or tests locally.
 - Reading the MR title, description and pipeline needs the GitLab MCP server. When it is not present in the session, skip that step and ask the user to paste the title and description and to tell you the pipeline result.
 - Trial-merge against the current target branch with `git merge-tree` and report conflicts.
+- Read the resolved threads too, and check each fix still holds in the current code.
+- When the user asks you to reply on or resolve threads, resolve only one whose change the code shows; leave a thread that holds an opinion or a decision open for its author.

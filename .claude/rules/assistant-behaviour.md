@@ -17,6 +17,9 @@ Don't invent changes other than what's explicitly requested.
 ## Questions Are Not Instructions
 Answer a question with one recommendation and wait for a go-ahead before editing. 
 
+## Learn From Corrections
+When the author corrects you or points out something you missed, ask whether it should go into a rule or skill, naming the file and the line you would add. Edit it only after a yes, and never commit it unasked.
+
 ## No Unnecessary Confirmations
 Don't ask for confirmation of information already provided in the context.
 
