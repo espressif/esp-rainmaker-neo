@@ -97,9 +97,11 @@ func getParameter(ctx context.Context, name string, withDecryption bool) (string
 	return *result.Parameter.Value, nil
 }
 
+const envCachePrefix = "SSM_"
+
 // getCacheKey generates the environment variable name for caching SSM parameters
 func getCacheKey(name string) string {
-	return "SSM_" + strings.ToUpper(name)
+	return envCachePrefix + strings.ToUpper(name)
 }
 
 // GetParameterEnvCached retrieves a parameter from AWS SSM Parameter Store with caching.
@@ -132,9 +134,7 @@ func GetParameterEnvCached(ctx context.Context, name string, withDecryption bool
 	return value, nil
 }
 
-// ClearCachedParameter drops a parameter's cached value so the next GetParameterEnvCached
-// re-reads it from SSM. Callers that delete or overwrite a cached parameter must use this;
-// otherwise the stale value is served for the rest of the process's life.
+// ClearCachedParameter drops a parameter's cached value so the next GetParameterEnvCached or GetParameterTTLCached re-reads it from SSM; without it, an overwritten or deleted parameter stays stale for the process's life in the env cache, or until the TTL ends in the TTL cache.
 // TODO: This doesn't delete the cached parameter from lambda's environment variables.
 func ClearCachedParameter(name string) error {
 	freshMu.Lock()
@@ -151,6 +151,7 @@ type freshValue struct {
 var (
 	freshMu sync.Mutex
 	fresh   = map[string]freshValue{}
+	now     = time.Now
 )
 
 const defaultFreshTTL = 5 * time.Minute
@@ -164,7 +165,7 @@ func GetParameterTTLCached(ctx context.Context, name string, ttl ...time.Duratio
 	freshMu.Lock()
 	cached, ok := fresh[name]
 	freshMu.Unlock()
-	if ok && time.Since(cached.readAt) < keep {
+	if ok && now().Sub(cached.readAt) < keep {
 		return cached.value, nil
 	}
 	value, err := getParameter(ctx, name, false)
@@ -172,9 +173,26 @@ func GetParameterTTLCached(ctx context.Context, name string, ttl ...time.Duratio
 		return "", err
 	}
 	freshMu.Lock()
-	fresh[name] = freshValue{value: value, readAt: time.Now()}
+	fresh[name] = freshValue{value: value, readAt: now()}
 	freshMu.Unlock()
 	return value, nil
+}
+
+// ClearAllCachedParameters drops every cached parameter, for tests that replace the SSM client. It lives here rather than in testutil because the TTL cache is private to this package.
+func ClearAllCachedParameters() error {
+	freshMu.Lock()
+	fresh = map[string]freshValue{}
+	freshMu.Unlock()
+	var errs []error
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, envCachePrefix) {
+			continue
+		}
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			errs = append(errs, os.Unsetenv(kv[:i]))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // DeleteParameter deletes a parameter from AWS SSM Parameter Store

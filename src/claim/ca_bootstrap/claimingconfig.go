@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
@@ -65,9 +66,18 @@ func (c ClaimingConfig) Validate() error {
 	return nil
 }
 
-// LoadClaimingConfig reads the claiming configuration from SSM. A parameter never set returns the zero config, so consumers fall back to defaults and claiming reads as off. cached turns on the process-lifetime cache for hot paths.
+// claimingConfigCacheTTL is how long a warm Lambda serves a cached claiming config read: a change through the config API reaches every claim within this time.
+const claimingConfigCacheTTL = 60 * time.Second
+
+// LoadClaimingConfig reads the claiming configuration from SSM. A parameter never set returns the zero config, so consumers fall back to defaults and claiming reads as off. cached serves the read from a claimingConfigCacheTTL cache for hot paths.
 func LoadClaimingConfig(ctx context.Context, paramName string, cached bool) (ClaimingConfig, error) {
-	configJSON, err := ssmutil.GetParameterEnvCached(ctx, paramName, false, cached)
+	var configJSON string
+	var err error
+	if cached {
+		configJSON, err = ssmutil.GetParameterTTLCached(ctx, paramName, claimingConfigCacheTTL)
+	} else {
+		configJSON, err = ssmutil.GetParameterEnvCached(ctx, paramName, false, false)
+	}
 	if err != nil {
 		var paramNotFound *ssm_types.ParameterNotFound
 		if errors.As(err, &paramNotFound) {

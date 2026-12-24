@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +17,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/espressif/esp-rainmaker-neo/src/awsutils/ssmutil"
 	"github.com/espressif/esp-rainmaker-neo/src/claim"
 	"github.com/espressif/esp-rainmaker-neo/src/claim/ca_bootstrap"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
@@ -29,11 +29,10 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
 
-// clearConfigCache drops the process-lifetime cache for the claiming-config
-// parameter (an env var, see ssmutil), so a cached read after a fresh Store in a
-// test reflects the stored value rather than an earlier case's.
+// clearConfigCache drops the cached claiming config, so a cached read after a
+// fresh Store in a test reflects the stored value rather than an earlier case's.
 func clearConfigCache() {
-	os.Unsetenv("SSM_" + strings.ToUpper(ca_bootstrap.ParamConfig))
+	Expect(ssmutil.ClearCachedParameter(ca_bootstrap.ParamConfig)).To(Succeed())
 }
 
 // storeClaimingConfig writes a claiming configuration to the mocked SSM.
@@ -293,6 +292,21 @@ var _ = Describe("Claim", func() {
 
 		It("reports no variant for a recognized but unimplemented mode", func() {
 			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "device_attested"})
+			Expect(claim.LoadActiveClaimVariant(ctx)).To(BeNil())
+		})
+
+		It("serves a changed mode from the cache, while an uncached read sees the change", func() {
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "user_authenticated"})
+			Expect(claim.LoadActiveClaimVariant(ctx)).To(Equal(claim.VariantUserAuthenticated))
+
+			storeClaimingConfig(ctx, ca_bootstrap.ClaimingConfig{Mode: "device_attested"})
+			Expect(claim.LoadActiveClaimVariant(ctx)).To(Equal(claim.VariantUserAuthenticated))
+
+			uncached, err := ca_bootstrap.LoadClaimingConfig(ctx, ca_bootstrap.ParamConfig, false)
+			Expect(err).To(BeNil())
+			Expect(uncached.Mode).To(Equal("device_attested"))
+
+			clearConfigCache()
 			Expect(claim.LoadActiveClaimVariant(ctx)).To(BeNil())
 		})
 	})

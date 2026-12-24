@@ -314,7 +314,9 @@ Claiming configuration is a single JSON document held in SSM:
 
 Absent or empty fields fall back to the built-in defaults (§3.4). The leaf
 Common Name is always the node ID and is never taken from configuration. The
-`mode` and quota take effect on subsequent claims immediately.
+claim Lambdas cache the configuration for 60 seconds (`claimingConfigCacheTTL`), so a
+change to `mode` or the quota takes effect on claims within 60 seconds, with no
+redeploy.
 
 | Endpoint | Effect |
 |---|---|
@@ -359,8 +361,9 @@ certificate already issued by the previous CA unverifiable against the published
 one. There is no delete: the CA is never removed through the API, so a rotation
 is always deliberate. A teardown does revoke the fleet, through the key (§4).
 
-Leaf configuration is read at issuance, so a change to the subject or leaf
-validity takes effect on subsequent certificates with no redeploy. CA
+Leaf configuration is read at issuance through the same 60-second cache, so a
+change to the subject or leaf validity takes effect on certificates issued
+60 seconds or more after the change, with no redeploy. CA
 configuration takes effect only at the next mint or rotation, since the CA is
 minted once. Until an admin has minted the CA, `verify` fails closed while
 `initiate` still reserves node IDs. The signing key is provisioned by CDK at
