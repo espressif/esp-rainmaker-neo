@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	ssm_types "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
@@ -80,16 +79,10 @@ func TestSetup() {
 	ssmMock := mock.NewMockSSM()
 	awscommon.SetSSMClient(ssmMock)
 
-	// The SSM parameter cache lives in SSM_-prefixed env vars (see ssmutil), so a
-	// fresh mock alone does not clear it: a value cached by a previous test would
-	// shadow this test's fresh store on any cached read. Clear those caches so
-	// each test starts from an empty parameter store.
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "SSM_") {
-			if i := strings.IndexByte(kv, '='); i > 0 {
-				os.Unsetenv(kv[:i])
-			}
-		}
+	// A fresh mock alone does not clear the ssmutil caches: a value cached by a
+	// previous test would shadow this test's fresh store on any cached read.
+	if err := ssmutil.ClearAllCachedParameters(); err != nil {
+		panic(fmt.Sprintf("failed to clear the SSM caches: %v", err))
 	}
 
 	ctx := context.Background()

@@ -3922,9 +3922,9 @@ paths:
         whole feature's runtime configuration; it is set here rather than at
         deploy time. Every field is optional; omitted fields fall back to
         built-in defaults, and an omitted `mode` leaves claiming off. The `mode`
-        and quota take effect on subsequent claims immediately; the subject and
-        leaf validity take effect on subsequent certificates; the CA fields apply
-        only at the next mint (`POST /v1/admin/claiming/ca`).
+        and quota take effect on claims within 60 seconds; the subject and leaf
+        validity take effect on certificates issued within 60 seconds; the CA
+        fields apply only at the next mint (`POST /v1/admin/claiming/ca`).
 
         Available only on deployments with assisted claiming enabled. Only super
         admin users can access this endpoint.
