@@ -132,9 +132,9 @@ func richLight() config.NodeCfg {
 				{ID: "Name", Type: "esp.param.name", DataType: "string", Properties: []string{"read", "write"}},
 				{ID: "Power", Type: "esp.param.power", DataType: "bool", Properties: []string{"read", "write"}},
 				{ID: "H", Type: "esp.param.hue", DataType: "int", Properties: []string{"read", "write"},
-					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0), Max: utils.Ptr(360), Step: utils.Ptr(1)}},
+					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(360.0), Step: utils.Ptr(1.0)}},
 				{ID: "V", Type: "esp.param.brightness", DataType: "int", Properties: []string{"read", "write"},
-					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0), Max: utils.Ptr(100), Step: utils.Ptr(1)}},
+					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(100.0), Step: utils.Ptr(1.0)}},
 				{ID: "Temperature", Type: "esp.param.temperature", DataType: "float", Properties: []string{"read"}},
 			},
 		}},
@@ -167,7 +167,7 @@ func thermostat() config.NodeCfg {
 			Type: "esp.device.thermostat",
 			Params: []config.NodeCfgDeviceParam{
 				{ID: "Setpoint", Type: "esp.param.setpoint", DataType: "float", Properties: []string{"read", "write"},
-					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(5), Max: utils.Ptr(35)}},
+					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(5.0), Max: utils.Ptr(35.0)}},
 			},
 		}},
 	}

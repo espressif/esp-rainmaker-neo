@@ -86,7 +86,7 @@ The Term column lists the canonical form first, with accepted variants and ident
 | SmartThings (`smartthings`; never `Smartthings`, `Smart Things`) | Samsung SmartThings Schema (cloud-to-cloud) Smart Home integration. Lambda surfaces: `st_action` (Schema App handler), `st_cfg` (admin configuration). Always spelled `SmartThings` in prose. |
 | Stack Group (`--stack-group`) | A set of stacks deployed together, listed under `groups` in `cdk/Stackfile.yaml`. `espuser` and `rmng` are mandatory; others, such as `claim`, `bridge` and `sidewalk`, are optional. |
 | Subgroup (`Subgroups`; never `sub-group`, `sub group`) | One word, capitalized concept. Nested group inside a Group. |
-| Timeseries (`timeseries`; Time-Series Data; `ts` in table, rule and topic names) | Timestamped numeric Parameter readings a Node publishes over MQTT, stored raw and rolled up into hourly, daily, weekly and monthly aggregates. |
+| Timeseries (`timeseries`; Time-Series Data; `ts` in table, rule and topic names) | Timestamped numeric Parameter readings a Node publishes over MQTT, stored raw and rolled up into hourly, daily, weekly and monthly aggregates. The Cloud records them on each message from the Node when its Cloud Transport has no ts topic (Sidewalk). |
 | TLS (`tls`, Transport Layer Security) | Uppercase always. |
 | Transports (`transports`; formerly `capabilities`) | Every way a Node can be reached: its Cloud Transport first, then `matter` for a Node on the group's Matter fabric, e.g. `["mqtt","matter"]`. See `docs/en/specs/node_reg.md` §3.9. |
 | Trigger (`Triggers`) | A per-Node named condition that the Node's firmware evaluates. When it fires the Node reports its composite ID `<nodeID>~<automationID>~<triggerIndex>`, which an Automation's Conditions reference. |

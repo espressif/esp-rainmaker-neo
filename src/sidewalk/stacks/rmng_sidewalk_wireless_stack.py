@@ -16,7 +16,11 @@ from aws_cdk import (
     aws_lambda as lambda_,
 )
 from constructs import Construct
-from transport_plugin import grant_node_record_read, grant_receive_access
+from transport_plugin import (
+    grant_node_record_read,
+    grant_receive_access,
+    grant_timeseries_recording,
+)
 
 from app_common import (
     CommonResources,
@@ -185,6 +189,8 @@ class RMNGSidewalkWirelessStack(Stack):
         grant_receive_access(lambda_role, SIDEWALK_TRANSPORT, self.rmng_region, presence=False)
         # Decoding a frame needs the config on the node record.
         grant_node_record_read(lambda_role, self.rmng_region)
+        # src/sidewalk/transport is cloud-evaluated: core records its points.
+        grant_timeseries_recording(lambda_role, self.rmng_region)
 
         aws_lambda_name = Fn.join("", [f"{common_resources.prefix}sidewalk-from-node-", self.rmng_region])
 

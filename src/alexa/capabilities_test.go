@@ -77,7 +77,7 @@ func TestPowerReportSurvivesNonBoolParam(t *testing.T) {
 	}
 }
 
-func intPtr(v int) *int { return &v }
+func floatPtr(v float64) *float64 { return &v }
 
 // fanDevice mirrors the config of rmng-sdk's examples/fan.
 var fanDevice = config.NodeCfgDevice{
@@ -87,7 +87,7 @@ var fanDevice = config.NodeCfgDevice{
 		{ID: "Name", Type: RMParamName, DataType: "string"},
 		{ID: "Power", Type: RMParamPower, DataType: "bool"},
 		{ID: "Swing", Type: RMParamDirection, DataType: "bool"},
-		{ID: "Speed", Type: RMParamSpeed, DataType: "int", Bounds: &config.NodeCfgParamBounds{Min: intPtr(1), Max: intPtr(5), Step: intPtr(1)}},
+		{ID: "Speed", Type: RMParamSpeed, DataType: "int", Bounds: &config.NodeCfgParamBounds{Min: floatPtr(1), Max: floatPtr(5), Step: floatPtr(1)}},
 	},
 }
 
@@ -135,6 +135,18 @@ func TestFanDiscoveryAndReport(t *testing.T) {
 func TestIntDirectionIsNotAToggle(t *testing.T) {
 	if caps := GetCapabilitiesForParam(config.NodeCfgDeviceParam{ID: "Direction", Type: RMParamDirection, DataType: "int"}); len(caps) != 0 {
 		t.Errorf("the SDK's int forward/reverse direction must not be exposed as a toggle, got %+v", caps)
+	}
+}
+
+func TestSpeedRangeFromBounds(t *testing.T) {
+	speed := func(bounds config.NodeCfgParamBounds) config.NodeCfgDeviceParam {
+		return config.NodeCfgDeviceParam{ID: "Speed", Type: RMParamSpeed, DataType: "int", Bounds: &bounds}
+	}
+	if caps := GetCapabilitiesForParam(speed(config.NodeCfgParamBounds{Min: floatPtr(1.0), Max: floatPtr(5.0)})); len(caps) != 1 || caps[0].Interface != "Alexa.RangeController" {
+		t.Errorf("whole bounds written as floats must expose a range, got %+v", caps)
+	}
+	if caps := GetCapabilitiesForParam(speed(config.NodeCfgParamBounds{Min: floatPtr(0), Max: floatPtr(5), Step: floatPtr(0.5)})); len(caps) != 0 {
+		t.Errorf("a fractional step cannot be an int range, got %+v", caps)
 	}
 }
 

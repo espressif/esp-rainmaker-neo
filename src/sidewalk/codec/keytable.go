@@ -66,7 +66,7 @@ func (p radioParam) staysInCloud() bool {
 	if metadataParamTypes[p.Type] {
 		return true
 	}
-	switch NormalizeDataType(p.DataType) {
+	switch p.DataType {
 	case config.DataTypeString:
 		// No valid_strs, or an empty list, is a free-form string; one that is not a list is left for radioType to refuse.
 		if !hasValue(p.ValidStrs) {
@@ -85,7 +85,7 @@ func (p radioParam) radioType() (ValueType, []string, error) {
 	if !hasValue(p.Code) || p.staysInCloud() {
 		return TypeNone, nil, nil
 	}
-	if NormalizeDataType(p.DataType) == config.DataTypeString {
+	if p.DataType == config.DataTypeString {
 		strs, err := parseStrs(p.ValidStrs)
 		if err != nil {
 			return TypeNone, nil, err
@@ -98,24 +98,20 @@ func (p radioParam) radioType() (ValueType, []string, error) {
 
 // parseStrs reads valid_strs, a list of strings: ["off", "heat"]; "heat", ["off", 1] and ["off", null] are refused.
 func parseStrs(raw json.RawMessage) ([]string, error) {
+	// Decoding into []string would read a null item as "".
 	var items []interface{}
-	if err := json.Unmarshal(raw, &items); err != nil || !IsStringList(items) {
+	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, rmerror.NewRMError(ErrInvalidStrs, string(raw))
 	}
 	strs := make([]string, len(items))
-	for i, item := range items {
-		strs[i] = item.(string)
+	for index, item := range items {
+		str, ok := item.(string)
+		if !ok {
+			return nil, rmerror.NewRMError(ErrInvalidStrs, string(raw))
+		}
+		strs[index] = str
 	}
 	return strs, nil
-}
-
-// IsStringList reports whether a decoded JSON value is a list holding only strings, the one form valid_strs may have.
-func IsStringList(v interface{}) bool {
-	items, ok := v.([]interface{})
-	return ok && !slices.ContainsFunc(items, func(item interface{}) bool {
-		_, isString := item.(string)
-		return !isString
-	})
 }
 
 // BuildKeyTable reads the node's dictionary from its stored config document, decoded JSON as the upload route stores it. Firmware gives every parameter a code under CodeField, as the string of its digits, and both sides use it as given: {"id": "Power", "data_type": "bool", "code": "1"} under device "Light" -> id 1 is Light.Power, a bool. A JSON integer code reads the same, so "6", "06" and 6 are one id.

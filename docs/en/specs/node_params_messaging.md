@@ -313,10 +313,9 @@ between core and the transports.
 | `custom` | plugin (an example enterprise add-on) | the add-on's devices | `rainmaker_custom/nodes/<id>/user/<shadow>/params`, selected by the plugin's rule | the plugin's from-node Lambda republishes the device's own topics |
 
 Core knows only the **built-ins**, `mqtt` and `matter_bridge`, by name. Every other
-transport is a **plugin transport**: a Go package that implements
-core's `Transport` interface and registers itself, plus the Lambdas and IoT
-rules its stack deploys under names derived from the transport. An enterprise
-add-on plugin is specified in its own repository.
+transport is a **plugin transport**: the Lambdas, IoT rules and index its own stack
+deploys, all named after the transport. An enterprise add-on plugin is specified in
+its own repository.
 
 The cloud sends a pure Matter node nothing yet. TODO: publish its writes on `rainmaker_matter_bridge/groups/<group_id>/nodes/<id>/user/<shadow>/params` and add the `matter_bridge` and `matter_controller` device roles and their IoT policy.
 
@@ -324,17 +323,17 @@ The cloud sends a pure Matter node nothing yet. TODO: publish its writes on `rai
 
 | Decision | Why |
 |---|---|
-| A transport is one Go value implementing `Transport`; core calls it and never switches on its name | sending is what varies by transport, so it earns an interface; core code stays the same for every plugin |
-| Core enumerates only `mqtt` and `matter_bridge` | a condition on the closed set needs no lookup and holds whatever plugins are deployed |
-| From-node decoding is the plugin's own Lambda entry point; core never calls it | what varies is decoding, which the plugin's own Lambda does; what follows (find the node, write its shadow, record presence) is the same for every transport and lives in core's `node` package |
+| Core sends through the node's transport and never branches on a plugin's name | sending is what varies by transport; core stays the same for every plugin |
+| Core names only `mqtt` and `matter_bridge` | a condition on the closed set needs no lookup and holds whatever plugins are deployed |
+| Each plugin decodes its device's messages in its own from-node Lambda | what varies is decoding; what follows (find the node, write its shadow, record presence) is the same for every transport and done the same way by each |
 | A plugin's to-node message is a publish on `rainmaker_<transport>/...`, not on `rainmaker/nodes/...` | an IoT rule is billed for every message matching its `FROM`, so a first topic level of its own keeps a plugin's rule to the plugin's traffic, and a user's publish and core's take the same rule |
 | Group control reaches a plugin member through a direct invoke of its to-node Lambda | a plugin node cannot hear the group topic; invoking saves a publish and a rule evaluation per member |
-| Lifecycle hooks are Lambdas named `rmng-<name>-<hook>-hook` | core links no plugin code to tell a plugin about its node; an undeployed hook is skipped |
+| Lifecycle hooks are Lambdas named `rmng-<name>-<hook>-hook` | core tells a plugin about its node without linking its code; an undeployed hook is skipped |
 | The cloud transport is stored on the node record and on the group row | the row routes on the hot path, where it is already read for the shadow name; the record types the node before any row exists and after it is gone |
 
 ### Consumers
 
-| Consumer | Cloud transport | Matter fabric | User writes config / params | Takes `from_cloud` | Group control | To-node max age | Alias | Hooks it lists |
+| Consumer | Cloud transport | Matter fabric | User writes config / params | Takes `from_cloud` | Group control | To-node max age | Alias | Hooks it takes |
 |---|---|---|---|---|---|---|---|---|
 | Wi-Fi node | `mqtt` | once commissioned | no / no | yes | hears the group topic | 0 | — | — |
 | Pure Matter node | `matter_bridge` | yes | yes / no | no | none yet (TODO: a `matter_bridge` device hears the group topic) | 0 | — | — |
@@ -342,9 +341,6 @@ The cloud sends a pure Matter node nothing yet. TODO: publish its writes on `rai
 | Bridge parent | `mqtt`, role `bridge` | no | no / no | yes | hears it | 0 | — | reached by role: `node-left-group`, `node-roles-changed`, `node-disconnected` |
 | Sidewalk (optional stack group) | `sidewalk` | no | yes / yes | no | through group control rules | 120 s | `alias_sidewalk` | `node-config-uploaded` |
 | Enterprise add-on (example `custom`) | `custom` | yes | no / no | yes | through group control rules | 0 | `alias_custom` | `node-associated`, `node-left-group` |
-
-The test-only transport `fake` exercises every method and flag in core's own
-tests.
 
 ### DB rows and APIs
 
@@ -392,88 +388,9 @@ tests.
 | `POST .../node-assoc-requests/{requestId}/verify` | row: `cloud_transport` from the certificate, `transports`, `roles`, `alias_<name>` copied | record |
 | `POST .../node-assoc-requests/{requestId}/confirm` | record and row: `cloud_transport` from the body, or `matter_bridge`; row: `transports`, `roles` | record |
 | `GET /v1/groups` | — | row: `cloud_transport`, `transports`, `transport_details`, `roles` |
-| `GET`, `PUT`, `DELETE .../nodes/{nodeId}/config` | record: `config`; `PUT` only where `UserDirectWrite().Config` | row, record |
-| `POST .../nodes/{nodeId}/assumed-roles` | — | row: allowed only where `UserDirectWrite().Params` |
+| `GET`, `PUT`, `DELETE .../nodes/{nodeId}/config` | record: `config`; `PUT` only for a transport that lets the app write the config, and refused with 400 when the config does not decode | row, record |
+| `POST .../nodes/{nodeId}/assumed-roles` | — | row: allowed only for a transport that lets the app write the params shadow |
 | `DELETE .../nodes/{nodeId}` | row deleted; `node-left-group` gets the row's `alias_<name>` | row |
-
-### Software layering
-
-Arrows point from the importer to the imported package.
-
-```mermaid
-flowchart TB
-    subgraph handlers["Handlers"]
-        CH["Core Lambdas: node_assoc, node_service, group_control, node_conn, node_to_cloud, claim"]
-        PL["Plugin Lambdas: rmng-NAME-to-node, from-node, rmng-NAME-HOOK-hook"]
-    end
-    subgraph core["Core"]
-        NODE["node: GetNodeByAlias, SendGroupControl, AttachRolePolicies"]
-        LIFE["node/hooks: invoke, the hook Lambda builders"]
-        SVC["service/config, service/params"]
-        DB["db: node_details_db, group_node_db"]
-    end
-    subgraph lib["Plugin library"]
-        PLUG["plugin: the to-node Lambda wrapper"]
-    end
-    subgraph iface["Transport interface"]
-        T["node/transport: Transport, registry, topic helpers"]
-    end
-    subgraph wiring["Wiring"]
-        ALL["node/transport/all"]
-    end
-    subgraph builtins["Built-ins"]
-        MQTT["node/transport/builtin/mqtt"]
-        MB["node/transport/builtin/matterbridge"]
-    end
-    subgraph plugins["Plugins"]
-        BR["bridge/transport"]
-        SW["sidewalk/transport"]
-        CUSTOM["custom/transport (enterprise plugin)"]
-    end
-
-    CH -->|imports| NODE
-    CH -->|imports| SVC
-    CH -->|imports| LIFE
-    PL -->|wraps handlers with| PLUG
-    PL -->|imports its own| BR
-    PL -->|imports its own| SW
-    PL -->|imports its own| CUSTOM
-    PL -->|builds hook Lambdas with| LIFE
-    PLUG -->|imports| NODE
-    PLUG -->|calls ToNode| T
-    SW -->|imports| NODE
-    NODE -->|calls On*| LIFE
-    NODE -->|calls Get, SendParams, SendFromCloud| T
-    LIFE -->|calls Get, Hooks| T
-    SVC -->|calls Get, UserDirectWrite| T
-    DB -->|calls IsBuiltIn| T
-    CH -->|blank-imports| ALL
-    PL -->|blank-imports| ALL
-    NODE -->|blank-imports| MQTT
-    NODE -->|blank-imports| MB
-    SVC -->|blank-imports| MQTT
-    SVC -->|blank-imports| MB
-    ALL -->|registers| MQTT
-    ALL -->|registers| MB
-    ALL -->|registers| BR
-    ALL -->|registers| SW
-    ALL -.->|does not import| CUSTOM
-    MQTT -->|implements| T
-    MB -->|implements| T
-    BR -->|embeds| MQTT
-    BR -->|implements| T
-    SW -->|implements| T
-    CUSTOM -->|implements| T
-```
-
-| Layer | Holds | May import |
-|---|---|---|
-| Transport interface | `Transport`, the registry, topic and function-name helpers, the publish and invoke primitives | nothing from core |
-| Built-ins | `mqtt` and `matter_bridge` | the interface |
-| Plugins | one package per plugin transport | the interface, the built-ins, core's data packages |
-| Core | `node` (attaches role policies, finds a node by its alias, sends group control), `node/hooks` (invokes hooks, builds the hook Lambdas), the config and params services, the tables | the interface; `node` and the services also the wiring package |
-| Plugin library | `plugin`: the to-node Lambda wrapper | `node` and the interface; core never imports it |
-| Handlers | Lambda mains | anything below |
 
 ### Infra layering
 
@@ -559,66 +476,35 @@ flowchart TB
     ATC -->|invokes| N2C
 ```
 
-### The `Transport` interface
+### What a plugin declares
 
-| Method | Answers | Read by |
+| Declares | Means | Used by |
 |---|---|---|
-| `Name()` | the `cloud_transport` value, the topic level `rainmaker_<name>`, the Lambda name segment; for a plugin, 2 to 16 characters, a lowercase letter then lowercase letters and digits (a built-in such as `matter_bridge` is exempt) | everyone |
-| `UserDirectWrite()` | whether a user may upload the node's config (`Config`), and write its params shadow with per-node credentials (`Params`) | the config PUT, the per-node assumed-roles route |
-| `Hooks()` | the lifecycle hooks the plugin takes | `node/hooks` |
-| `ToNodeMaxAge()` | a to-node message older than this is dropped; 0 keeps every one | the to-node wrapper |
-| `SendParams` | sends one node a parameter write | core's to-node path |
-| `SendGroupControl` | hands one group control member the control message as published, with what node read about the member (`member`, so the to-node Lambda skips its row read) and the time the message was sent; the plugin derives the member's own write from its config | `node.SendGroupControl`, called by `rmng-group-control` for each member |
-| `SendFromCloud` | sends one node a `from_cloud` message | core's `from_cloud` path |
-| `ToNode` | delivers one message the plugin's to-node Lambda checked (`params`, `group_control` or `from_cloud`), with the context acting as the node and its groups loaded | `plugin.ToNodeLambdaHandler` |
-| `FromNode` | takes one message the device's network delivered and resolves it to the node | the plugin's from-node Lambda main |
+| Name | the `cloud_transport` value, the topic level `rainmaker_<name>`, the Lambda name segment; for a plugin, 2 to 16 characters, a lowercase letter then lowercase letters and digits (a built-in such as `matter_bridge` is exempt) | everyone |
+| What the app may write | whether a user may upload the node's config, and write its params shadow with per-node credentials | `PUT .../config`, `POST .../assumed-roles` |
+| Hooks | the lifecycle hooks the plugin takes | core's hook invokes |
+| To-node max age | a to-node message older than this is dropped; 0 keeps every one | the plugin's to-node Lambda |
 
-A transport that takes no to-node message answers `ErrNoToNode`; core logs it
-and returns no error. A user's own MQTT publish never passes through
-`SendParams`.
+How each transport sends. "Not sent" is logged and is not an error. A user's own MQTT publish reaches the node's rule directly.
 
-| Cloud transport | `SendParams` | `SendFromCloud` | `SendGroupControl` |
-|---|---|---|---|
-| `mqtt` | publish on `rainmaker/nodes/<id>/user/<shadow>/params` | publish on `rainmaker/nodes/<id>/from_cloud` | `ErrNoToNode`: the node hears the group topic |
-| `matter_bridge` | `ErrNoToNode` (TODO: publish on `rainmaker_matter_bridge/groups/<group_id>/nodes/<id>/user/<shadow>/params`) | `ErrNoToNode` | `ErrNoToNode` (TODO: a `matter_bridge` device hears the group topic) |
-| `bridge` | as `mqtt` (embedded) | as `mqtt` | as `mqtt` |
-| `sidewalk` | publish on `rainmaker_sidewalk/...` | `ErrNoToNode` | invoke `rmng-sidewalk-to-node` |
-| `custom` | publish on `rainmaker_custom/...` | publish on `rainmaker_custom/nodes/<id>/from_cloud` | invoke `rmng-custom-to-node` |
+| Cloud transport | Params | `from_cloud` | Group control member | Time series |
+|---|---|---|---|---|
+| `mqtt` | publish on `rainmaker/nodes/<id>/user/<shadow>/params` | publish on `rainmaker/nodes/<id>/from_cloud` | not sent: the node hears the group topic | the device publishes its points |
+| `matter_bridge` | not sent (TODO: publish on `rainmaker_matter_bridge/groups/<group_id>/nodes/<id>/user/<shadow>/params`) | not sent | not sent (TODO: a `matter_bridge` device hears the group topic) | the device publishes its points |
+| `bridge` | as `mqtt` | as `mqtt` | as `mqtt` | as `mqtt` |
+| `sidewalk` | publish on `rainmaker_sidewalk/...` | not sent | invoke `rmng-sidewalk-to-node` | core publishes the points the radio cannot, stamped with the frame's send time |
+| `custom` | publish on `rainmaker_custom/...` | publish on `rainmaker_custom/nodes/<id>/from_cloud` | invoke `rmng-custom-to-node` | as the plugin decides in its from-node Lambda |
 
-### Registry and the built-in set
+Core never calls a plugin's code directly: it reads only what the plugin declares. A plugin a core Lambda does not know is still reached by name, with these defaults:
 
-Each transport package registers itself when it is imported.
-
-| Importer | Imports |
-|---|---|
-| the wiring package `transport/all` | `mqtt`, `matter_bridge`, `bridge`, `sidewalk` |
-| core's `node` and the config service | the built-ins `mqtt` and `matter_bridge`, which they cannot send without |
-| each Lambda's main, core's and a plugin's | `transport/all`; a library cannot, since a plugin's transport imports `node` |
-| a plugin's own Lambdas | the plugin's package, directly |
-
-`Get` of a valid plugin name that the binary does not link, such as `custom` in a
-core Lambda, answers a default plugin, so an add-on plugin works without core
-naming it:
-
-| Default plugin | Value |
+| Default | Value |
 |---|---|
 | Alias | attribute `alias_<name>`, index `rmng-group-node-assoc-by-alias-<name>` |
 | Hooks | every asynchronous hook; one the plugin did not deploy is skipped at invoke |
-| Register roles | none |
 | Sends on | the plugin's `rainmaker_<name>/...` topics and to-node Lambda |
+| App writes | none |
 
-| Function | Answers |
-|---|---|
-| `Register(t)` | adds `t` under its name; `testutil.RegisterTransport` wraps it with a restore for tests |
-| `Get(name)` | the implementation; the default plugin for a valid unlinked name; else `ErrUnknownTransport` |
-| `IsBuiltIn(name)` | `mqtt` or `matter_bridge`; no lookup |
-| `Unregister(name)` | removes `name` and returns what it removed, so `testutil.RegisterTransport` can put it back |
-| `ValidPluginName(name)` | a name a plugin may take: 2 to 16 characters, a lowercase letter then lowercase letters and digits |
-
-There is no deploy-time lookup and no SSM read: a lookup is a map read in
-memory.
-
-A node has exactly one cloud transport, and changing its cloud transport is one conditional write on
+A node has exactly one cloud transport, and changing it is one conditional write on
 one attribute. It is stored on the node record ([Node
 registration](node_reg.md#39-node-identity)) and on the node's group row ([Node
 association](node_assoc.md#group-node-row)). A condition in core names only the
@@ -634,17 +520,14 @@ row hands it over, so the send makes no read.
 sequenceDiagram
     autonumber
     participant Core as Core sender
-    participant T as Plugin transport
     participant Rule as Plugin's params or from_cloud rule
-    participant W as rmng-TRANSPORT-to-node, send wrapper
-    participant M as Plugin transport's ToNode
+    participant W as rmng-TRANSPORT-to-node
 
-    Core->>T: SendParams or SendFromCloud, with the row
-    T->>Rule: publish on rainmaker_TRANSPORT/nodes/NODE/user/SHADOW/params, or rainmaker_TRANSPORT/nodes/NODE/from_cloud
+    Core->>Rule: publish on rainmaker_TRANSPORT/nodes/NODE/user/SHADOW/params, or rainmaker_TRANSPORT/nodes/NODE/from_cloud
     Note over Rule: a user's params publish on the same topic reaches the same rule
     Rule->>W: invoke with topic, sent_at, payload
     Note over W: drops the message when a check in the table below fails
-    W->>M: ToNode, as params, group_control or from_cloud
+    W->>W: deliver to the device, as params, group control or from_cloud
 ```
 
 The params rule is below; the `from_cloud` rule uses the same projection.
@@ -657,29 +540,27 @@ A plugin gets the `rainmaker_<transport>` prefix only when it has a to-node
 Lambda for the rule to invoke; bridge children have none, so they stay on
 `rainmaker/nodes/...`, which the parent bridge receives from the broker.
 
-| The send wrapper drops, before plugin code runs | Log |
+| The to-node Lambda drops, before delivering | Log |
 |---|---|
 | a malformed event, or a topic that is not this transport's | error |
-| a message older than `ToNodeMaxAge()` | warning |
+| a message older than the plugin's to-node max age | warning |
 | a node in no group | warning |
 | a row whose cloud transport is not this one | warning |
 | a shadow segment that is not the node's live shadow | error |
 
-A drop returns nil, so it is not retried; a failed group row read is returned and
-retried.
+A drop is not retried; a failed group row read is retried.
 
 The shadow segment is the only part of the publish grant bound to the caller's
-group, so the wrapper's shadow check is what scopes a user's publish to their
-group.
+group, so the shadow check is what scopes a user's publish to their group.
 
 A group or subgroup control message reaches a plugin member through the plugin's
 group control rules and core's `rmng-group-control`, which hands each member to
 the plugin's to-node Lambda: see [Group Control
 §3.6](group-control-feature.md#36-members-on-a-plugin-transport).
 
-### From-node: GetNodeByAlias
+### From-node: finding the node by its alias
 
-Receiving is not on the interface.
+Each plugin receives in its own from-node Lambda.
 
 ```mermaid
 sequenceDiagram
@@ -687,49 +568,51 @@ sequenceDiagram
     participant Fn as Plugin's from-node Lambda
     participant Idx as rmng-group-node-assoc-by-alias-name
     participant Rec as rmng-nodes
-    participant Node as node package
+    participant Sh as params and iparams shadows
+    participant TS as node_ts_batch_rule
     participant Conn as rmng-node-conn
 
     Fn->>Fn: decode the network's event
-    Fn->>Idx: node.GetNodeByAlias(rctx, transport, externalID), one query
+    Fn->>Idx: query by the device's own id, one query
     Idx-->>Fn: the node's group row, which only a row on this transport is in
-    Note over Fn: GetNodeByAlias returns the node with its groups set
     opt the plugin needs the record (Sidewalk, for the config)
         Fn->>Rec: GetItem
     end
-    Fn->>Fn: a context acting as the node
     alt what the device sent
-        Fn->>Node: node.ReceiveParams(reported, indexed)
+        Fn->>Sh: write the reported params, and the indexed ones
+        opt the device publishes no timeseries points (Sidewalk)
+            Fn->>TS: publish its time_series points as firmware would
+        end
     else its connectivity
-        Fn->>Node: node.ReceivePresence(Presence{Online, DisconnectReason, Data})
-        Node->>Conn: connected or disconnected
+        Fn->>Conn: connected or disconnected
     end
 ```
 
-| `GetNodeByAlias` returns | Means | Log |
+| Alias lookup finds | Means | Log |
 |---|---|---|
-| `nil, nil` | no group row names this device id: the node is in no group, or the device was never claimed here | warning |
-| `nil, nil` | two group rows name the device id | warning |
-| an error | the transport declares no alias, or the query failed | none: the caller returns it and Lambda retries |
+| no row | no group row names this device id: the node is in no group, or the device was never claimed here | warning |
+| two rows | two group rows name the device id; the message is dropped | warning |
+| a failure | the query failed | none: the Lambda returns it and is retried |
 
 | Write | Does |
 |---|---|
-| `ReceiveParams` | writes the reported params shadow; when `indexed` is not empty, writes those params to the indexed shadow with `online` true, in parallel |
-| `ReceivePresence`, online | writes `online` to the reported and indexed shadows (with `Data` when given) and tells `rmng-node-conn` the node connected |
-| `ReceivePresence`, offline | tells `rmng-node-conn` the node disconnected; dropped when the node reported online again after it |
+| Params | writes the reported params shadow; when some are indexed, writes those to the indexed shadow with `online` true, in parallel |
+| Timeseries points | for a node whose device publishes none, publishes the reported `time_series` points to the batch rule as firmware would ([Time Series §3.2](timeseries.md#32-batch-topic-queue-and-ingestion-lambda)), stamped with the device's send time, which a retry must repeat. It reads no table: the config is the one the plugin decoded |
+| Online | writes `online` to the reported and indexed shadows, with the device's tags when given, and tells `rmng-node-conn` the node connected |
+| Offline | tells `rmng-node-conn` the node disconnected; dropped when the node reported online again after it |
 
-The groups `GetNodeByAlias` read name the shadow, so the write makes no second read. A
+The group row the lookup read names the shadow, so the write makes no second read. A
 plugin whose transport raises no connectivity events (Sidewalk) sets `online` in
-the shadow write itself; one that does (`custom`) calls `ReceivePresence`. A plugin's
-from-node handler returns an error only for a failure a retry could fix, and
-returns nil for a message it drops, after logging why.
+the shadow write itself; one that does (`custom`) reports connectivity. A plugin's
+from-node Lambda fails only for a failure a retry could fix, and logs why it drops
+any message it drops.
 
 ### Lifecycle hooks
 
 Core async-invokes `rmng-<name>-<hook>-hook` for each of the node's
 **targets**: each of its roles, once each, then its cloud transport when that is
 a plugin. A role's hook is invoked by name; a plugin's fires only when the
-plugin's `Hooks()` lists it. A hook nobody deployed is skipped with a log line.
+plugin declares it. A hook nobody deployed is skipped with a log line.
 
 | Node | Targets |
 |---|---|
@@ -757,30 +640,30 @@ Registration invokes no hook: core attaches each requested role's policy, `rmng-
 
 | Rule | Detail |
 |---|---|
-| Drop | a hook Lambda built by `node/hooks` drops, with a warning, an event naming no node or whose node has neither the Lambda's name as a role nor as its cloud transport |
+| Drop | a hook Lambda drops, with a warning, an event naming no node or whose node has neither the Lambda's name as a role nor as its cloud transport |
 | Retries | a plugin's hook Lambda has a 15-minute maximum event age and two retries |
 | Deploy order | core and bridge deploy together: bridge serves its hooks only under the typed names, and its `node-disconnected` hook drops an event without `node_id` |
 
 ### Alias and index
 
-A plugin whose transport names a device by its own id keeps that id under `transport.AliasFor(name)`:
+A plugin whose transport names a device by its own id keeps that id as its alias:
 
 | Where | Name | Who writes it |
 |---|---|---|
 | Node record | attribute `alias_<name>` | the plugin |
 | Node's group row | attribute `alias_<name>`, a copy, only while the row's cloud transport is `<name>` | see below |
-| Index on the group rows | `rmng-group-node-assoc-by-alias-<name>`, key `alias_<name>`, projection `ALL`, sparse | the plugin's own stack (`transport_plugin.TransportAliasIndex`) |
+| Index on the group rows | `rmng-group-node-assoc-by-alias-<name>`, key `alias_<name>`, projection `ALL`, sparse | the plugin's own stack |
 
 | Who | When | Row's `alias_<name>` |
 |---|---|---|
 | Association | the node is placed in a group | copied from the record |
-| The plugin, through `group_node_db.SetAlias` | after it records the id | copied |
-| The plugin, through `group_node_db.RemoveAlias` | after it clears the id | dropped |
+| The plugin | after it records the id | copied |
+| The plugin | after it clears the id | dropped |
 | A move to another cloud transport, such as a Wi-Fi re-claim | the claim | dropped |
 
-Both calls are idempotent and run with the caller's context; a node in no
+Both plugin writes are idempotent and run as the caller; a node in no
 group, or whose row is on another transport, has nothing to copy to. The first
-recorded alias wins, a device id two rows name resolves to `duplicate`, and a
+recorded alias wins, a device id two rows name is dropped as a duplicate, and a
 plugin whose removal invalidates the id clears it. A projection cannot change in
 place, so a change is a new index beside the old one.
 
@@ -815,45 +698,36 @@ stateDiagram-v2
 | Removed from a group | The device, the alias and the certificate stay. A plugin that must act on leaving subscribes to `node-left-group` (`custom` unpairs); Sidewalk subscribes to nothing |
 | Cloud transport changed while associated | Same node id and group; the row routes by the old cloud transport until the next association rewrites it |
 
-### Plugin library contracts
+### Delivery guarantees
 
-| Interface | Delivery | Idempotency key | A returned error means | A nil means |
+| Lambda | Delivery | Idempotency key | A failure means | Success means |
 |---|---|---|---|---|
-| `Transport.ToNode` | at least once: rule or invoke to an async Lambda, one retry, maximum age `ToNodeMaxAge()` or 5 minutes | `(NodeID, Shadow, SentAt)`; `(NodeID, SentAt)` for `from_cloud` | transient: retry | final: sent, or not sent and logged with why |
-| `Transport.FromNode`, calling `node.GetNodeByAlias` | at least once (rule or queue) | the transport's own sequence | transient | final: written, or dropped and logged with why |
-| the func passed to `hooks.NodeConfigUploadedLambdaHandler` | at least once | the config on the record | transient | done |
-| the func passed to `hooks.NodeAssociatedLambdaHandler` | at least once | `(NodeID, GroupID)` | transient | done |
-| the func passed to `hooks.NodeLeftGroupLambdaHandler` | at least once | `(NodeID, OldGroupID)` | transient | done |
-| the func passed to `hooks.NodeDisconnectedLambdaHandler` | at least once | `(NodeID, Timestamp)` | transient | done |
+| `rmng-<name>-to-node` | at least once: rule or invoke to an async Lambda, one retry, maximum age the plugin's to-node max age or 5 minutes | `(node_id, shadow, sent_at)`; `(node_id, sent_at)` for `from_cloud` | transient: retried | sent, or not sent and logged with why |
+| the plugin's from-node Lambda | at least once (rule or queue) | the transport's own sequence | transient: retried | written, or dropped and logged with why |
+| the from-node write: shadows, then points | as its Lambda | none: a retry writes the shadow and publishes the points again, each stored once as it keeps its key | a failed write, shadow read or publish: retried | written, and the points published or none to publish |
+| `rmng-<name>-node-config-uploaded-hook` | at least once | the config on the record | transient: retried | done |
+| `rmng-<name>-node-associated-hook` | at least once | `(node_id, group_id)` | transient: retried | done |
+| `rmng-<name>-node-left-group-hook` | at least once | `(node_id, old_group_id)` | transient: retried | done |
+| `rmng-<name>-node-disconnected-hook` | at least once | `(node_id, timestamp)` | transient: retried | done |
 
-Each builder takes the transport and a plain function, `func(*rmngctx.RmngContext, <Event>) error`; a stack that keeps state passes a method value such as `h.OnNodeLeftGroup`.
+### What a plugin's stack deploys
 
-### The CDK construct
-
-A plugin's stack builds its compute with core's `TransportPlugin` construct
-(`cdk/utils/transport_plugin.py`), passing the values its Go package returns.
-
-| Argument | Creates | Must match |
+| Feature | Creates | Needed when |
 |---|---|---|
 | always | `rmng-<name>-to-node` behind `<name>_params_rule` | — |
-| `from_cloud=True` | `<name>_from_cloud_rule`, and `node_to_cloud_<name>_rule` on `rainmaker_<name>/nodes/+/to_cloud` to core's `rmng-node-to-cloud` | `SendFromCloud` does not answer `ErrNoToNode` |
-| `group_control=True` | `<name>_group_control_rule`, `<name>_subgroup_control_rule` to `rmng-group-control` | `SendGroupControl` invokes the to-node Lambda |
-| `hooks` | `rmng-<name>-<hook>-hook` per hook | `Hooks()` |
-| `records_alias=True` | the alias write grant on hook roles: the record, and the group row's copy | a hook calls `transport.RecordAlias` |
-| `to_node_max_age` | the to-node Lambda's maximum event age (else 5 minutes) | `ToNodeMaxAge()` |
+| `from_cloud` | `<name>_from_cloud_rule`, and `node_to_cloud_<name>_rule` on `rainmaker_<name>/nodes/+/to_cloud` to core's `rmng-node-to-cloud` | the plugin sends `from_cloud` |
+| group control | `<name>_group_control_rule`, `<name>_subgroup_control_rule` to `rmng-group-control` | the plugin's nodes take group control |
+| hooks | `rmng-<name>-<hook>-hook` per hook | each hook the plugin declares |
+| alias writes | the alias write grant on hook roles: the record, and the group row's copy | a hook records the alias |
+| to-node max age | the to-node Lambda's maximum event age (else 5 minutes) | the plugin declares one |
+| from-node messages | `rmng-group-node-assoc-by-alias-<name>`, built through rmng-base's index orchestrator and held until it is readable; the query on it, the shadow write and, for connectivity, the invoke of `rmng-node-conn` granted to the from-node Lambda | the plugin receives from its devices |
+| timeseries recording | `iot:Publish` on `$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch` and `iot:GetThingShadow` on every thing, for the timezone, granted to the from-node Lambda in the data-plane region | its devices publish no timeseries points |
 
-A plugin that receives from-node messages also creates its alias index, in the data-plane region, and grants its from-node Lambda's role the query on it:
-
-| Helper | Creates or grants |
-|---|---|
-| `TransportAliasIndex(scope, id, name, common_resources=...)` | `rmng-group-node-assoc-by-alias-<name>` through rmng-base's GSI orchestrator, and a readiness gate that holds the stack until the index is readable |
-| `grant_receive_access(role, name, region, presence=...)` | `dynamodb:Query` on that index, the shadow write, and with `presence` the invoke of `rmng-node-conn` |
-
-| Plugin | Construct | `hooks` | `from_cloud` | `group_control` | From-node path |
-|---|---|---|---|---|---|
-| `bridge` | its own stack, hook Lambdas named by the hook-name helper | `node-disconnected`, and by role `node-left-group`, `node-roles-changed` | — | — | through the parent's session |
-| `sidewalk` | `TransportPlugin` | `node-config-uploaded` | no | yes | IoT Wireless destination, rule and Lambda in `us-east-1` |
-| `custom` | `TransportPlugin` | `node-associated`, `node-left-group` | yes | yes | SQS queue fed by the vendor cloud's SNS topic |
+| Plugin | Hooks | `from_cloud` | Group control | From-node path |
+|---|---|---|---|---|
+| `bridge` | `node-disconnected`, and by role `node-left-group`, `node-roles-changed`; its own stack | — | — | through the parent's session |
+| `sidewalk` | `node-config-uploaded` | no | yes | IoT Wireless destination, rule and Lambda in `us-east-1` |
+| `custom` | `node-associated`, `node-left-group` | yes | yes | SQS queue fed by the vendor cloud's SNS topic |
 
 ### Cost on the Wi-Fi/MQTT path
 
@@ -863,6 +737,7 @@ A plugin that receives from-node messages also creates its alias index, in the d
 | App → device params | none | none | |
 | Core to-node message | one `Query` through the node-id index unless the caller holds the row | none | the topic comes from the row |
 | `from_cloud` | none when the sender holds the row; else one `Query` | none | once per user action, never per device message |
+| Device timeseries points | none added | none | |
 | `GET /v1/groups` | none: the roles come from the row; one batch read of `rmng-nodes` for rows written before roles were copied, which are then filled in | none | `transports` and `cloud_transport` come from the row |
 | Config PUT | one consistent `GetItem` on the node's row in the caller's group; a plugin node adds one consistent `GetItem` on the record | `node-config-uploaded` only for a node on a plugin transport that deploys that hook | |
 | Association of a built-in node (verify, confirm) | none when the old row carries roles; otherwise one `GetItem` on the record for them | none | the new row copies the roles |
@@ -872,20 +747,6 @@ A plugin that receives from-node messages also creates its alias index, in the d
 | Registration with roles | none | one `iot:AttachPolicy` per role, `rmng-<role>-policy`; no Lambda invoke | |
 | Group control | none | none without a plugin that installs control rules; with one, per plugin a rule evaluation, an async invoke, one `Query` page, and per member one async invoke and one record read in the plugin | paid by the deployment that installs such a plugin, even for a group with none of its nodes (TODO in [Group Control §3.6](group-control-feature.md#36-members-on-a-plugin-transport)) |
 | SSM | none | none | |
-
-### Test transport
-
-The test-only transport `fake` sets every flag
-and implements every method in memory. Core's tests assert:
-
-| Case | Expected |
-|---|---|
-| a to-node message | routes to `rainmaker_fake/...` |
-| a config upload | allowed |
-| `from_cloud` | sent or dropped per transport |
-| group control | expands it |
-| a hook | routes to `rmng-fake-*-hook` |
-| a confirm with `cloud_transport` `fake` | refused with 400 |
 
 ### Transport access control
 
@@ -911,7 +772,7 @@ and implements every method in memory. Core's tests assert:
 `*` in an IoT policy resource spans topic levels, so one resource covers both
 topic families.
 
-A plugin grants its own Lambdas what the library reads:
+A plugin grants its own Lambdas what they read and write:
 
 | For | Grant |
 |---|---|
@@ -921,7 +782,8 @@ A plugin grants its own Lambdas what the library reads:
 | a hook that writes the alias | `dynamodb:UpdateItem` on `rmng-nodes` |
 | wherever the alias is copied to the row | `dynamodb:Query` on the node-id index, `dynamodb:UpdateItem` on `rmng-group-node-assoc` |
 | a write to the node's reported shadow | `iot:UpdateThingShadow` |
-| a call to `ReceivePresence` | `lambda:InvokeFunction` on `rmng-node-conn` |
+| reporting connectivity | `lambda:InvokeFunction` on `rmng-node-conn` |
+| recording timeseries points for a node whose device publishes none | `iot:Publish` on `$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch`, `iot:GetThingShadow` for the timezone |
 
 ### Known limitations of the transport layer
 
@@ -929,7 +791,7 @@ These are open, not decided.
 
 | Open item | What a reader sees today |
 |---|---|
-| Removing `transport/all` | `transport/all` is core naming plugins. Removing it needs a decision on where core learns the few facts that need plugin code (whether a name is a deployed plugin, `UserDirectWrite`): from the plugin's code in each main, or from data the plugin's stack deploys |
+| Core Lambdas know the open-source plugins | every core Lambda knows the `bridge` and `sidewalk` transports, to read what they declare: whether a name is a deployed plugin and what the app may write. Ending that needs a decision on where core learns those facts: from the transports each Lambda knows, or from data the plugin's stack deploys |
 
 ## Topic reference
 

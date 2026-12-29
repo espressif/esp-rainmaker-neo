@@ -141,11 +141,10 @@ var _ = Describe("Sidewalk node-config-uploaded hook", func() {
 		Expect(node.ShadowOnline(readShadow(nodeID))).To(BeTrue())
 	})
 
-	It("should not retry an invalid config, and still mark the node present so the app can show it", func() {
+	It("should not retry a config that builds no key table, and still mark the node present so the app can show it", func() {
 		placeNode()
 		storeConfigWith(nodeID, goodConfig, map[string]any{"Light.Power": 1, "Light.Brightness": 1})
 
-		// The upload route itself stays generic, so this is the only place a bad config is caught at upload.
 		Expect(handleConfigUploaded(ctx, hooks.NodeConfigUploadedEvent{Node: hooks.Node{NodeID: nodeID, CloudTransport: sidewalktransport.Name}})).To(Succeed())
 		Expect(node.ShadowOnline(readShadow(nodeID))).To(BeTrue())
 	})

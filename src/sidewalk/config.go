@@ -7,8 +7,6 @@ package sidewalk
 
 import (
 	"errors"
-	"maps"
-	"math"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
@@ -54,7 +52,7 @@ func NodeConfig(details *node_details_db.NodeDetails) (*config.NodeCfg, codec.Ke
 	if !ok {
 		return nil, codec.KeyTable{}, rmerror.NewRMError(ErrNoUsableConfig, "config is not a document")
 	}
-	nodeCfg, err := decodeConfig(doc)
+	nodeCfg, err := config.ToNodeCfg(doc)
 	if err != nil {
 		return nil, codec.KeyTable{}, rmerror.NewRMError(errors.Join(ErrNoUsableConfig, err), "config does not decode")
 	}
@@ -62,50 +60,5 @@ func NodeConfig(details *node_details_db.NodeDetails) (*config.NodeCfg, codec.Ke
 	if err != nil {
 		return nil, codec.KeyTable{}, rmerror.NewRMError(errors.Join(ErrInvalidConfig, err), "key table cannot be built")
 	}
-	return nodeCfg, keys, nil
-}
-
-// decodeConfig decodes doc as core does, after normalizeParam, so one field core cannot hold does not make the whole node unusable.
-func decodeConfig(doc map[string]interface{}) (*config.NodeCfg, error) {
-	var own map[string]interface{}
-	if err := utils.ConvertAnyToAny(doc, &own); err != nil {
-		return nil, rmerror.NewRMError(err, "failed to copy the config")
-	}
-	for _, section := range []string{"devices", "services"} {
-		owners, _ := own[section].([]interface{})
-		for _, entry := range owners {
-			owner, _ := entry.(map[string]interface{})
-			params, _ := owner["params"].([]interface{})
-			for _, param := range params {
-				normalizeParam(param)
-			}
-		}
-	}
-	nodeCfg, err := config.ToNodeCfg(own)
-	if err != nil {
-		return nil, err
-	}
-	return &nodeCfg, nil
-}
-
-// maxExactInt is the largest integer a JSON number, decoded as a float64, holds exactly.
-const maxExactInt = 1 << 53
-
-// normalizeParam edits a decoded param in place, lowering data_type and dropping a valid_strs or a bound core cannot hold: {"data_type": "String", "valid_strs": "off"} -> {"data_type": "string"}; {"bounds": {"min": 0, "step": 0.1}} -> {"bounds": {"min": 0}}. BuildKeyTable still refuses a malformed valid_strs on a parameter that travels.
-func normalizeParam(value interface{}) {
-	param, ok := value.(map[string]interface{})
-	if !ok {
-		return
-	}
-	if dataType, ok := param["data_type"].(string); ok {
-		param["data_type"] = codec.NormalizeDataType(dataType)
-	}
-	if strs, ok := param["valid_strs"]; ok && !codec.IsStringList(strs) {
-		delete(param, "valid_strs")
-	}
-	bounds, _ := param["bounds"].(map[string]interface{})
-	maps.DeleteFunc(bounds, func(_ string, bound interface{}) bool {
-		number, ok := bound.(float64)
-		return !ok || number != math.Trunc(number) || math.Abs(number) > maxExactInt
-	})
+	return &nodeCfg, keys, nil
 }

@@ -27,6 +27,12 @@ func TestAwsIot(t *testing.T) {
 	RunSpecs(t, "AwsIot Suite")
 }
 
+var _ = Describe("BasicIngestTopic", func() {
+	It("prefixes the topic with the rule's Basic Ingest path", func() {
+		Expect(iotutil.BasicIngestTopic("node_ts_batch_rule", "rainmaker/nodes/n1/ts/g1/batch")).To(Equal("$aws/rules/node_ts_batch_rule/rainmaker/nodes/n1/ts/g1/batch"))
+	})
+})
+
 var _ = Describe("AttachDefaultPolicy", func() {
 	var (
 		ctx     context.Context

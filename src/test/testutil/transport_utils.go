@@ -90,7 +90,7 @@ func RegisterTransport(replacement transport.Transport) (restore func()) {
 	}
 }
 
-func UseTransports(fakes ...FakeTransport) (restore func()) {
+func UseTransports(fakes ...transport.Transport) (restore func()) {
 	restores := make([]func(), 0, len(fakes))
 	for _, fake := range fakes {
 		restores = append(restores, RegisterTransport(fake))

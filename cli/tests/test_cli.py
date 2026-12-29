@@ -2031,6 +2031,80 @@ def test_provision_sidewalk_skips_the_timezone_for_a_config_with_no_timezone_par
     assert device.read_params() == {'Light': {'Name': 'Light', 'Power': False, 'Brightness': 0}}
 
 
+class _RecordingUser:
+    """A User that records each MQTT publish and answers it."""
+
+    def __init__(self):
+        self.published = []
+
+    def mqtt_publish_to_topic(self, thing_name, topic_name, data, transport=None):
+        self.published.append((thing_name, topic_name, data, transport))
+        return True
+
+
+_NODE_ID = '00000000-0000-4000-8000-000000000000'
+
+
+def test_write_timezone_publishes_nothing_for_a_config_with_no_timezone_param():
+    from esp_morpheus.sdk.util import write_timezone
+
+    user = _RecordingUser()
+    assert write_timezone(user, _NODE_ID, 'params-group-1', _cfg(('Light', [('Power', 'esp.param.power', 'bool', 1)])),
+                          'Asia/Kolkata') is False
+    assert user.published == []
+
+
+@pytest.mark.parametrize('transport', [None, 'sidewalk'])
+def test_write_timezone_publishes_to_the_params_topic_of_any_service_holding_the_timezone_param(transport):
+    from esp_morpheus.sdk.util import write_timezone
+
+    user = _RecordingUser()
+    config = _cfg(('Light', [('Power', 'esp.param.power', 'bool', 1)]), services=[('Clock', [('TZ', 'esp.param.tz', 'string')])])
+    assert write_timezone(user, _NODE_ID, 'params-group-1', config, 'Asia/Kolkata', transport=transport) is True
+    assert user.published == [(_NODE_ID, 'params-group-1/params', {'Clock': {'TZ': 'Asia/Kolkata'}}, transport)]
+
+
+@pytest.fixture
+def sidewalk_timezone_write(app_sim, monkeypatch):
+    """Runs the app sim's timezone write with the given publish results; returns the calls it made on the user."""
+    def run(*publish_results):
+        results = iter(publish_results)
+        calls = []
+
+        def publish(thing_name, topic_name, data, transport=None):
+            calls.append(('publish', thing_name, topic_name, data, transport))
+            return next(results)
+
+        monkeypatch.setenv('TZ', 'Asia/Kolkata')
+        monkeypatch.setattr(app_sim.user, 'mqtt_publish_to_topic', publish)
+        monkeypatch.setattr(app_sim.user, 'mqtt_disconnect_and_wait', lambda: calls.append(('disconnect',)))
+        monkeypatch.setattr(app_sim.user, 'mqtt_connect', lambda: calls.append(('connect',)) or True)
+        app_sim._write_sidewalk_cloud_timezone({
+            'node_id': _NODE_ID, 'group_id': 'group-1', 'config': _cfg(services=[('Time', [('TZ', 'esp.param.tz', 'string')])])})
+        return calls
+
+    return run
+
+
+_TIMEZONE_PUBLISH = ('publish', _NODE_ID, 'params-group-1/params', {'Time': {'TZ': 'Asia/Kolkata'}}, 'sidewalk')
+
+
+def test_sidewalk_prov_reconnects_and_writes_the_timezone_on_the_second_try(app_sim, sidewalk_timezone_write, capsys):
+    assert sidewalk_timezone_write(False, True) == [_TIMEZONE_PUBLISH, ('disconnect',), ('connect',), _TIMEZONE_PUBLISH]
+    printed = capsys.readouterr().out
+    assert f'Wrote timezone Asia/Kolkata to node {_NODE_ID}.' in printed
+    assert 'Warning' not in printed
+    assert app_sim.shadow_ops_count == 1
+
+
+def test_sidewalk_prov_warns_when_the_timezone_write_fails_twice(app_sim, sidewalk_timezone_write, capsys):
+    assert sidewalk_timezone_write(False, False) == [_TIMEZONE_PUBLISH, ('disconnect',), ('connect',), _TIMEZONE_PUBLISH]
+    printed = capsys.readouterr().out
+    assert f'Warning: could not write timezone Asia/Kolkata to node {_NODE_ID}' in printed
+    assert 'Wrote timezone' not in printed
+    assert app_sim.shadow_ops_count == 0
+
+
 def test_sidewalk_sim_initial_params_take_bounds_and_skip_strings():
     from esp_morpheus.sims.sidewalk_device import initial_params
 

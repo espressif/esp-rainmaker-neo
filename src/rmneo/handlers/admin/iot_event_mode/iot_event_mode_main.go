@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iot"
 	iottypes "github.com/aws/aws-sdk-go-v2/service/iot/types"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/user"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
@@ -32,7 +33,6 @@ import (
 const (
 	presenceRuleName     = "node_disconnected_rule"
 	publishInputRuleName = "node_to_cloud_rule"
-	timeseriesRuleName   = "node_ts_batch_rule"
 
 	modeDirect = "direct"
 	modeSQS    = "sqs"
@@ -95,7 +95,7 @@ func publishInputConfig() ruleConfig {
 
 func timeseriesConfig() ruleConfig {
 	return ruleConfig{
-		name:       timeseriesRuleName,
+		name:       node.TimeseriesBatchRuleName,
 		lambdaArn:  os.Getenv("TIMESERIES_LAMBDA_ARN"),
 		queueURL:   os.Getenv("TIMESERIES_QUEUE_URL"),
 		iotRoleArn: os.Getenv("TIMESERIES_IOT_RULE_ROLE_ARN"),
@@ -210,9 +210,9 @@ func handleGet(ctx context.Context) (events.APIGatewayProxyResponse, error) {
 		rlog.Error(ctx).Err(err).Str("rule", publishInputRuleName).Msg("Failed to read rule mode")
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
 	}
-	timeseries, err := detectMode(ctx, timeseriesRuleName)
+	timeseries, err := detectMode(ctx, node.TimeseriesBatchRuleName)
 	if err != nil {
-		rlog.Error(ctx).Err(err).Str("rule", timeseriesRuleName).Msg("Failed to read rule mode")
+		rlog.Error(ctx).Err(err).Str("rule", node.TimeseriesBatchRuleName).Msg("Failed to read rule mode")
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus(rmerror.TopMessage(err))), nil
 	}
 	return utils.APIGwRespJSON(http.StatusOK, modeResponse{

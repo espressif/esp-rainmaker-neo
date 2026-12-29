@@ -363,14 +363,19 @@ func (n *Node) GetNodesGroups(rmngCtx *rmngctx.RmngContext) (group_node_db.Nodes
 // GetShadowNameForNodeGroups generates a shadow name based on the node's group and subgroups
 // The format is "params-{groupID}-{subgroup1}-{subgroup2}-..." where subgroups are sorted alphabetically
 func GetShadowNameForNodeGroups(groups group_node_db.NodesGroups) string {
-	s := fmt.Sprintf("params-%s", groups.Group)
+	return "params-" + GroupInfoStr(groups)
+}
+
+// GroupInfoStr is the group and its sorted subgroups as firmware names them in its notify topic and shadow: {g1, [s2, s1]} -> "g1-s1-s2".
+func GroupInfoStr(groups group_node_db.NodesGroups) string {
+	groupInfo := groups.Group
 	sortedSubGroups := make([]string, len(groups.SubGroups))
 	copy(sortedSubGroups, groups.SubGroups)
 	sort.Strings(sortedSubGroups)
 	for _, subGroupID := range sortedSubGroups {
-		s += fmt.Sprintf("-%s", subGroupID)
+		groupInfo += fmt.Sprintf("-%s", subGroupID)
 	}
-	return s
+	return groupInfo
 }
 
 // Function to get indexed shadow name for the node
@@ -961,6 +966,26 @@ func (n *Node) emitConfigChangeIfNeeded(rmngCtx *rmngctx.RmngContext, prior *nod
 		return
 	}
 	EmitConfigChangeAsync(rmngCtx, n.ThingName, groups.Group, groups.SubGroups, diff, newCfg)
+}
+
+// The app writes the timezone straight to the shadow, so nothing else bounds it.
+const maxTimezoneLen = 64
+
+// ReadTimezone reads the shadow, not a copy on the record, as the app writes the timezone straight to the shadow: {"Time": {"TZ": "Asia/Kolkata"}} -> "Asia/Kolkata".
+func (n *Node) ReadTimezone(rmngCtx *rmngctx.RmngContext, nodeCfg config.NodeCfg) (string, error) {
+	if !nodeCfg.HasTimezone() {
+		return "", nil // The config declares no timezone param.
+	}
+	reported, err := n.ReadFromReportedShadow(rmngCtx)
+	if err != nil {
+		return "", rmerror.NewRMError(err, "failed to read the node's reported shadow")
+	}
+	tz := nodeCfg.GetTimezone(reported.Params)
+	if len(tz) > maxTimezoneLen {
+		rlog.Warn(rmngCtx).Str("node_id", n.ThingName).Int("tz_len", len(tz)).Msg("Ignored the node's timezone, which is too long")
+		return "", nil
+	}
+	return tz, nil
 }
 
 // ReadFromReportedShadow reads the data from the 'reported' shadow of the node

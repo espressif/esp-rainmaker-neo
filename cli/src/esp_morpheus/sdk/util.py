@@ -12,6 +12,23 @@ import time
 
 import boto3
 
+TZ_PARAM_TYPE = "esp.param.tz"
+
+
+def timezone_param(config):
+    """Where a config keeps the timezone: (service id, param id) of its esp.param.tz, or None when it has none."""
+    return next(((svc["id"], param["id"]) for svc in config.get("services", [])
+                 for param in svc.get("params", []) if param.get("type") == TZ_PARAM_TYPE), None)
+
+
+def write_timezone(user, node_id, shadow_name, config, timezone, transport=None):
+    """Writes timezone to the node's params as any user write of the param; False with no timezone param or a failed publish."""
+    found = timezone_param(config)
+    if not found:
+        return False
+    service, param = found
+    return user.mqtt_publish_to_topic(node_id, f"{shadow_name}/params", {service: {param: timezone}}, transport=transport)
+
 
 def shadow_to_unstructured(shadow):
     """

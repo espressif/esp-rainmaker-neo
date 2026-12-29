@@ -17,7 +17,9 @@ The feature has two independent halves that never call each other directly:
    IoT event mode. The raw table's DynamoDB stream drives a Lambda that folds
    each new sample into per-window aggregates (hourly / daily / weekly /
    monthly) stored in a second DynamoDB table. There is no synchronous
-   write API — data enters only through MQTT.
+   write API — data enters only through MQTT. A node on a plugin transport
+   that has no ts topic, such as Sidewalk, has core publish its batch on each
+   message from the node (§3.2).
 
 2. **Query (read path).** A client calls the node service under
    `/v1/groups/{groupId}/nodes/{nodeId}/timeseries/...` to read raw samples,
@@ -32,7 +34,9 @@ The feature has two independent halves that never call each other directly:
    with a `DynamoDBv2` action. `node_ts_batch_rule` sends multi-point messages
    to `timeseries_ingest_handler`. Both direct and SQS delivery paths are
    provisioned for the batch rule; operators can select SQS mode at runtime to queue bursts and
-   invoke the Lambda with batches. MQTT remains the only ingress.
+   invoke the Lambda with batches. MQTT remains the only ingress: core
+   records a plugin node's points by publishing to the batch rule, not by
+   writing the table.
 
 2. **Raw and aggregated data live in separate tables.** `raw_ts_data`
    is an append-only log of individual samples (apart from TTL expiry); `processed_ts_data`
@@ -122,7 +126,7 @@ service layer. Two consequences fall out of this and both are load-bearing:
 
 - The stream processor divides by 1000 before doing timezone/window math.
 - The raw query handler normalizes the caller-supplied `start_time` /
-  `end_time` to **milliseconds** via `NormalizeTimestampMs`: a value already
+  `end_time` to **milliseconds**: a value already
   at millisecond precision passes through unchanged, while a shorter value
   (e.g. Unix seconds) is scaled up by powers of ten until it reaches
   millisecond width.
@@ -308,6 +312,42 @@ SQS mode provides queuing, invocation batching, retry isolation, and
 backpressure during bursts instead of mapping every MQTT publish directly to
 a concurrent Lambda invocation.
 
+**Points core records for a cloud-evaluated node.** A cloud-evaluated
+transport, whose radio has no ts topic, has core record its points (Sidewalk,
+[Transports](node_params_messaging.md#what-a-plugin-declares)). On each message from the node core builds one batch
+from the reported params and publishes it through Basic Ingest to
+`$aws/rules/node_ts_batch_rule/rainmaker/nodes/{node_id}/ts/{topic_name}/batch`,
+with the same `{group}-{subgroup}` topic name firmware uses, so ingestion,
+aggregation and queries are unchanged.
+
+- Only params whose config `properties` contain `time_series` are recorded.
+  `simple_ts` params are not. No point carries `cumulative`, or `d`, so the
+  raw table keeps it forever (§2.6).
+- `k` is `<device>.<param>` (§2.1), and `dt` is the param's
+  `data_type`: `bool`, `int` or `float`. String, array and object params are
+  skipped, since the processor fails its whole stream batch on a string it
+  cannot read as a number (§3.5), and so is a value that does not fit its
+  `data_type`.
+- `t` is the time the device sent the message, in milliseconds, which the
+  plugin supplies (Sidewalk's frame send time). A message with a recorded param
+  and no send time fails.
+- `tz` is the node's `esp.param.tz` param, read from the reported shadow once
+  per message, and only when the message carries a recorded param and the config
+  declares that param. A Sidewalk node never sends it, so the app writes it to
+  the node's params after setup. A value longer than 64 bytes is dropped. A node
+  with no such param or value sends no `tz`, and the processor buckets the
+  point in UTC (§2.5), as it does one whose `tz` it cannot load. A move to another group
+  starts a new shadow with no timezone, so until it is set again the points
+  bucket in UTC, a change as §2.5 describes.
+- At most 100 points per message, as for firmware; a larger message is split.
+- A retried message publishes the same points again. The raw table keys on
+  `(node_key_dt, ts)`, so the rewrite is a `MODIFY`, or no stream record when
+  nothing changed, and the processor, which takes only `INSERT`, counts it
+  once. A Sidewalk frame with no usable send time is the exception: its
+  Lambda stamps it when it reads it, so the retry carries a new `t`.
+- A message that arrives after a later one is a late sample to the processor
+  (§3.5).
+
 ### 3.3 Raw table — `raw_ts_data`
 
 - **Partition key:** `node_key_dt` (String).
@@ -447,7 +487,7 @@ timeseries query service. Query-string parameters are stashed on the context
 the three `GET` paths is documented under the `Node Timeseries` tag in
 `docs/api/Api_Swagger.yaml`.
 
-`Put` is unsupported (data enters only via MQTT). `Delete` is an
+Writing through the API is unsupported (data enters only via MQTT). Deleting is an
 internal-only purge, not a user API: it removes all raw and processed data
 for the node — it reads the node config to learn the parameter list, then
 batch-deletes each `(key, data_type)` from both tables, where a device param's keys are `<device>.<param>` and the bare `<param>` too, which ingest stores as sent, and a service param's key is `<service>.<param>` — and runs only from
@@ -463,7 +503,7 @@ an unknown service (`service not found: timeseries`) for `GET`, `PUT` and
 `DELETE` alike, so the three `GET` sub-resources above are the only public
 timeseries routes.
 
-All read paths independently enforce `NodeGet` authorization on the node,
+All read paths independently enforce the `node:get` permission on the node,
 and the DB layer re-checks it on every query.
 
 ### 4.2 Common query parameters
@@ -491,7 +531,7 @@ is required.
 `GET /v1/groups/{groupId}/nodes/{nodeId}/timeseries/raw?key=...&data_type=...&start_time=...&end_time=...&page_size=...&start_key=...`
 
 - `start_time` / `end_time` are normalized to milliseconds
-  (`NormalizeTimestampMs`; millisecond values pass through, seconds are
+  (millisecond values pass through, seconds are
   auto-scaled up) and applied as a `ts` sort-key range on the `node_key_dt`
   partition.
 - Results are returned newest-first.
@@ -592,6 +632,9 @@ start through the processor and the range query) is listed under Future work.
   - `sqs:SendMessage` on the IoT rule role and a separate least-privilege
     CloudWatch Logs error-action role;
   - Lambda-direct invoke permission, scoped to the `node_ts_batch_rule` ARN, retained for runtime direct mode.
+- A plugin that records in the cloud grants its own from-node role
+  `iot:Publish` on the batch rule's topic and `iot:GetThingShadow` for the
+  timezone, and nothing on the tables ([Transports](node_params_messaging.md#what-a-plugins-stack-deploys)).
 
 ### 5.2 Stream-processor stack
 
@@ -614,10 +657,10 @@ read/write the processed table.
 ### 5.3 Query path
 
 The query endpoints run inside the shared node service Lambda and reuse its
-existing role and group/`NodeGet` authorization; the timeseries feature adds
+existing role and its group and `node:get` checks; the timeseries feature adds
 no dedicated query Lambda or query-specific IAM. The routes are wired in the
 node service API Gateway as **`GET`-only** methods on
-the `raw` / `latest` / `aggregates` sub-resources. `Delete` is internal-only
+the `raw` / `latest` / `aggregates` sub-resources. The purge is internal-only
 and runs from node reset; requests that fall through to the generic
 `{serviceName}` route as `timeseries` get a `404` from the handler (§4.1), so
 no API Gateway change is needed to keep the purge off the public API.
@@ -626,7 +669,7 @@ no API Gateway change is needed to keep the purge off the public API.
 
 ## 6. Out of scope
 
-- **A synchronous write API.** `Put` is intentionally unsupported; ingestion
+- **A synchronous write API.** Writing over HTTP is intentionally unsupported; ingestion
   is MQTT-only through the IoT rule. Nothing in this design accepts data
   points over HTTP.
 - **Parameter discovery.** Enumerating a node's timeseries parameters is
@@ -637,8 +680,8 @@ no API Gateway change is needed to keep the purge off the public API.
   from the raw table after the fact.
 - **Retention / TTL.** Retention is set per point by the device (`d`) on the
   raw table only; there is no cloud-side default, cap or admin control.
-  Processed data is retained until explicitly deleted (per-node via
-  `Delete`).
+  Processed data is retained until explicitly deleted (per node, by the
+  purge on removal or reset).
 - **Custom or sub-hourly windows.** Only the four fixed windows (hourly,
   daily, weekly, monthly) exist.
 
@@ -658,3 +701,8 @@ no API Gateway change is needed to keep the purge off the public API.
 - **Backfill tooling.** A path to replay or recompute processed aggregates
   from the raw table would help recover from processor bugs or window-config
   changes without data loss.
+- **Late samples.** Fold a late sample into its window's aggregates instead
+  of skipping it (§3.5; #406).
+- **Cumulative params from a plugin transport.** Points core records for a
+  plugin node never carry `cumulative`, so a meter's readings aggregate as
+  values, not consumption (§3.2; #407).

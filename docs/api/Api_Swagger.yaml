@@ -1909,7 +1909,8 @@ paths:
         Amazon Sidewalk device. The app is the only source of it and supplies a complete
         `NodeConfig` (`data_model: "default"` with `devices`): for a pure Matter node,
         derived from its Matter endpoints; for a module node, the config the app read from
-        the device at setup. It is stored verbatim.
+        the device at setup. It is stored verbatim. A config that is not a valid node
+        configuration is refused and nothing is stored.
 
         It is rejected for RainMaker devices (including Matter-fabric-joined RainMaker
         devices), whose config is written only by the device firmware. The node must be in
@@ -1963,13 +1964,18 @@ paths:
               schema:
                 $ref: "#/components/schemas/SuccessResponse"
         "400":
-          description: The body is not JSON. Nothing is stored.
+          description: The body is not JSON, or the config is not valid for this node. Nothing is stored.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-              example:
-                message: "Invalid request payload"
+              examples:
+                notJson:
+                  value:
+                    message: "Invalid request payload"
+                invalidConfig:
+                  value:
+                    message: "the config is not valid for this node"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

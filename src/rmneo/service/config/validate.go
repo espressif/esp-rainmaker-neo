@@ -218,24 +218,13 @@ func (p NodeCfgDeviceParam) rangeSpec() string {
 	}
 }
 
-// bounds returns the usable half-bounds in float64 space, which is also how values are compared:
-// Bounds is declared *int, so comparing as floats is what lets an int bound constrain a float
-// param without changing a struct the voice integrations already read.
-//
 // Degenerate bounds are discarded rather than enforced. Config ingest is unchecked, so min==max==0
 // reaches storage from buggy firmware, and honouring it would refuse every write to a live device.
 func (p NodeCfgDeviceParam) bounds() (min, max *float64, usable bool) {
 	if p.Bounds == nil {
 		return nil, nil, false
 	}
-	if p.Bounds.Min != nil {
-		value := float64(*p.Bounds.Min)
-		min = &value
-	}
-	if p.Bounds.Max != nil {
-		value := float64(*p.Bounds.Max)
-		max = &value
-	}
+	min, max = p.Bounds.Min, p.Bounds.Max
 	if min == nil && max == nil {
 		return nil, nil, false
 	}

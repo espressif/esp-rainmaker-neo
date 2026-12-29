@@ -173,6 +173,11 @@ func isAbsentJSON(raw json.RawMessage) bool {
 	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
+// NodeTimeseriesBatch is a node's batch ts message: {"data": [point, ...]}.
+type NodeTimeseriesBatch struct {
+	Data []NodeTimeseriesPayload `json:"data"`
+}
+
 // UnMarshalNodePayloadToTimeseriesEntry validates a node payload and converts
 // it into the raw-table representation.
 func (db *TimeseriesDB) UnMarshalNodePayloadToTimeseriesEntry(nodeID string, point NodeTimeseriesPayload) (*TimeseriesEntry, error) {
@@ -185,38 +190,9 @@ func (db *TimeseriesDB) UnMarshalNodePayloadToTimeseriesEntry(nodeID string, poi
 	if point.Timestamp <= 0 {
 		return nil, rmerror.NewRMError(nil, "t must be a positive Unix timestamp in milliseconds")
 	}
-	if isAbsentJSON(point.Value) {
-		return nil, rmerror.NewRMError(nil, "missing required field: v")
-	}
-
-	var value interface{}
-	switch point.DataType {
-	case "bool":
-		var typedValue bool
-		if err := json.Unmarshal(point.Value, &typedValue); err != nil {
-			return nil, rmerror.NewRMError(err, "v must be a bool when dt is bool")
-		}
-		value = typedValue
-	case "int":
-		var typedValue int64
-		if err := json.Unmarshal(point.Value, &typedValue); err != nil {
-			return nil, rmerror.NewRMError(err, "v must be an integer when dt is int")
-		}
-		value = typedValue
-	case "float":
-		var typedValue float64
-		if err := json.Unmarshal(point.Value, &typedValue); err != nil {
-			return nil, rmerror.NewRMError(err, "v must be a number when dt is float")
-		}
-		value = typedValue
-	case "string":
-		var typedValue string
-		if err := json.Unmarshal(point.Value, &typedValue); err != nil {
-			return nil, rmerror.NewRMError(err, "v must be a string when dt is string")
-		}
-		value = typedValue
-	default:
-		return nil, rmerror.NewRMError(nil, fmt.Sprintf("unsupported dt %q", point.DataType))
+	value, err := ParseValue(point.DataType, point.Value)
+	if err != nil {
+		return nil, rmerror.NewRMError(err, "failed to read the point's v")
 	}
 
 	expiresOn, validTTL := ExpiresOnFromTTLDays(point.Timestamp, point.TTLDays)
@@ -234,6 +210,44 @@ func (db *TimeseriesDB) UnMarshalNodePayloadToTimeseriesEntry(nodeID string, poi
 		Cumulative: point.Cumulative,
 		ExpiresOn:  expiresOn,
 	}, nil
+}
+
+// ParseValue is v read as dataType, as the raw table stores it: ("int", 40) -> int64(40); ("int", 40.5), ("bool", 1) and a null v are refused.
+func ParseValue(dataType string, rawValue json.RawMessage) (interface{}, error) {
+	if isAbsentJSON(rawValue) {
+		return nil, rmerror.NewRMError(nil, "missing required field: v")
+	}
+
+	var value interface{}
+	switch dataType {
+	case "bool":
+		var typedValue bool
+		if err := json.Unmarshal(rawValue, &typedValue); err != nil {
+			return nil, rmerror.NewRMError(err, "v must be a bool when dt is bool")
+		}
+		value = typedValue
+	case "int":
+		var typedValue int64
+		if err := json.Unmarshal(rawValue, &typedValue); err != nil {
+			return nil, rmerror.NewRMError(err, "v must be an integer when dt is int")
+		}
+		value = typedValue
+	case "float":
+		var typedValue float64
+		if err := json.Unmarshal(rawValue, &typedValue); err != nil {
+			return nil, rmerror.NewRMError(err, "v must be a number when dt is float")
+		}
+		value = typedValue
+	case "string":
+		var typedValue string
+		if err := json.Unmarshal(rawValue, &typedValue); err != nil {
+			return nil, rmerror.NewRMError(err, "v must be a string when dt is string")
+		}
+		value = typedValue
+	default:
+		return nil, rmerror.NewRMError(nil, fmt.Sprintf("unsupported dt %q", dataType))
+	}
+	return value, nil
 }
 
 // TimeseriesQueryResult represents the result of a paginated timeseries query

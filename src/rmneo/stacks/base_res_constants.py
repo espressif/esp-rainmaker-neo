@@ -94,6 +94,11 @@ IOT_RESOURCES = {
     'DEVICE_VIDEO_ROLE_ALIAS': 'rmng-node-video-role-v1',
 }
 
+# Go twin: node.TimeseriesBatchRuleName, through which core publishes for a node whose device publishes no points.
+IOT_RULE_NAMES = {
+    'NODE_TS_BATCH': 'node_ts_batch_rule',
+}
+
 # Lifecycle hooks invoked for each of the node's roles, then its plugin transport. Go twin: hooks.FunctionName.
 NODE_LIFECYCLE_HOOK_EVENTS = {
     'NODE_ASSOCIATED': 'node-associated',

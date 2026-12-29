@@ -86,6 +86,7 @@ erDiagram
     Controller }o--|| Group : "works in one"
     Controller }o--o{ Node : "reads and controls, in its Group"
     Sidewalk ||--o{ Node : "is the Cloud Transport of, when it has no network of its own"
+    Sidewalk ||--o{ Timeseries : "has the Cloud record, on each message from the node"
     Group ||--o{ GroupCapability : has
     GroupCapability ||--o| MatterFabric : "matter makes the Group a"
     MatterFabric ||--o{ NOC : issues

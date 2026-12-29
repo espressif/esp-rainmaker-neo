@@ -19,7 +19,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 )
 
-func Publish(ctx context.Context, topic string, payload map[string]interface{}) error {
+func Publish(ctx context.Context, topic string, payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to marshal the payload for "+topic)

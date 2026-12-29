@@ -68,7 +68,7 @@ var _ = Describe("Sidewalk to-node", func() {
 				{ID: "Effect", Type: "esp.param.effect", DataType: "string", Properties: []string{"read", "write"}},
 				{ID: "Scene", Type: "esp.param.scenes", DataType: "object", Properties: []string{"read", "write"}},
 				{ID: "Hue", Type: "esp.param.hue", DataType: "int", Properties: []string{"read", "write"},
-					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0), Max: utils.Ptr(360)}},
+					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(360.0)}},
 			},
 		}, {
 			ID: "Thermostat",
@@ -159,15 +159,12 @@ var _ = Describe("Sidewalk to-node", func() {
 		Expect(wireless.Sent[0].Seq).NotTo(Equal(wireless.Sent[1].Seq))
 	})
 
-	DescribeTable("should repair a string sent to a bool however the config spells the type", func(declared string) {
-		seedDevice()
-		doc := sidewalktest.Doc(nodeConfig, map[string]any{"Light.Power": 5})
-		doc["devices"].([]interface{})[0].(map[string]interface{})["params"].([]interface{})[0].(map[string]interface{})["data_type"] = declared
-		Expect(sidewalktest.StoreConfig(nodeID, doc)).To(Succeed())
+	It("should repair a string sent to a bool", func() {
+		seed()
 
 		Expect(handleToNode(ctx, event(map[string]interface{}{"Light": map[string]interface{}{"Power": "true"}}))).To(Succeed())
 		Expect(wireless.Sent).To(HaveLen(1))
-	}, Entry("as core spells it", "bool"), Entry("as firmware may", "Bool"))
+	})
 
 	It("should encode a boolean write and send it", func() {
 		seed()

@@ -15,7 +15,7 @@ Three tiers, by what a run spends:
 The resident tier keeps one device claimed and grouped between runs, under a fixed MAC and a fixed user. Each run claims
 it again, which reuses the wireless device its node record names (alias_sidewalk) and issues a new certificate, retiring
 the thing's others; associates it into a new group, a move, which keeps the device; and uploads a config with a
-run-unique firmware version, carrying the params the device then holds, its timezone among them. When the record names
+run-unique firmware version, then writes the timezone to the node's params as the app does. When the record names
 no device, or AWS no longer has it, as on a deployment's first run, the same claim mints it.
 
 The resident tier also removes its node and adds it back, and, last, turns it into a Wi-Fi node and back; both assert
@@ -55,6 +55,7 @@ from esp_morpheus.sdk.sidewalk import (
     provision_sidewalk,
     sign_challenge,
 )
+from esp_morpheus.sdk.util import write_timezone
 from esp_morpheus.sims.sidewalk_device import (
     SidewalkDeviceSim,
     normalize_mac,
@@ -116,7 +117,7 @@ ALIAS_ATTRIBUTE = f"alias_{CLOUD_TRANSPORT}"
 BIG_INT = 2_000_000_000
 # Beyond half precision's 65504, so a float param refuses it.
 BIG_FLOAT = 70_000
-# The timezone the resident's provisioning writes to the device, which setup then uploads with its params.
+# The timezone the resident's provisioning writes to the device, and then to the cloud, where timeseries recording reads it.
 RESIDENT_TIMEZONE = "Asia/Kolkata"
 # node.TransportOID: the certificate subject attribute naming the transport association reads.
 TRANSPORT_OID = x509.ObjectIdentifier("2.5.4.13")
@@ -289,6 +290,13 @@ def _other(value, step):
     return 1 + ((value or 0) + step) % 100
 
 
+def _points(resident, key, data_type, at_ms):
+    """The raw timeseries points of key stamped exactly at_ms, read through the API."""
+    resp = resident.user.get_timeseries_data(group_id=resident.group_id, node_id=resident.node_id, key=key,
+                                             data_type=data_type, start_time=at_ms, end_time=at_ms)
+    return (resp or {}).get("data", [])
+
+
 
 
 @pytest.fixture(scope="module")
@@ -311,8 +319,7 @@ def _delete_empty_groups(groups, keep=None):
 
 
 def _resident_config(run):
-    """The sim's light plus two ints, a free-form string, which has a code and never travels, a float and an enum; the
-    run is in fw_version.
+    """The sim's light plus two ints, a free-form string, which has a code and never travels, a float, an enum and a time_series float; the run is in fw_version.
 
     Codes are JSON strings, as firmware writes them, except Saturation's, an int the cloud reads the same. Hue and
     Saturation take ids above 23, two-byte keys, so a few big values overflow one long-range message.
@@ -328,6 +335,8 @@ def _resident_config(run):
          CODE_FIELD: "6"},
         {"id": "Mode", "type": "esp.param.mode", "data_type": "string", "properties": ["read", "write"],
          "ui_type": "esp.ui.dropdown", "valid_strs": ["off", "heat", "cool", "auto"], CODE_FIELD: "7"},
+        {"id": "Temperature", "type": "esp.param.temperature", "data_type": "float",
+         "properties": ["read", "time_series"], CODE_FIELD: "8"},
     ]
     config["info"]["fw_version"] = f"1.0.0+{run}"
     return config
@@ -358,13 +367,17 @@ def resident(request, tmp_path_factory):
     sim = SidewalkDeviceSim.create(tmp_path_factory.mktemp("sidewalk-resident"), _resident_config(run), mac,
                                    radio=radio)
     group_id = groups.create_group(f"Sidewalk resident {run}")
-    # Claim -> credentials -> associate (moving it out of last run's group) -> timezone -> config upload.
+    # Claim -> credentials -> associate (moving it out of last run's group) -> timezone -> config upload; the cloud timezone write follows once the MQTT session covers the group.
     record = provision_sidewalk(user, group_id, sim, timezone=RESIDENT_TIMEZONE)
     node_id = record["node_id"]
     # Found by the SMSN in the binary the claim returned, as the network finds it.
     wireless_device_id = sim.wireless_device_id
     # After the group exists, so the session policy covers its shadow name.
     assert user.mqtt_connect(), "resident MQTT connect failed"
+    assert write_timezone(user, node_id, f"params-{group_id}", record["config"], RESIDENT_TIMEZONE, transport=CLOUD_TRANSPORT), \
+        "the cloud timezone write failed"
+    _wait_for(lambda: _reported(user, node_id, f"params-{group_id}").get("params", {}).get("Time", {}).get("TZ")
+              == RESIDENT_TIMEZONE, "the timezone in the shadow")
 
     yield SimpleNamespace(
         user=user, groups=groups, radio=radio, sim=sim, mac=mac, node_id=node_id,
@@ -501,6 +514,22 @@ def test_resident_app_writes_the_params_it_cannot_report(resident):
         _wait_for(lambda: _light(resident.user, node_id, shadow).get("Brightness") == brightness, "the app's write in the shadow")
     finally:
         writer.mqtt_disconnect_and_wait()
+
+
+# Before the move, which deletes the shadow holding the Time.TZ the fixture wrote.
+def test_resident_time_series_param_is_recorded_at_its_send_time_in_its_timezone(resident):
+    """A frame's time_series param lands as a point stamped with its send time and the shadow's timezone; its plain Brightness gets none."""
+    # A quarter step, exact in half precision, and new each run.
+    temperature = 20 + int(resident.run, 16) % 40 / 4
+    brightness = _other(_light(resident.user, resident.node_id, resident.shadow).get("Brightness"), 2)
+    sent_at = datetime.datetime.now(datetime.UTC)
+    resident.sim.send({"Light": {"Brightness": brightness, "Temperature": temperature}}, sent_at=sent_at)
+    at = _ms(sent_at)
+    _wait_for(lambda: _points(resident, "Light.Temperature", "float", at), "the Temperature point")
+    point = _points(resident, "Light.Temperature", "float", at)[0]
+    assert (point["value"], point["tz"]) == (temperature, RESIDENT_TIMEZONE), point
+    # The frame's points are one batch, so once Temperature's lands nothing more is coming.
+    assert _points(resident, "Light.Brightness", "int", at) == []
 
 
 @pytest.fixture(scope="module")
@@ -668,10 +697,14 @@ def test_resident_group_and_subgroup_control_reach_it(resident):
 
 
 def test_resident_removed_and_added_back_keeps_its_device(resident):
-    """A removal keeps the device, alias_sidewalk and the certificate, as for a Wi-Fi node; its from-node messages are
-    dropped until it is in a group again, and association adds it back with no mint."""
+    """A removal keeps the device, alias_sidewalk and the certificate, as for a Wi-Fi node, and deletes its timeseries
+    points; its from-node messages are dropped until it is in a group again, and association adds it back with no mint."""
     groups, node_id, radio = resident.groups, resident.node_id, resident.radio
     dropped = _other(_light(resident.user, node_id, resident.shadow).get("Brightness"), 3)
+    recorded_at = datetime.datetime.now(datetime.UTC)
+    resident.sim.send({"Light": {"Temperature": 21.5}}, sent_at=recorded_at)
+    at = _ms(recorded_at)
+    _wait_for(lambda: _points(resident, "Light.Temperature", "float", at), "the Temperature point before the removal")
     groups.remove_node_from_group(resident.group_id, node_id)
     try:
         _wait_until_ungrouped(groups, node_id)
@@ -681,6 +714,8 @@ def test_resident_removed_and_added_back_keeps_its_device(resident):
         assert radio.device_exists(resident.wireless_device_id), "a removal deleted the device"
     finally:
         assert _move_home(resident) is None, "the resident could not be added back to its group"
+    # The purge runs after the removal, so the points may still be there when the node is back.
+    _wait_for(lambda: _points(resident, "Light.Temperature", "float", at) == [], "the removal to delete the Temperature point")
     brightness = _other(_light(resident.user, node_id, resident.shadow).get("Brightness"), 7)
     _send_until(lambda: resident.sim.send({"Light": {"Brightness": brightness}}),
                 lambda: _light(resident.user, node_id, resident.shadow).get("Brightness") == brightness,

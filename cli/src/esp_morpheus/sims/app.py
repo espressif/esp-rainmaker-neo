@@ -17,7 +17,7 @@ from ..outputs import RmngSettings
 from ..sdk.group import Group
 from ..sdk.sidewalk import provision_sidewalk
 from ..sdk.user import User, user_log
-from ..sdk.util import shadow_to_unstructured
+from ..sdk.util import shadow_to_unstructured, timezone_param, write_timezone
 from . import prov_ble
 from .sidewalk_device import SidewalkDeviceSim, state_dir_for
 
@@ -1257,12 +1257,9 @@ class AppSim:
         return True
 
     def handle_sidewalk_prov_command(self, args):
-        """Provision a Sidewalk device the way the phone app does: claim, write the credentials, the node id and
-        then the claim certificate to the device, associate, write the host timezone to the device, upload its config,
-        and wait for it to come online.
+        """Provision a Sidewalk device the way the phone app does: claim, write the credentials, the node id and then the claim certificate to the device, associate, write the host timezone to the device, upload its config, wait for it to come online, then write the timezone to the node's params for the cloud.
 
-        The timezone goes over Bluetooth, not as a command: tz is a string, which the radio codec cannot encode, so
-        the to-node message would refuse it.
+        The timezone goes to the device over Bluetooth, not as a command: tz is a string, which the radio codec cannot encode, so the to-node message would refuse it. The cloud records the node's timeseries points in the timezone its params hold.
 
         Usage: sidewalk-prov DEVICE, where DEVICE names a `morpheus admin sidewalk-sim` state.
         """
@@ -1289,10 +1286,34 @@ class AppSim:
         if not self._wait_node_online(node_id, f"params-{group_id}"):
             print(f"Node {node_id} did not come online in time.")
             return
+        self._write_sidewalk_cloud_timezone(record)
         print(f"\nProvisioning complete for node {node_id} in group {group_id}.")
         # Refresh the group so `update` finds the node and its transports.
         self.select_home(group_id)
         self._print_stats()
+
+    def _write_sidewalk_cloud_timezone(self, record):
+        """Write the host timezone to a provisioned Sidewalk node's params; warns, as setup goes on without it."""
+        if not timezone_param(record['config']):
+            return
+        timezone = self._host_timezone()
+
+        def write():
+            return write_timezone(self.user, record['node_id'], f"params-{record['group_id']}", record['config'], timezone,
+                                  transport="sidewalk")
+
+        written = write()
+        if not written:
+            # A session opened before the group existed does not cover its shadow, so reconnect once and retry.
+            self.user.mqtt_disconnect_and_wait()
+            written = self.user.mqtt_connect() and write()
+        if not written:
+            print(f"Warning: could not write timezone {timezone} to node {record['node_id']}; its timeseries points are recorded in UTC.")
+            return
+        self.shadow_ops_count += 1
+        self.mqtt_msg_count += 1
+        self._trace_stats()
+        print(f"Wrote timezone {timezone} to node {record['node_id']}.")
 
     async def _prov_ble_phase(self, group_id, name_prefix, devname=None, pop=None, ssid=None, passphrase=None):
         """Run the BLE-dependent portion of provisioning. Returns the node_id on
@@ -1445,8 +1466,7 @@ class AppSim:
         return False
 
     def _set_node_timezone(self, group_id, node_id, shadow_name):
-        """Set the node's timezone to the host IANA zone, resolving the service and
-        parameter names from the node config (esp.service.time / esp.param.tz)."""
+        """Set the node's timezone to the host IANA zone, at its config's esp.param.tz."""
         cfg = self.user.get_node_config(group_id, "", node_id)
         self.http_api_count += 1
         self._trace_stats()
@@ -1454,24 +1474,15 @@ class AppSim:
             print("Failed to fetch node config for timezone update.")
             return False
 
-        svc = next((s for s in cfg.get('services', [])
-                    if s.get('type') == 'esp.service.time'), None)
-        if not svc:
-            print("Warning: Node has no esp.service.time service; skipping timezone update.")
+        found = timezone_param(cfg)
+        if not found:
+            print("Warning: Node has no esp.param.tz parameter; skipping timezone update.")
             return True
-        tz_param = next((p for p in svc.get('params', [])
-                         if p.get('type') == 'esp.param.tz'), None)
-        if not tz_param:
-            print("Warning: Time service has no esp.param.tz parameter; skipping timezone update.")
-            return True
-
-        svc_name = svc['id']
-        param_name = tz_param['id']
+        svc_name, param_name = found
         tz = self._host_timezone()
-        payload = {svc_name: {param_name: tz}}
 
         print(f"\nSetting timezone {tz} ({svc_name}.{param_name})...")
-        if not self.user.mqtt_publish_to_topic(node_id, f"{shadow_name}/params", payload):
+        if not write_timezone(self.user, node_id, shadow_name, cfg, tz):
             print("Failed to publish timezone update.")
             return False
         self.shadow_ops_count += 1

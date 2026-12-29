@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 	"time"
 
@@ -349,8 +350,9 @@ func GetDeviceCapabilities(device config.NodeCfgDevice, groupID string) ([]strin
 			if paramTypeLower == "esp.param.cct" || paramTypeLower == "cct" {
 				if param.Bounds != nil && param.Bounds.Min != nil && param.Bounds.Max != nil {
 					attributes["colorTemperatureRange"] = map[string]interface{}{
-						"temperatureMinK": *param.Bounds.Min,
-						"temperatureMaxK": *param.Bounds.Max,
+						// Google takes whole kelvin.
+						"temperatureMinK": int(math.Round(*param.Bounds.Min)),
+						"temperatureMaxK": int(math.Round(*param.Bounds.Max)),
 					}
 				} else {
 					// Default range for typical CCT lights
@@ -411,10 +413,8 @@ func fanSpeedAttributes(param config.NodeCfgDeviceParam) map[string]interface{} 
 
 func buildModesAttribute(param config.NodeCfgDeviceParam) interface{} {
 	// For int-type mode params, generate mode values from bounds
-	if param.DataType == "int" && param.Bounds != nil && param.Bounds.Min != nil && param.Bounds.Max != nil {
-		min := *param.Bounds.Min
-		max := *param.Bounds.Max
-
+	min, max, _, ok := param.IntBounds()
+	if param.DataType == "int" && ok {
 		if max-min+1 > maxModeSettings {
 			rlog.Warn(context.TODO()).Int("min", min).Int("max", max).Msg("mode range too large, skipping modes attribute")
 			return nil

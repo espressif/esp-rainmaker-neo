@@ -1581,7 +1581,7 @@ var _ = Describe("GVA Action", func() {
 		})
 
 		It("should return FanSpeed trait for speed parameter", func() {
-			min, max := 1, 5
+			min, max := 1.0, 5.0
 			device := config.NodeCfgDevice{
 				ID:   "Fan",
 				Type: "esp.device.fan",
@@ -1621,6 +1621,21 @@ var _ = Describe("GVA Action", func() {
 
 			Expect(attributes["supportsFanSpeedPercent"]).To(Equal(true))
 			Expect(attributes).NotTo(HaveKey("availableFanSpeeds"))
+		})
+
+		It("should list speeds for whole bounds written as floats, and drive fractional ones by percent", func() {
+			fan := func(bounds config.NodeCfgParamBounds) config.NodeCfgDevice {
+				return config.NodeCfgDevice{ID: "Fan", Type: "esp.device.fan", Params: []config.NodeCfgDeviceParam{
+					{ID: "Speed", Type: "esp.param.speed", DataType: "int", Bounds: &bounds}}}
+			}
+
+			_, whole, _ := gva.GetDeviceCapabilities(fan(config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(4.0), Step: utils.Ptr(2.0)}), groupID)
+			speeds := whole["availableFanSpeeds"].(map[string]interface{})["speeds"].([]map[string]interface{})
+			Expect([]interface{}{speeds[0]["speed_name"], speeds[1]["speed_name"], speeds[2]["speed_name"]}).To(Equal([]interface{}{"0", "2", "4"}))
+
+			_, fractional, _ := gva.GetDeviceCapabilities(fan(config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(5.0), Step: utils.Ptr(0.5)}), groupID)
+			Expect(fractional["supportsFanSpeedPercent"]).To(Equal(true))
+			Expect(fractional).NotTo(HaveKey("availableFanSpeeds"))
 		})
 
 		It("should return Toggles trait for a bool direction parameter only", func() {
@@ -1834,8 +1849,17 @@ var _ = Describe("GVA Action", func() {
 			Expect(attributes["colorModel"]).To(Equal("rgb"))
 		})
 
+		It("should send fractional CCT bounds as whole kelvin", func() {
+			device := config.NodeCfgDevice{ID: "CCTLight", Type: "esp.device.lightbulb", Params: []config.NodeCfgDeviceParam{
+				{ID: "cct", Type: "esp.param.cct", DataType: "float", Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(2700.4), Max: utils.Ptr(6499.6)}}}}
+
+			_, attributes, _ := gva.GetDeviceCapabilities(device, groupID)
+
+			Expect(attributes["colorTemperatureRange"]).To(Equal(map[string]interface{}{"temperatureMinK": 2700, "temperatureMaxK": 6500}))
+		})
+
 		It("should return ColorSetting trait with CCT parameter and temperature range", func() {
-			min, max := 2700, 6500
+			min, max := 2700.0, 6500.0
 			device := config.NodeCfgDevice{
 				ID:   "CCTLight",
 				Type: "esp.device.lightbulb",
@@ -1862,7 +1886,7 @@ var _ = Describe("GVA Action", func() {
 		})
 
 		It("should return both colorModel and colorTemperatureRange for HSV+CCT device", func() {
-			min, max := 2700, 6500
+			min, max := 2700.0, 6500.0
 			device := config.NodeCfgDevice{
 				ID:   "FullLight",
 				Type: "esp.device.lightbulb",
@@ -1889,7 +1913,7 @@ var _ = Describe("GVA Action", func() {
 		})
 
 		It("should return Modes trait for light-mode parameter with bounds", func() {
-			min, max := 0, 4
+			min, max := 0.0, 4.0
 			device := config.NodeCfgDevice{
 				ID:   "ModeLight",
 				Type: "esp.device.lightbulb",
@@ -1915,6 +1939,15 @@ var _ = Describe("GVA Action", func() {
 			Expect(settings).To(HaveLen(5)) // 0, 1, 2, 3, 4
 			Expect(settings[0]["setting_name"]).To(Equal("0"))
 			Expect(settings[4]["setting_name"]).To(Equal("4"))
+		})
+
+		It("should list no modes for an int mode parameter with fractional bounds", func() {
+			device := config.NodeCfgDevice{ID: "ModeLight", Type: "esp.device.lightbulb", Params: []config.NodeCfgDeviceParam{
+				{ID: "mode", Type: "esp.param.light-mode", DataType: "int", Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0.5), Max: utils.Ptr(4.0)}}}}
+
+			_, attributes, _ := gva.GetDeviceCapabilities(device, groupID)
+
+			Expect(attributes).NotTo(HaveKey("availableModes"))
 		})
 
 		It("should return Modes trait for mode parameter", func() {
