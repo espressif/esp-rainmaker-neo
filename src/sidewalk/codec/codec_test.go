@@ -262,7 +262,7 @@ var _ = Describe("BuildKeyTable", func() {
 			param("Name", "esp.param.name", "string", 1),
 			param("Effect", "esp.param.effect", "string", nil),
 			withStrs(param("Preset", "", "string", 3), []interface{}{}),
-			withStrs(param("Label", "", "String", 5), nil),
+			withStrs(param("Label", "", "string", 5), nil),
 			param("Schedules", "esp.param.schedules", "array", 4),
 			param("Scene", "", "object", nil),
 			param("Power", "esp.param.power", "bool", 2),
@@ -270,7 +270,7 @@ var _ = Describe("BuildKeyTable", func() {
 			withStrs(param("Mode", "esp.param.mode", "string", nil), strs("off", "heat")),
 		)))
 		Expect(err).NotTo(HaveOccurred())
-		// An empty or null valid_strs is a free-form string, and the data_type matches in any case.
+		// An empty or null valid_strs is a free-form string.
 		for _, paramName := range []string{"Name", "Effect", "Preset", "Label", "Schedules", "Scene"} {
 			Expect(table.StaysInCloud("Light", paramName)).To(BeTrue(), paramName)
 		}
@@ -293,26 +293,26 @@ var _ = Describe("BuildKeyTable", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("should fold data types ASCII-only, as firmware compares", func() {
-		Expect(codec.ValueTypeFor("BOOL")).To(Equal(codec.TypeBool))
-		Expect(codec.ValueTypeFor("Int")).To(Equal(codec.TypeInt))
-		Expect(codec.ValueTypeFor("FLOAT")).To(Equal(codec.TypeFloat))
-		_, err := codec.ValueTypeFor("\u0130NT")
-		Expect(err).To(MatchError(codec.ErrUnsupportedType))
-		_, err = codec.ValueTypeFor("string")
-		Expect(err).To(MatchError(codec.ErrUnsupportedType))
-
-		table, err := codec.BuildKeyTable(devices(owner("D",
-			withStrs(param("Mode", "", "STRING", 1), strs("a", "b")),
-			param("List", "", "Array", 2),
-			param("Blob", "", "OBJECT", 3),
-		)))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(lookup(table, "D", "Mode", nil).Type).To(Equal(codec.TypeEnum))
-		for _, paramName := range []string{"List", "Blob"} {
-			_, ok := table.Lookup("D", paramName)
-			Expect(ok).To(BeFalse(), paramName)
+	DescribeTable("should read a data type only as firmware writes it, in lowercase", func(dataType string, want codec.ValueType, ok bool) {
+		got, err := codec.ValueTypeFor(dataType)
+		if !ok {
+			Expect(err).To(MatchError(codec.ErrUnsupportedType))
+			return
 		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(want))
+	},
+		Entry("bool", "bool", codec.TypeBool, true),
+		Entry("int", "int", codec.TypeInt, true),
+		Entry("float", "float", codec.TypeFloat, true),
+		Entry("upper case", "BOOL", codec.TypeNone, false),
+		Entry("capitalised", "Float", codec.TypeNone, false),
+		Entry("a string, which travels only as an enum", "string", codec.TypeNone, false),
+	)
+
+	It("should refuse a coded parameter whose data type is not lowercase", func() {
+		_, err := codec.BuildKeyTable(devices(owner("D", param("Power", "", "Bool", 1))))
+		Expect(err).To(MatchError(codec.ErrUnsupportedType))
 	})
 
 	DescribeTable("should refuse a code on a data type the codec does not know",

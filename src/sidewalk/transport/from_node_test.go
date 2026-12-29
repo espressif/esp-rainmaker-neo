@@ -11,9 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sync"
 	"time"
+
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
@@ -151,6 +155,14 @@ var _ = Describe("Sidewalk from-node", func() {
 			sidewalktest.Doc(nodeConfig, map[string]any{"Light.Power": 1, "Light.Brightness": 1}))).To(Succeed())
 	}
 
+	// seedRecordedConfig stores a config whose Brightness is a time_series param.
+	seedRecordedConfig := func() {
+		recorded := config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Light", Params: []config.NodeCfgDeviceParam{
+			{ID: "Brightness", Type: "esp.param.brightness", DataType: "int", Properties: []string{"read", "time_series"}},
+		}}}}
+		Expect(sidewalktest.StoreConfig(nodeID, sidewalktest.Doc(recorded, map[string]any{"Light.Brightness": 6}))).To(Succeed())
+	}
+
 	// reads is every DynamoDB call since the profile was last reset, as "table Operation"; an index query is profiled under its table.
 	reads := func() []string {
 		profile := dynamo.ProfileGet()
@@ -202,6 +214,28 @@ var _ = Describe("Sidewalk from-node", func() {
 		awscommon.SetIoTDataPlaneClient(shadowFailure{IoTDataPlaneClientInterface: shadows, shadow: shadowName, err: &iotdatatypes.RequestEntityTooLargeException{}})
 		Expect(handle(fromNodeWith(wirelessDeviceID, now(), fromNode()))).To(Succeed())
 	})
+
+	DescribeTable("should drop a message IoT Core denies the Lambda, which no retry fixes, and return any other refusal for a retry",
+		func(refuse func(awscommon.IoTDataPlaneClientInterface, error) awscommon.IoTDataPlaneClientInterface, err error, dropped bool) {
+			seedNode()
+			seedRecordedConfig()
+			awscommon.SetIoTDataPlaneClient(refuse(shadows, err))
+
+			handled := handle(fromNodeWith(wirelessDeviceID, now(), unindexed()))
+
+			if dropped {
+				Expect(handled).To(Succeed())
+			} else {
+				Expect(handled).To(MatchError(err))
+			}
+		},
+		Entry("the points publish, unauthorized", refusePublish, &iotdatatypes.UnauthorizedException{}, true),
+		Entry("the points publish, 403", refusePublish, httpError(http.StatusForbidden), true),
+		Entry("the points publish, 503", refusePublish, httpError(http.StatusServiceUnavailable), false),
+		Entry("the shadow write, unauthorized", refuseShadow, &iotdatatypes.UnauthorizedException{}, true),
+		Entry("the shadow write, 403", refuseShadow, httpError(http.StatusForbidden), true),
+		Entry("the shadow write, 503", refuseShadow, httpError(http.StatusServiceUnavailable), false),
+	)
 
 	It("should drop a malformed event without failing the invocation", func() {
 		Expect(handle(json.RawMessage(`not json`))).To(Succeed())
@@ -438,6 +472,75 @@ var _ = Describe("Sidewalk from-node", func() {
 		Expect(writes).To(BeZero())
 		Expect(counting.names()).To(Equal([]string{shadowName}))
 		Expect(reported()).To(HaveKeyWithValue("online", true))
+	})
+
+	It("should record a time_series float param with a fractional step, still after two reads", func() {
+		seedNode()
+		doc := sidewalktest.Doc(nodeConfig, map[string]any{"Light.Power": 5, "Light.Brightness": 6, "Thermostat.Mode": 12})
+		sidewalktest.SetValidStrs(doc, "Thermostat.Mode", "off", "heat")
+		light := doc["devices"].([]interface{})[0].(map[string]interface{})
+		light["params"] = append(light["params"].([]interface{}), map[string]interface{}{
+			"id": "Temperature", "data_type": "float", "properties": []interface{}{"read", "time_series"}, "bounds": map[string]interface{}{"min": 0, "max": 50, "step": 0.5}, codec.CodeField: 7,
+		})
+		Expect(sidewalktest.StoreConfig(nodeID, doc)).To(Succeed())
+		keys, err := codec.BuildKeyTable(doc)
+		Expect(err).To(BeNil())
+		entry, ok := keys.Lookup("Light", "Temperature")
+		Expect(ok).To(BeTrue())
+		entry.Value = 21.5
+		frame, err := codec.EncodeFrame([]codec.Entry{entry})
+		Expect(err).To(BeNil())
+		sentAt := time.Now().Add(-time.Minute).Truncate(time.Second)
+
+		Expect(handle(fromNodeWith(wirelessDeviceID, sentAt.Format(time.RFC3339), base64.StdEncoding.EncodeToString(frame)))).To(Succeed())
+
+		Expect(reads()).To(ConsistOf(indexRead, recordRead))
+		Expect(shadows.PublishCalls).To(HaveLen(1))
+		Expect(*shadows.PublishCalls[0].Topic).To(Equal("$aws/rules/node_ts_batch_rule/rainmaker/nodes/" + nodeID + "/ts/" + groupID + "/batch"))
+		Expect(string(shadows.PublishCalls[0].Payload)).To(MatchJSON(fmt.Sprintf(`{"data":[{"k":"Light.Temperature","dt":"float","t":%d,"v":21.5}]}`, sentAt.UnixMilli())))
+	})
+
+	It("should drop the message for a points publish IoT Core refuses as invalid, which no retry changes", func() {
+		seedNode()
+		seedRecordedConfig()
+		awscommon.SetIoTDataPlaneClient(mock.PublishFailure{IoTDataPlaneClientInterface: shadows, Err: &iotdatatypes.InvalidRequestException{}})
+
+		Expect(handle(fromNodeWith(wirelessDeviceID, now(), unindexed()))).To(Succeed())
+
+		Expect(shadowParams()).NotTo(BeEmpty())
+	})
+
+	It("should return a throttled points publish, and send the same points when the message is retried", func() {
+		seedNode()
+		seedRecordedConfig()
+		throttled := &iotdatatypes.ThrottlingException{}
+		sentAt := time.Now().Add(-time.Minute).Truncate(time.Second)
+		message := fromNodeWith(wirelessDeviceID, sentAt.Format(time.RFC3339), unindexed())
+
+		awscommon.SetIoTDataPlaneClient(mock.PublishFailure{IoTDataPlaneClientInterface: shadows, Err: throttled})
+		Expect(handle(message)).To(MatchError(throttled))
+		awscommon.SetIoTDataPlaneClient(shadows)
+		Expect(handle(message)).To(Succeed())
+
+		Expect(shadows.PublishCalls).To(HaveLen(2))
+		refused, retried := shadows.PublishCalls[0], shadows.PublishCalls[1]
+		Expect(string(refused.Payload)).To(MatchJSON(fmt.Sprintf(`{"data":[{"k":"Light.Brightness","dt":"int","t":%d,"v":40}]}`, sentAt.UnixMilli())))
+		Expect(retried.Payload).To(MatchJSON(refused.Payload))
+		Expect(retried.Topic).To(Equal(refused.Topic))
+	})
+
+	It("should key apart two frames sent within one second, as AWS stamps them to the nanosecond", func() {
+		seedNode()
+		seedRecordedConfig()
+		first := time.Now().Add(-time.Minute).Truncate(time.Second).Add(100*time.Millisecond + 123456*time.Nanosecond)
+		second := first.Add(800 * time.Millisecond)
+
+		Expect(handle(fromNodeWith(wirelessDeviceID, first.Format(time.RFC3339Nano), unindexed()))).To(Succeed())
+		Expect(handle(fromNodeWith(wirelessDeviceID, second.Format(time.RFC3339Nano), unindexed()))).To(Succeed())
+
+		Expect(shadows.PublishCalls).To(HaveLen(2))
+		Expect(string(shadows.PublishCalls[0].Payload)).To(MatchJSON(fmt.Sprintf(`{"data":[{"k":"Light.Brightness","dt":"int","t":%d,"v":40}]}`, first.UnixMilli())))
+		Expect(string(shadows.PublishCalls[1].Payload)).To(MatchJSON(fmt.Sprintf(`{"data":[{"k":"Light.Brightness","dt":"int","t":%d,"v":40}]}`, second.UnixMilli())))
 	})
 
 	It("should write the params and iparams shadows concurrently for an indexed parameter, still after two reads", func() {
@@ -743,6 +846,19 @@ func (c *concurrentShadows) UpdateThingShadow(ctx context.Context, params *iotda
 }
 
 // shadowFailure fails, or with panics panics, UpdateThingShadow on one shadow name and passes every other write through.
+func refusePublish(client awscommon.IoTDataPlaneClientInterface, err error) awscommon.IoTDataPlaneClientInterface {
+	return mock.PublishFailure{IoTDataPlaneClientInterface: client, Err: err}
+}
+
+func refuseShadow(client awscommon.IoTDataPlaneClientInterface, err error) awscommon.IoTDataPlaneClientInterface {
+	return mock.ShadowWriteFailure{IoTDataPlaneClientInterface: client, Err: err}
+}
+
+// httpError is how the AWS SDK reports a status its API declares no error type for.
+func httpError(status int) error {
+	return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: errors.New(http.StatusText(status))}}
+}
+
 type shadowFailure struct {
 	awscommon.IoTDataPlaneClientInterface
 	shadow string

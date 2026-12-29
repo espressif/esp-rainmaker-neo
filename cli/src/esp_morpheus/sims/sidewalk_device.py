@@ -18,7 +18,7 @@ import secrets
 from cryptography import x509
 
 from .. import paths
-from ..sdk import sidewalk
+from ..sdk import sidewalk, util
 
 STATE_FILE = 'device.json'
 MFG_FILE = 'mfg.bin'
@@ -153,7 +153,7 @@ class SidewalkDeviceSim:
     def write_timezone(self, tz):
         """Set the device's timezone, its time service's esp.param.tz; ValueError when its config has none."""
         state = self._state()
-        found = sidewalk.timezone_param(state['config'])
+        found = util.timezone_param(state['config'])
         if found is None:
             raise ValueError("the device's config has no timezone param")
         params = state.get('params', initial_params(state['config']))

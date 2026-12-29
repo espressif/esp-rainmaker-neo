@@ -24,6 +24,7 @@ from transport_plugin import (  # noqa: E402
     TransportAliasIndex,
     TransportPlugin,
     grant_receive_access,
+    grant_timeseries_recording,
 )
 
 import app_common  # noqa: E402
@@ -134,6 +135,33 @@ def test_only_a_receive_role_that_reports_presence_may_call_the_presence_handler
         statements = [s for p in resources(template, "AWS::IAM::Policy").values() for s in p["Properties"]["PolicyDocument"]["Statement"]]
         invokes = [s for s in statements if "lambda:InvokeFunction" in json.dumps(s["Action"]) and "rmng-node-conn" in json.dumps(s["Resource"])]
         assert bool(invokes) == presence
+
+
+@pytest.mark.parametrize("grant, rule_topic, reads_shadow", [
+    (grant_timeseries_recording, "$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch", True),
+], ids=["timeseries"])
+def test_a_receive_role_publishes_only_with_a_cloud_grant_and_only_into_its_rule(grant, rule_topic, reads_shadow):
+    """Timeseries recording also reads a shadow, for the node's timezone."""
+    for cloud in (False, True):
+        app = cdk.App()
+        stack = Stack(app, "radio", env=cdk.Environment(account="123456789012", region=STACK_REGION))
+        role = create_base_lambda_role(stack, "from_node", common_resources())
+        grant_receive_access(role, NAME, DATA_REGION, presence=False)
+        if cloud:
+            grant(role, DATA_REGION)
+        template = app.synth().get_stack_by_name("radio").template
+        statements = [statement for policy in resources(template, "AWS::IAM::Policy").values() for statement in policy["Properties"]["PolicyDocument"]["Statement"]]
+        publishes = [statement for statement in statements if "iot:Publish" in json.dumps(statement["Action"])]
+        reads = [statement for statement in statements if "iot:GetThingShadow" in json.dumps(statement["Action"])]
+        if not cloud:
+            assert publishes == [] and reads == []
+            continue
+        assert len(publishes) == 1
+        resource = json.dumps(publishes[0]["Resource"])
+        assert f"arn:aws:iot:{DATA_REGION}:" in resource
+        assert f":topic/{rule_topic}" in resource
+        assert len(reads) == int(reads_shadow)
+        assert all(f"arn:aws:iot:{DATA_REGION}:" in json.dumps(read["Resource"]) for read in reads)
 
 
 def test_each_role_holds_only_what_its_wrapper_reads(build_stubs):

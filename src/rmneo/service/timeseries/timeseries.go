@@ -71,11 +71,8 @@ type TimeseriesDataPoint struct {
 	Cumulative bool        `json:"cumulative,omitempty"`
 }
 
-// TimeseriesBatchPayload is the payload passed from the MQTT ingestion
-// handler to the timeseries service.
-type TimeseriesBatchPayload struct {
-	Data []timeseries_db.NodeTimeseriesPayload `json:"data"`
-}
+// TimeseriesBatchPayload is an alias, so the ingest handler decodes the DB layer's batch type without importing a DB package.
+type TimeseriesBatchPayload = timeseries_db.NodeTimeseriesBatch
 
 // Get retrieves timeseries data for a node
 func (s *TimeseriesService) Get(rmngCtx *rmngctx.RmngContext, nodeID string) (interface{}, error) {

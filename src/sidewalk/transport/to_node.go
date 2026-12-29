@@ -155,7 +155,7 @@ func send(rctx *rmngctx.RmngContext, msg transport.ToNodeMessage) error {
 				rlog.Error(rctx).Err(err).Msg("Sent a Sidewalk to-node message but could not write its shadow half")
 				return nil
 			}
-			if shadowRefused(err) {
+			if refusedForContent(err) {
 				// The shadow as a whole outgrew AWS's limits; the same write fails every time, so it is not retried.
 				rlog.Error(rctx).Err(err).Msg("Refused a to-node message whose shadow half the shadow does not take")
 				return nil
@@ -205,7 +205,7 @@ const (
 	shadowDepthLimit = 8
 )
 
-// fitsShadow checks the update alone, as the rest of the shadow's size is known only to the write itself (shadowRefused).
+// fitsShadow checks the update alone, as the rest of the shadow's size is known only to the write itself (refusedForContent).
 func fitsShadow(inCloud map[string]interface{}) error {
 	if len(inCloud) == 0 {
 		return nil
@@ -244,8 +244,8 @@ func depth(value interface{}) int {
 	return 1 + deepest
 }
 
-// shadowRefused says whether AWS refused a shadow write for its content rather than for a reason a retry could fix.
-func shadowRefused(err error) bool {
+// refusedForContent says whether AWS refused a shadow write or publish for its content, which no retry fixes.
+func refusedForContent(err error) bool {
 	var tooLarge *iotdatatypes.RequestEntityTooLargeException
 	var invalid *iotdatatypes.InvalidRequestException
 	return errors.As(err, &tooLarge) || errors.As(err, &invalid)

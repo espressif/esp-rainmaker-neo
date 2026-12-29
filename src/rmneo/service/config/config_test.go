@@ -6,7 +6,9 @@ package config_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -578,7 +580,7 @@ var _ = Describe("ConfigService", func() {
 			}))
 			// bounds declares the numeric domain, valid_values labels the members: both stand.
 			Expect(params[2].Bounds).NotTo(BeNil())
-			Expect(*params[2].Bounds.Max).To(Equal(2))
+			Expect(*params[2].Bounds.Max).To(Equal(2.0))
 			// A param declaring neither field is unchanged.
 			Expect(params[1].Unit).To(BeEmpty())
 			Expect(params[0].ValidValues).To(BeNil())
@@ -682,6 +684,23 @@ var _ = Describe("ConfigService.Put on the request's group", func() {
 		Expect(*lambdaMock.InvokeCalls[0].FunctionName).To(Equal("rmng-fake-node-config-uploaded-hook"))
 	})
 
+	DescribeTable("refuses a config that does not decode with 400, storing nothing and firing no hook", func(data interface{}) {
+		pluginNode(pluginNodeID)
+
+		err := configService.Put(rmngCtx, pluginNodeID, data, onRow(rmngCtx, testGroupID, pluginNodeID))
+
+		Expect(errors.Is(err, config.ErrConfigInvalid)).To(BeTrue())
+		Expect(utils.APIErrorRespJSON(err).StatusCode).To(Equal(http.StatusBadRequest))
+		_, err = configService.Get(rmngCtx, pluginNodeID)
+		Expect(err).To(HaveOccurred())
+		Expect(lambdaMock.InvokeCalls).To(BeEmpty())
+	},
+		Entry("not a JSON object", []interface{}{"devices"}),
+		Entry("a field of the wrong type", map[string]interface{}{"devices": "not a list"}),
+		Entry("bounds that are not numbers", map[string]interface{}{"devices": []interface{}{map[string]interface{}{
+			"id": "Light", "params": []interface{}{map[string]interface{}{"id": "Level", "data_type": "int", "bounds": map[string]interface{}{"min": "0"}}}}}}),
+	)
+
 	It("refuses a RainMaker row, storing nothing", func() {
 		test_utils.ManuallyAddNodeToGroup(rmngCtx.Context, testGroupID, testNodeID)
 
@@ -768,5 +787,53 @@ var _ = Describe("NodeCfg.GetTimeSeriesParams", func() {
 		Entry("no time_series param: nothing",
 			config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Light", Params: []config.NodeCfgDeviceParam{param("Power", "read", "write")}}}},
 			[]timeseries_db.ParamKey(nil)),
+	)
+})
+
+var _ = Describe("NodeCfg.GetTimezone", func() {
+	timeService := config.NodeCfg{Services: []config.NodeCfgService{{ID: "Time", Params: []config.NodeCfgDeviceParam{{ID: "TZ", Type: config.TimezoneParamType}}}}}
+
+	It("knows a config whose service declares the timezone param has a timezone", func() {
+		Expect(timeService.HasTimezone()).To(BeTrue())
+		Expect(config.NodeCfg{}.HasTimezone()).To(BeFalse())
+	})
+
+	It("reads the timezone from the reported params", func() {
+		Expect(timeService.GetTimezone(map[string]interface{}{"Time": map[string]interface{}{"TZ": "Asia/Kolkata"}})).To(Equal("Asia/Kolkata"))
+	})
+
+	DescribeTable("is empty for",
+		func(nodeCfg config.NodeCfg, reported map[string]interface{}) {
+			Expect(nodeCfg.GetTimezone(reported)).To(BeEmpty())
+		},
+		Entry("a config without the timezone param", config.NodeCfg{}, map[string]interface{}{"Time": map[string]interface{}{"TZ": "Asia/Kolkata"}}),
+		Entry("params without the service", timeService, map[string]interface{}{}),
+		Entry("a timezone that is not a string", timeService, map[string]interface{}{"Time": map[string]interface{}{"TZ": 5.5}}),
+		Entry("no params", timeService, nil),
+	)
+})
+
+var _ = Describe("NodeCfgDeviceParam bounds", func() {
+	It("should decode the float bounds firmware writes, whole or not", func() {
+		var raw map[string]interface{}
+		Expect(json.Unmarshal([]byte(`{"devices": [{"id": "Sensor", "params": [{"id": "Temperature", "data_type": "float", "bounds": {"min": 0.0, "max": 50.0, "step": 0.5}}]}]}`), &raw)).To(Succeed())
+		cfg, err := config.ToNodeCfg(raw)
+		Expect(err).NotTo(HaveOccurred())
+		temperature, ok := cfg.FindParam("Sensor", "Temperature")
+		Expect(ok).To(BeTrue())
+		Expect(*temperature.Bounds).To(Equal(config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(50.0), Step: utils.Ptr(0.5)}))
+	})
+
+	DescribeTable("IntBounds should read only whole-number bounds", func(bounds *config.NodeCfgParamBounds, lo, hi, step int, ok bool) {
+		gotLo, gotHi, gotStep, gotOK := config.NodeCfgDeviceParam{Bounds: bounds}.IntBounds()
+		Expect([]interface{}{gotLo, gotHi, gotStep, gotOK}).To(Equal([]interface{}{lo, hi, step, ok}))
+	},
+		Entry("whole bounds written as floats", &config.NodeCfgParamBounds{Min: utils.Ptr(1.0), Max: utils.Ptr(5.0), Step: utils.Ptr(2.0)}, 1, 5, 2, true),
+		Entry("a missing step, read as 1", &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(3.0)}, 0, 3, 1, true),
+		Entry("a fractional step", &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(1.0), Step: utils.Ptr(0.1)}, 0, 0, 0, false),
+		Entry("a fractional minimum", &config.NodeCfgParamBounds{Min: utils.Ptr(-0.5), Max: utils.Ptr(10.0)}, 0, 0, 0, false),
+		Entry("a bound past the exact integers", &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(1e30)}, 0, 0, 0, false),
+		Entry("no maximum", &config.NodeCfgParamBounds{Min: utils.Ptr(0.0)}, 0, 0, 0, false),
+		Entry("no bounds", nil, 0, 0, 0, false),
 	)
 })

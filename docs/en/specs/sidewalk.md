@@ -150,7 +150,7 @@ flowchart LR
 
 | Stack | Region | Holds |
 |---|---|---|
-| `rmng-sidewalk-core` | Deployment's | `POST /v1/sidewalk/claim` and `rmng-sidewalk-claim` on the shared API. Through core's `TransportPlugin` construct: `rmng-sidewalk-node-config-uploaded-hook`, `sidewalk_params_rule` with `rmng-sidewalk-to-node`, and the two control rules. No from_cloud rule. Through `TransportAliasIndex`: `rmng-group-node-assoc-by-alias-sidewalk` |
+| `rmng-sidewalk-core` | Deployment's | `POST /v1/sidewalk/claim` and `rmng-sidewalk-claim` on the shared API. Core's shared plugin resources: `rmng-sidewalk-node-config-uploaded-hook`, `sidewalk_params_rule` with `rmng-sidewalk-to-node`, the two control rules, and the index `rmng-group-node-assoc-by-alias-sidewalk`. No from_cloud rule |
 | `rmng-sidewalk-wireless-<region>` | `us-east-1` | The destination and its role, the from-node rule and its error log group, `rmng-sidewalk-from-node-<region>`, the device profile custom resource. Takes the deployment's region as the `RmngRegion` stack parameter, as `rmng-alexa-core` and `rmng-st-core` do |
 
 A deployment without the group creates no Sidewalk resources.
@@ -190,6 +190,7 @@ sequenceDiagram
     App->>Dev: write the timezone
     App->>Cloud: PUT /v1/groups/{groupId}/nodes/{nodeId}/config
     Cloud-->>App: 200, node renderable (§7)
+    App->>Cloud: write the timezone to the node's params
     App->>Dev: setup complete
     Dev->>Dev: commit and restart
     Note over Dev: Joined Sidewalk. No local channel is left
@@ -210,7 +211,7 @@ sequenceDiagram
 | Credential write | Manufacturing binary and node id, raw bytes, two endpoints, two partitions. **Deferred commit**: no restart. `sid_pal_mfg_store_write()` is a failure stub on ESP32, so the write goes to the partition directly |
 | Certificate write | Certificate and CA certificate from the claim. Not needed for signing |
 | Signing | SHA-256 of the challenge, signed with the Sidewalk P-256 key from the manufacturing store. ECDSA, ASN.1 DER, passed hex-encoded as a Wi-Fi node does |
-| Timezone write, params read | The app writes the timezone, then reads `{ device: { param: value } }` |
+| Timezone write, params read | The app writes the timezone, then reads `{ device: { param: value } }`. A timezone never travels on the radio, so the app also writes it to the node's params after the config upload, as any user write of the param. The cloud keeps it in the shadow, where recording timeseries points reads it |
 | Setup complete | The device commits and restarts into Sidewalk |
 | Manufacturing store version | The cloud packs version 8. Firmware must accept it |
 | Parameter codes | Append-only across firmware revisions where possible (§4) |
@@ -233,7 +234,7 @@ Shared by from-node (§8) and to-node (§9). A frame is a bare CBOR map from a o
 | String enum (non-empty `valid_strs`) | Its index in `valid_strs`. A to-node message must name an entry exactly |
 | Name, free-form string, object, array | Never. The cloud writes the friendly name to the shadow itself |
 
-A `data_type` is read in any letter case, as firmware may spell it (`Bool`), for the codec and for core's validation alike.
+A `data_type` is read only in lowercase, as firmware writes it. A configuration with another spelling, such as `Bool`, builds no key table, so the node cannot be controlled.
 
 | Id rule | Detail |
 |---|---|
@@ -297,7 +298,7 @@ sequenceDiagram
         Note over C,N: First recorded wins. A loser deletes its own device and reuses the winner's
         C->>IW: GetWirelessDevice
     end
-    C->>Row: SetAlias when the row is on sidewalk (fails: 500)
+    C->>Row: copy the alias when the row is on sidewalk (fails: 500)
     C->>C: pack the binary with the device's profile, extract the P-256 key
     par
         C->>IoT: list the thing's certificates
@@ -318,7 +319,7 @@ sequenceDiagram
 | Thing before mint | A failure there spends nothing |
 | Re-read just before mint | A device another claim named meanwhile is reused, not minted again |
 | Name the device right after the create | A retry reuses it. From here on a failure keeps the device |
-| `SetAlias` on every successful claim | A re-mint updates the row. A node in no group, or whose row is not on `sidewalk`, has nothing to copy to |
+| The alias is copied to the group row on every successful claim | A re-mint updates the row. A node in no group, or whose row is not on `sidewalk`, has nothing to copy to |
 | Snapshot certificates before attach, retire only those | Overlapping claims never retire each other's certificate both ways, so one stays active |
 
 ### 5.2 Certificate and binary
@@ -329,7 +330,7 @@ sequenceDiagram
 | Transport attribute | X.520 `description` (`2.5.4.13`) = `sidewalk`. Standard, so no registered OID, and operator subject settings cannot set it. Only a claim builds the subject |
 | Attachment | Registered in AWS IoT, attached to the node's thing with no IoT policy |
 | Every claim | Issues a new certificate, a repeat included, and retires the ones held before the attach |
-| Binary | Packed in Go, byte for byte as `sid_provision` writes it for the ESP32-C6, from `GetWirelessDevice` and `GetDeviceProfile`. Store version 8 |
+| Binary | Packed by the claim, byte for byte as `sid_provision` writes it for the ESP32-C6, from `GetWirelessDevice` and `GetDeviceProfile`. Store version 8 |
 | Stricter than the tool | A serial number, application server key or APID of the wrong size, or a chain for another serial, fails the claim |
 | SMSN | `CreateWirelessDevice` takes no device serial. It is read back with the keys and packed, never stored |
 | Older profile | A reused device is packed with the profile it was minted against, since the binary carries that profile's key |
@@ -354,7 +355,7 @@ Reservations are shared with Wi-Fi claiming, so a reflashed device keeps its nod
 
 | Rule | Why |
 |---|---|
-| Only claims change a cloud transport | An admin certificate update refuses a plugin node. `SetRolesAndServices` refuses to change one |
+| Only claims change a cloud transport | An admin certificate update refuses a plugin node. Setting a node's roles and services refuses to change one |
 | A node with a role is refused | Its role keeps state for it, such as a bridge's children, which a move would orphan |
 | A transport name is 2–16 lowercase letters or digits, starting with a letter | It becomes a topic level and part of Lambda names |
 | Sidewalk is not told of a move to Wi-Fi | The wireless device stays unused. The to-node function drops writes for a record not on `sidewalk` |
@@ -423,7 +424,7 @@ Covers the upload, the node-config-uploaded hook, the other lifecycle hooks and 
 |---|---|
 | The app uploads it | 7–8 KB does not fit the radio |
 | Cached, not uploaded on connect | The route is `PUT /v1/groups/{groupId}/nodes/{nodeId}/config`, and neither id exists yet. The node id comes from the claim, the group from association |
-| A hook | The hook checks parameter codes and marks the node present, since a Sidewalk node raises no presence event |
+| A hook | The upload is refused with 400 only when the configuration does not decode. The hook checks parameter codes and marks the node present, since a Sidewalk node raises no presence event |
 
 ### 7.1 Upload and hook sequence
 
@@ -440,6 +441,7 @@ sequenceDiagram
 
     App->>Svc: PUT /v1/groups/{groupId}/nodes/{nodeId}/config
     Svc->>Svc: gate: row's transport takes a user config write,<br/>caller is the group's primary user
+    Svc->>Svc: decode the config (fails: 400, nothing stored)
     Svc->>N: store config
     Svc->>H: async invoke { node_id, cloud_transport }
     Svc-->>App: 200 (failed invoke: 500, upload again)
@@ -448,7 +450,7 @@ sequenceDiagram
     alt no config yet
         H-->>H: error, Lambda retries
     else invalid_config
-        H->>H: log error, continue
+        H->>H: log warning, continue
     end
     H->>Row: consistent read of the group row (none yet: retry)
     par
@@ -461,7 +463,7 @@ sequenceDiagram
 | Rule | Why |
 |---|---|
 | Forward the configuration exactly as produced | The cloud reads `code` and `valid_strs` from it. An app that rebuilds it can drop them, and then nothing travels |
-| Gate | The row's transport must allow a user config write (`UserDirectWrite.Config`). For a plugin node the caller needs `group:writenodeconfigparams`, the group's primary user |
+| Gate | The row's transport must allow a user config write. For a plugin node the caller needs `group:writenodeconfigparams`, the group's primary user |
 | Failed invoke answers 500 | The configuration is already stored. A repeat upload is safe |
 | Marked present even when unusable | So the app shows the node and the user can upload again. Without `online=true` the app's SDK treats the node as unreachable |
 | Tags in `iparams` | The admin dashboard's type, model and firmware filters read them. Nothing else writes them for this node |
@@ -472,19 +474,19 @@ sequenceDiagram
 | Declares a parameter twice | |
 | Gives a travelling parameter a code that is not an integer, outside 0–255, or repeated | |
 | Has a string with a code whose `valid_strs` is present but not a list of strings (null is absent) | Names excepted |
-| Has a code on a missing or unknown data type | |
+| Has a code on a missing or unknown data type, or one not in lowercase | Firmware writes data types in lowercase |
 
-Every later to-node and from-node message for an `invalid_config` node is refused and logged as an error.
+A configuration that does not decode, such as a bound that is not a number, is refused on upload with 400. Every later to-node and from-node message for an `invalid_config` node is refused and logged as an error.
 
 | Hook result | Shadows | Log |
 |---|---|---|
 | Configuration builds a key table | Marked present, tagged | Debug |
-| `invalid_config`, or stored configuration does not decode | Marked present, no tags, not retried | Error |
+| `invalid_config` | Marked present, no tags, not retried | Warning |
 | No configuration yet, no live group row, or a failed read or write | Error returned, Lambda retries | None |
 
 ### 7.2 Lifecycle hooks
 
-Core invokes `rmng-<name>-<hook>-hook` for a plugin only when its `Hooks()` lists the hook ([Lifecycle hooks](node_params_messaging.md#lifecycle-hooks)). Sidewalk lists one.
+Core invokes `rmng-<name>-<hook>-hook` for a plugin only when the plugin declares the hook ([Lifecycle hooks](node_params_messaging.md#lifecycle-hooks)). Sidewalk declares one.
 
 ```mermaid
 sequenceDiagram
@@ -535,12 +537,12 @@ sequenceDiagram
 | Piece | Detail |
 |---|---|
 | Route | Core's `PUT /v1/groups/{groupId}/nodes/{nodeId}/config` |
-| Lambda | `rmng-sidewalk-node-config-uploaded-hook`, deployment region, built by `TransportPlugin` |
+| Lambda | `rmng-sidewalk-node-config-uploaded-hook`, deployment region, built by core's shared plugin resources |
 | Hook role | `rmng-nodes` `GetItem`. Group row node-id index `Query` and `GetItem`. `iot:UpdateThingShadow` on `thing/*`. Invoke `rmng-node-conn` |
 
 ## 8. From node
 
-Device to cloud: decode the frame, write the shadow, mark the node online.
+Device to cloud: decode the frame, write the shadow, mark the node online, record its timeseries points.
 
 | Why | Detail |
 |---|---|
@@ -561,6 +563,7 @@ sequenceDiagram
     participant N as rmng-nodes
     participant Sh as params and iparams shadows
     participant App as Phone app
+    participant TS as node_ts_batch_rule
 
     Dev->>AWS: binary parameter message
     AWS->>Rule: Basic Ingest on the destination topic, wireless device id only
@@ -572,6 +575,7 @@ sequenceDiagram
     Fn->>Sh: params, online=true, sidewalk.sent_at and link. No notify map
     Fn->>Sh: indexed params to iparams, in parallel
     Sh-->>App: live update
+    Fn->>TS: points through Basic Ingest, when the frame reports a time_series param, after a shadow read for the timezone when the config declares one
 ```
 
 | Topic fact | Why |
@@ -599,7 +603,10 @@ flowchart TD
     G -- yes --> H{"Shadow writes"}
     H -- "refused for its content" --> X7["drop, error"]
     H -- "any other failure" --> R2["error returned, retried"]
-    H -- ok --> W["written, debug log<br/>(skipped ids listed)"]
+    H -- ok --> P{"Timeseries points, when the frame<br/>reports a time_series param"}
+    P -- "refused for its content<br/>or denied" --> X9["points dropped, error<br/>(shadow written)"]
+    P -- "any other failure,<br/>such as throttling" --> R4["error returned, retried,<br/>shadow written again"]
+    P -- "published, or none" --> W["written, debug log<br/>(skipped ids listed)"]
 ```
 
 | Case | Note |
@@ -608,6 +615,7 @@ flowchart TD
 | Payload is base64 of hex | Unwrapped: IoT Wireless has been seen sending both forms |
 | No row names the device | Never claimed here, claimed and not associated, removed from its group, or re-claimed over Wi-Fi, which drops the row's `alias_sidewalk` |
 | Two rows name the device | Mid-move. No error is returned, so no batch is poisoned. The next message reads again |
+| Timeseries points refused | The IoT data plane refused the publish for its content (`InvalidRequestException`, `RequestEntityTooLargeException`) or denied the Lambda (401 or 403). No retry fixes either. Every other failure, such as throttling, is returned and retried |
 
 ### 8.3 What is written
 
@@ -621,6 +629,7 @@ flowchart TD
 | `sidewalk.sent_at` | The device's send time in Unix milliseconds. Messages are not ordered: a late one is written, and `sent_at` says how late |
 | `sidewalk.link` | FSK or Bluetooth has ten times the room of the long-range link, which decides whether several parameters fit |
 | No notify map | The shadow-notification rule does not fire |
+| Timeseries points | The transport is cloud-evaluated, since the radio has no ts topic. After the write core publishes the frame's `time_series` params as one batch to the timeseries batch rule through Basic Ingest, so the timeseries API reads them as it reads a Wi-Fi node's ([Time Series §3.2](timeseries.md#32-batch-topic-queue-and-ingestion-lambda)). Each point's `t` is the frame's send time, `sidewalk.sent_at`, so a late frame lands at the time the device sent it, and is a late sample to the aggregates ([Time Series §3.5](timeseries.md#35-aggregation-logic)). A frame with no usable send time is stamped with the time the Lambda read it, so a retry stores its point again. The path reads the shadow for the node's timezone only when the frame reports a `time_series` param and the config declares a timezone; one longer than 64 bytes is dropped, and the aggregation reads a zone it cannot load as UTC |
 | Shared with Wi-Fi | After the write: the named shadow, the live update and the mirroring of indexed params into search |
 
 ### 8.4 Decoding
@@ -638,7 +647,7 @@ flowchart TD
 | Written | Sidewalk | Debug |
 | Written in part | Sidewalk | Debug with skipped ids. A build that reuses an id for another parameter of the same type decodes without error |
 | Dropped: implausible send time, not an IoT Wireless message, undecodable, no usable configuration | Sidewalk | Error |
-| Dropped: no row, two rows | Core's `node.GetNodeByAlias` | Warning |
+| Dropped: no row, two rows | Core's alias lookup | Warning |
 | Error returned | — | Failed read or write; retried |
 
 ### 8.5 Infra
@@ -649,7 +658,7 @@ flowchart TD
 | Destination | `rmng-sidewalk-wireless-<region>`. Its role may `iot:Publish` the Basic Ingest topic and needs `iot:DescribeEndpoint`; without that every message is dropped before the rule, silently |
 | Rule | `SELECT topic() AS topic, * AS from_node FROM 'rmng/sidewalk/<region>/from_node'`. Error action: a CloudWatch log group, used only when the rule cannot invoke the function |
 | Lambda | `rmng-sidewalk-from-node-<region>`, env `RMNG_REGION` and `SIDEWALK_FROM_NODE_TOPIC`. One retry, 5-minute maximum event age |
-| Role | `Query` on `rmng-group-node-assoc-by-alias-sidewalk`. `GetItem` on `rmng-nodes`. `iot:UpdateThingShadow`. All in the deployment's region |
+| Role | `Query` on `rmng-group-node-assoc-by-alias-sidewalk`. `GetItem` on `rmng-nodes`. `iot:UpdateThingShadow`. `iot:Publish` on `$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch`. `iot:GetThingShadow`, for the timezone. All in the deployment's region |
 
 ## 9. To node
 
@@ -665,15 +674,15 @@ Cloud to device: parameter writes, the split between shadow and radio, `Seq`, re
 
 ```mermaid
 flowchart TD
-    A["node.SendParams(node, params)"] --> B{"Caller may publish<br/>to the device?"}
+    A["core sends params to a node"] --> B{"Caller may publish<br/>to the device?"}
     B -- no --> E1["error"]
     B -- yes --> C["cloud_transport from the group row<br/>(no row: mqtt)"]
-    C --> D{"transport.Get(name)"}
+    C --> D{"cloud transport"}
     D -- "mqtt" --> M["publish rainmaker/nodes/{id}/user/{shadow}/params"]
     D -- "bridge" --> BR["same topic as mqtt,<br/>moved to the parent by the bridge rule"]
     D -- "sidewalk, or a valid unlinked plugin name" --> P["publish rainmaker_{name}/nodes/{id}/user/{shadow}/params"]
-    D -- "matter_bridge" --> N["ErrNoToNode: dropped, debug log, no error"]
-    D -- "invalid name" --> E2["ErrUnknownTransport"]
+    D -- "matter_bridge" --> N["not sent: debug log, no error"]
+    D -- "invalid name" --> E2["error: unknown transport"]
 ```
 
 | Topic | `rainmaker_sidewalk/nodes/<node_id>/user/<shadow>/params` |
@@ -691,7 +700,7 @@ flowchart TD
 | Sender | How it learns the topic |
 |---|---|
 | Phone app | `GET /v1/groups` lists `node_details[<node_id>].cloud_transport` = `sidewalk` |
-| Alexa, Google Home, SmartThings, automations, MCP | Core's `node.SendParams`, above |
+| Alexa, Google Home, SmartThings, automations, MCP | Core's send, above |
 
 > **Note for the phone app.** `mqtt` and `bridge` use the plain topic, and a plugin its own prefix. `matter_bridge` gets nothing from the cloud yet, and the payload is unchanged.
 
@@ -752,7 +761,7 @@ flowchart TD
 | Check | Why |
 |---|---|
 | Age, before any read | A write applied long after it was sent surprises the sender. 120 s is also the Lambda's maximum event age |
-| Row on `sidewalk` | Core's `plugin.ToNodeLambdaHandler` makes it, so a plugin never sends for a node it does not own |
+| Row on `sidewalk` | Core's to-node checks make it, so a plugin never sends for a node it does not own |
 | Shadow name | The publish grant binds only the shadow segment. It is the only proof the publisher holds the node's group (§12) |
 | Record on `sidewalk` | A Wi-Fi claim keeps `alias_sidewalk`, so the device alone does not make the node Sidewalk's |
 
@@ -760,7 +769,7 @@ flowchart TD
 |---|---|
 | A write naming `notify` | The shadow half lands in reported params, where `notify` sends notifications |
 | A value its type cannot hold | A float beyond ±65504, a string not in `valid_strs` |
-| A parameter not declared, read-only, or out of bounds | Checked after `params.Repair` coerces `"1"` to an integer, `1` to a float. A bound that is not an integer, such as a `step` of 0.1, is ignored |
+| A parameter not declared, read-only, or out of bounds | Checked after core repairs a quoted value, `"1"` to an integer and `1` to a float. A fractional bound, such as a minimum of -0.5, is checked like any other |
 | A travelling parameter with no code | Never half applied |
 | A shadow half over 8 KB or eight levels deep | Checked before the send |
 | A frame over 19 bytes | Any one or two parameters fit (§17) |
@@ -784,7 +793,7 @@ flowchart TD
 | Written to the shadow | None | Only non-travelling params |
 | Discarded | Warning | No parameters at all |
 | Refused | Error. Warning when no device yet, or for a group control member with no configuration stored yet | Nothing applied |
-| Dropped | Warning, by `plugin.ToNodeLambdaHandler` | Too old, or not this plugin's node |
+| Dropped | Warning, by core's to-node checks | Too old, or not this plugin's node |
 | Dropped | Error | Device gone (the next claim mints one), or request invalid (needs a code fix) |
 | Sent, shadow half lost | Error | Not retried |
 | Error returned | — | Transient; retried once |
@@ -794,7 +803,7 @@ flowchart TD
 | Piece | Detail |
 |---|---|
 | Rule | `sidewalk_params_rule`: `SELECT topic() as topic, timestamp() as sent_at, * as payload FROM 'rainmaker_sidewalk/nodes/+/user/+/params'`. No `WHERE`. Error log group `sidewalk_to_node` |
-| Lambda | `rmng-sidewalk-to-node` on `plugin.ToNodeLambdaHandler`. One retry, 120 s maximum event age |
+| Lambda | `rmng-sidewalk-to-node`, behind core's to-node checks. One retry, 120 s maximum event age |
 | Role | Node-id index `Query`. `rmng-nodes` `GetItem`. `iot:UpdateThingShadow`. `iotwireless:SendDataToWirelessDevice` on `WirelessDevice/*` in `us-east-1`, with `aws:ResourceTag/rmng_deployment` |
 
 ## 10. Group control
@@ -841,8 +850,8 @@ sequenceDiagram
 | `POST /v1/sidewalk/claim` | `sidewalk` group | Sidewalk's own route (§5) |
 | `POST /v1/groups/{groupId}/node-assoc-requests` | core | Unchanged |
 | `POST /v1/groups/{groupId}/node-assoc-requests/{requestId}/verify` | core | Reads the cloud transport from the claim's certificate |
-| `PUT /v1/groups/{groupId}/nodes/{nodeId}/config` | core | Accepts a node whose transport takes a user config write. Primary user only. Fires the node-config-uploaded hook |
-| `POST /v1/groups/{groupId}/nodes/{nodeId}/assumed-roles` with `services: ["params"]` | core | Credentials to write and read back the node's params shadow directly. Primary user only, and only for a node that cannot report its own params (`UserDirectWrite.Params`) |
+| `PUT /v1/groups/{groupId}/nodes/{nodeId}/config` | core | Accepts a node whose transport takes a user config write. Primary user only. Refuses a config that does not decode or that the transport refuses with 400. Fires the node-config-uploaded hook |
+| `POST /v1/groups/{groupId}/nodes/{nodeId}/assumed-roles` with `services: ["params"]` | core | Credentials to write and read back the node's params shadow directly. Primary user only, and only for a node that cannot report its own params |
 
 ### Claim a Sidewalk device
 
@@ -921,7 +930,7 @@ Node fields are read under their old names and written under the new ones ([Grou
 
 ### The index
 
-`rmng-group-node-assoc-by-alias-sidewalk`: partition key `alias_sidewalk` (String), projection `ALL`, sparse. Sidewalk's own, declared by `rmng-sidewalk-core` through `transport_plugin.TransportAliasIndex` (`Custom::GsiIndex`), which holds the stack until the index is readable.
+`rmng-group-node-assoc-by-alias-sidewalk`: partition key `alias_sidewalk` (String), projection `ALL`, sparse. Sidewalk's own, declared by `rmng-sidewalk-core` through rmng-base's index orchestrator, which holds the stack until the index is readable.
 
 | Fact | Consequence |
 |---|---|
@@ -936,7 +945,7 @@ Node fields are read under their old names and written under the new ones ([Grou
 
 ### Who reads the transport
 
-Core learns `sidewalk` from its Go package, which registers itself; `transport/all` links it into every core Lambda ([Registry](node_params_messaging.md#registry-and-the-built-in-set)).
+Every core Lambda knows the `sidewalk` transport and reads what it declares: what the app may write for a Sidewalk node. Core never calls Sidewalk's code directly ([Known limitations](node_params_messaging.md#known-limitations-of-the-transport-layer)).
 
 | Reader | Reads | For |
 |---|---|---|
@@ -995,7 +1004,8 @@ Core learns `sidewalk` from its Go package, which registers itself; `transport/a
 | Schedules | Device schedules do not work | A schedule is an array, which never travels. No cloud-side schedule exists; that is a platform addition |
 | Presence | Always online | No connection, and AWS publishes no Sidewalk connection events |
 | Factory reset | Invisible to the cloud | Announced on a channel the device lacks |
-| Time series | Not stored | Ingestion takes MQTT only |
+| Timezone | Lost on a move to another group, so points bucket in UTC until the app writes it again | The move starts a new shadow, and the device never sends the timezone; only the app's write after setup puts it there (§3.3) ([Time Series §2.5](timeseries.md#25-timezones--per-sample-and-what-a-change-does)) |
+| Meters | Readings aggregate as values, not consumption | The points core records never carry `cumulative` ([Time Series §7](timeseries.md#7-future-work)) |
 | OTA | Not over the long-range link | An image is far beyond splitting. The network's bulk transfer is Bluetooth-only and one device at a time. A fleet-wide job must exclude Sidewalk nodes explicitly |
 | Rate | Slow and rationed from-node messages | About four confirmed actions an hour on long-range. Exceeding the limit looks like silence |
 | Interactivity | A quarter of an hour between tap and value change is normal | Queued to-node message, rate-limited confirmation |

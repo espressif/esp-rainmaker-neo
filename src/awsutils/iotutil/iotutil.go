@@ -593,3 +593,8 @@ func DetachThingPrincipal(ctx context.Context, thingName, principal string) erro
 	rlog.Debug(ctx).Str("principal", principal).Msg("principal detached from thing successfully")
 	return nil
 }
+
+// BasicIngestTopic skips the broker and its charge, and the rule's topic() still reads topic: ("r", "a/b") -> "$aws/rules/r/a/b". https://docs.aws.amazon.com/iot/latest/developerguide/iot-basic-ingest.html
+func BasicIngestTopic(rule, topic string) string {
+	return "$aws/rules/" + rule + "/" + topic
+}

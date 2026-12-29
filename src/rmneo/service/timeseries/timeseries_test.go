@@ -1465,6 +1465,28 @@ var _ = Describe("Timeseries Service Integration", func() {
 
 			Expect(timeseriesService.Delete(rmngCtx, testNodeID)).To(BeNil())
 		})
+
+		It("should purge the points of a float param with a fractional step", func() {
+			testUser.Permissions.SetAllow(utils.NodePutConfig.String(), testNodeID)
+			testUser.Permissions.SetAllow(utils.NodeDeleteConfig.String(), testNodeID)
+			seedConfig(map[string]interface{}{
+				"devices": []interface{}{map[string]interface{}{
+					"id": "Sensor",
+					"params": []interface{}{map[string]interface{}{
+						"id": "Temperature", "data_type": "float", "properties": []interface{}{"time_series"},
+						"bounds": map[string]interface{}{"min": 0, "max": 50, "step": 0.5},
+					}},
+				}},
+			})
+			Expect(timeseries_db.NewTimeseriesDB(rmngCtx).PutTimeseriesData(&timeseries_db.TimeseriesEntry{
+				NodeID: testNodeID, DataKey: "Sensor.Temperature", DataType: "float", Timestamp: 1000, Value: 25.5,
+			})).To(BeNil())
+
+			Expect(timeseriesService.Delete(rmngCtx, testNodeID)).To(BeNil())
+
+			_, err := timeseriesService.GetLatest(rmngCtx, testNodeID, "Sensor.Temperature", "float")
+			Expect(err).To(HaveOccurred(), "the point should be purged")
+		})
 	})
 
 })

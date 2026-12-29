@@ -23,7 +23,11 @@ from app_common import (
     setup_sqs_lambda_infra,
 )
 from arn_utils import get_table_arn
-from src.rmneo.stacks.base_res_constants import SSM_PARAMETERS, TABLE_NAMES
+from src.rmneo.stacks.base_res_constants import (
+    IOT_RULE_NAMES,
+    SSM_PARAMETERS,
+    TABLE_NAMES,
+)
 
 
 class TimeseriesBase(Construct):
@@ -205,7 +209,7 @@ class TimeseriesCore(Construct):
         # device and plugin `.../ts/*` publish policies.
         node_ts_batch_rule = create_iot_topic_rule(
             self, "NodeTsBatchRule",
-            rule_name="node_ts_batch_rule",
+            rule_name=IOT_RULE_NAMES['NODE_TS_BATCH'],
             topic_rule_payload=iot.CfnTopicRule.TopicRulePayloadProperty(
                 sql="""
                 SELECT

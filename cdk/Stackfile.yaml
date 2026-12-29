@@ -334,6 +334,7 @@ stacks:
     template: rmng-sidewalk-wireless.template.json
     depends_on:
       - rmng-base
+      - rmng-core
     regions:
       mode: explicit
       explicit:

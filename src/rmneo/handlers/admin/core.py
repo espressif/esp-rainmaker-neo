@@ -5,7 +5,6 @@
 from datetime import datetime
 
 from aws_cdk import (
-    Aws,
     Stack,
     aws_iam as iam,
     custom_resources as cr,
@@ -20,8 +19,8 @@ from app_common import (
     create_lambda_function,
     get_or_create_api_resource,
 )
-from arn_utils import get_table_arn
-from src.rmneo.stacks.base_res_constants import TABLE_NAMES
+from arn_utils import get_iot_rule_arn, get_table_arn
+from src.rmneo.stacks.base_res_constants import IOT_RULE_NAMES, TABLE_NAMES
 
 
 class IotEventModeCore(Construct):
@@ -53,9 +52,9 @@ class IotEventModeCore(Construct):
         function_name = "iot_event_mode"
         lambda_role = create_base_lambda_role(self, function_name)
 
-        presence_rule_arn = f"arn:aws:iot:{region}:{Aws.ACCOUNT_ID}:rule/node_disconnected_rule"
-        publish_input_rule_arn = f"arn:aws:iot:{region}:{Aws.ACCOUNT_ID}:rule/node_to_cloud_rule"
-        timeseries_rule_arn = f"arn:aws:iot:{region}:{Aws.ACCOUNT_ID}:rule/node_ts_batch_rule"
+        presence_rule_arn = get_iot_rule_arn("node_disconnected_rule", region)
+        publish_input_rule_arn = get_iot_rule_arn("node_to_cloud_rule", region)
+        timeseries_rule_arn = get_iot_rule_arn(IOT_RULE_NAMES['NODE_TS_BATCH'], region)
         admin_config_table_arn = get_table_arn(TABLE_NAMES['ADMIN_CONFIG'], region)
 
         lambda_role.add_to_policy(iam.PolicyStatement(

@@ -21,3 +21,26 @@ type ShadowWriteFailure struct {
 func (s ShadowWriteFailure) UpdateThingShadow(context.Context, *iotdataplane.UpdateThingShadowInput, ...func(*iotdataplane.Options)) (*iotdataplane.UpdateThingShadowOutput, error) {
 	return nil, s.Err
 }
+
+// PublishFailure passes every Publish to the wrapped client, so a mock there records it, then fails it with Err.
+type PublishFailure struct {
+	awscommon.IoTDataPlaneClientInterface
+	Err error
+}
+
+func (p PublishFailure) Publish(ctx context.Context, params *iotdataplane.PublishInput, optFns ...func(*iotdataplane.Options)) (*iotdataplane.PublishOutput, error) {
+	if _, err := p.IoTDataPlaneClientInterface.Publish(ctx, params, optFns...); err != nil {
+		return nil, err
+	}
+	return nil, p.Err
+}
+
+// ShadowReadFailure fails every GetThingShadow with Err.
+type ShadowReadFailure struct {
+	awscommon.IoTDataPlaneClientInterface
+	Err error
+}
+
+func (s ShadowReadFailure) GetThingShadow(context.Context, *iotdataplane.GetThingShadowInput, ...func(*iotdataplane.Options)) (*iotdataplane.GetThingShadowOutput, error) {
+	return nil, s.Err
+}

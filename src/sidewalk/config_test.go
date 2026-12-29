@@ -75,39 +75,13 @@ var _ = Describe("LoadNodeConfig", func() {
 		Expect(mode.Strs).To(Equal([]string{"off", "heat"}))
 	})
 
-	It("should ignore a malformed valid_strs on a parameter that never travels, and refuse it on one that does", func() {
-		store(light(power, map[string]interface{}{"id": "Name", "type": "esp.param.name", "data_type": "String", "valid_strs": "off"}))
-		cfg, keys, err := load()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(keys.StaysInCloud("Light", "Name")).To(BeTrue())
-		name, ok := cfg.FindParam("Light", "Name")
-		Expect(ok).To(BeTrue())
-		Expect(name.DataType).To(Equal(config.DataTypeString))
-		Expect(name.ValidStrs).To(BeNil())
-
-		store(light(map[string]interface{}{"id": "Mode", "data_type": "string", "valid_strs": "off", codec.CodeField: 5}))
-		_, _, err = load()
-		Expect(errors.Is(err, sidewalk.ErrInvalidConfig)).To(BeTrue())
-	})
-
-	DescribeTable("should keep a node usable when a bound is not an integer core can hold", func(bounds, want map[string]interface{}) {
-		store(light(power, map[string]interface{}{"id": "Level", "data_type": "float", "bounds": bounds, codec.CodeField: 2}))
-		cfg, keys, err := load()
-		Expect(err).NotTo(HaveOccurred())
-		for _, id := range []string{"Power", "Level"} {
-			_, ok := keys.Lookup("Light", id)
-			Expect(ok).To(BeTrue(), id)
-		}
-		level, ok := cfg.FindParam("Light", "Level")
-		Expect(ok).To(BeTrue())
-		var got map[string]interface{}
-		Expect(utils.ConvertAnyToAny(level.Bounds, &got)).To(Succeed())
-		Expect(got).To(Equal(want))
+	DescribeTable("should mark a config with a malformed valid_strs as unusable, on any parameter", func(param map[string]interface{}) {
+		store(light(power, param))
+		_, _, err := load()
+		Expect(errors.Is(err, sidewalk.ErrNoUsableConfig)).To(BeTrue())
 	},
-		Entry("a fractional step", map[string]interface{}{"min": 0, "max": 1, "step": 0.1}, map[string]interface{}{"min": 0.0, "max": 1.0}),
-		Entry("a fractional minimum", map[string]interface{}{"min": -0.5, "max": 10}, map[string]interface{}{"max": 10.0}),
-		Entry("a bound past the integers", map[string]interface{}{"min": 0, "max": 1e30}, map[string]interface{}{"min": 0.0}),
-		Entry("a string", map[string]interface{}{"min": "0", "max": 5}, map[string]interface{}{"max": 5.0}),
+		Entry("one that never travels", map[string]interface{}{"id": "Name", "type": "esp.param.name", "data_type": "string", "valid_strs": "off"}),
+		Entry("one that travels", map[string]interface{}{"id": "Mode", "data_type": "string", "valid_strs": []interface{}{"off", 1}, codec.CodeField: 5}),
 	)
 
 	It("should mark a node with no stored config as unusable, which no retry fixes", func() {

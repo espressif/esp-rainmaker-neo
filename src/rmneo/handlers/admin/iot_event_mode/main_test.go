@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/admin_config_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -71,7 +72,7 @@ var _ = Describe("iot_event_mode lambda", func() {
 			iotRoleArn: "arn:aws:iam::123:role/publish-input-iot-rule",
 		}
 		timeseries = ruleConfig{
-			name:       timeseriesRuleName,
+			name:       node.TimeseriesBatchRuleName,
 			lambdaArn:  "arn:aws:lambda:us-east-1:123:function:timeseries-ingest-handler",
 			queueURL:   "https://sqs.us-east-1.amazonaws.com/123/timeseries-ingest-queue",
 			iotRoleArn: "arn:aws:iam::123:role/timeseries-iot-rule",
@@ -89,7 +90,7 @@ var _ = Describe("iot_event_mode lambda", func() {
 			Actions:          []iottypes.Action{{Lambda: &iottypes.LambdaAction{FunctionArn: aws.String(publish.lambdaArn)}}},
 			ErrorAction:      errorAct,
 		})
-		iotMock.SetTopicRuleDirect(timeseriesRuleName, &iottypes.TopicRulePayload{
+		iotMock.SetTopicRuleDirect(node.TimeseriesBatchRuleName, &iottypes.TopicRulePayload{
 			Sql:     aws.String("SELECT * FROM 'rainmaker/nodes/+/ts/+/batch'"),
 			Actions: []iottypes.Action{{Lambda: &iottypes.LambdaAction{FunctionArn: aws.String(timeseries.lambdaArn)}}},
 		})
@@ -271,7 +272,7 @@ var _ = Describe("iot_event_mode lambda", func() {
 			pub, _ := iotMock.GetTopicRuleDirect(publishInputRuleName)
 			Expect(pub.Actions[0].Sqs).ToNot(BeNil())
 			Expect(*pub.AwsIotSqlVersion).To(Equal("2016-03-23"))
-			ts, _ := iotMock.GetTopicRuleDirect(timeseriesRuleName)
+			ts, _ := iotMock.GetTopicRuleDirect(node.TimeseriesBatchRuleName)
 			Expect(ts.Actions[0].Sqs).ToNot(BeNil())
 		})
 
@@ -294,7 +295,7 @@ var _ = Describe("iot_event_mode lambda", func() {
 				}}},
 				ErrorAction: errorAct,
 			})
-			iotMock.SetTopicRuleDirect(timeseriesRuleName, &iottypes.TopicRulePayload{
+			iotMock.SetTopicRuleDirect(node.TimeseriesBatchRuleName, &iottypes.TopicRulePayload{
 				Actions: []iottypes.Action{{Sqs: &iottypes.SqsAction{
 					QueueUrl: aws.String(timeseries.queueURL),
 					RoleArn:  aws.String(timeseries.iotRoleArn),
@@ -310,7 +311,7 @@ var _ = Describe("iot_event_mode lambda", func() {
 			Expect(pres.Actions[0].Lambda).ToNot(BeNil())
 			pub, _ := iotMock.GetTopicRuleDirect(publishInputRuleName)
 			Expect(pub.Actions[0].Lambda).ToNot(BeNil())
-			ts, _ := iotMock.GetTopicRuleDirect(timeseriesRuleName)
+			ts, _ := iotMock.GetTopicRuleDirect(node.TimeseriesBatchRuleName)
 			Expect(ts.Actions[0].Lambda).ToNot(BeNil())
 		})
 	})

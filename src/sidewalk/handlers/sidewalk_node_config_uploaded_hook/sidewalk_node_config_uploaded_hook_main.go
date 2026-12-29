@@ -30,11 +30,11 @@ func onNodeConfigUploaded(rctx *rmngctx.RmngContext, upload hooks.NodeConfigUplo
 	nodeCfg, _, err := sidewalk.NodeConfig(upload.Details)
 	if errors.Is(err, sidewalk.ErrNoConfig) {
 		// Retried: the hook fires after the write, so a missing config is a race.
-		return err
+		return rmerror.NewRMError(err, "failed to read the node's config")
 	}
 	if err != nil {
-		// Not retried, as the stored document stays the same. The node is still marked present, so the app can show it and the user can upload again.
-		rlog.Error(rctx).Err(err).Msg("Sidewalk node's config is unusable; the node cannot be controlled")
+		// Not retried, as the stored document stays the same; the node is still marked present, so the app can show it and the user can upload again.
+		rlog.Warn(rctx).Err(err).Msg("Sidewalk node's config builds no key table; the node cannot be controlled")
 	}
 
 	// The row names the shadow the writes below go to.

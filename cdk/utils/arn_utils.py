@@ -58,6 +58,11 @@ def get_topic_arn(topic_pattern: str, region: str) -> str:
     return f"arn:aws:iot:{region}:{Aws.ACCOUNT_ID}:topic/{topic_pattern}"
 
 
+def get_iot_rule_arn(rule_name: str, region: str) -> str:
+    """Generate IoT Topic Rule ARN."""
+    return f"arn:aws:iot:{region}:{Aws.ACCOUNT_ID}:rule/{rule_name}"
+
+
 def get_app_platform_endpt_arn(platform: str, region: str) -> str:
     """Generate SNS platform application endpoint ARN."""
     return f"arn:aws:sns:{region}:{Aws.ACCOUNT_ID}:app/{platform}/*"

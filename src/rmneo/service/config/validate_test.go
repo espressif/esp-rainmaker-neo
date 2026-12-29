@@ -5,6 +5,7 @@
 package config_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -32,9 +33,9 @@ func richLight() config.NodeCfg {
 				{ID: "Name", Type: "esp.param.name", DataType: "string", Properties: []string{"read", "write"}},
 				{ID: "Power", Type: "esp.param.power", DataType: "bool", Properties: []string{"read", "write"}},
 				{ID: "H", Type: "esp.param.hue", DataType: "int", Properties: []string{"read", "write"},
-					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0), Max: utils.Ptr(360), Step: utils.Ptr(1)}},
+					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(360.0), Step: utils.Ptr(1.0)}},
 				{ID: "V", Type: "esp.param.brightness", DataType: "int", Properties: []string{"read", "write"},
-					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0), Max: utils.Ptr(100), Step: utils.Ptr(1)}},
+					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(100.0), Step: utils.Ptr(1.0)}},
 				{ID: "Temperature", Type: "esp.param.temperature", DataType: "float", Properties: []string{"read"}},
 			},
 		}},
@@ -194,7 +195,7 @@ var _ = Describe("NodeCfg.ValidateParams", func() {
 		It("ignores degenerate bounds", func() {
 			cfg := config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Light",
 				Params: []config.NodeCfgDeviceParam{{ID: "Brightness", DataType: "int",
-					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0), Max: utils.Ptr(0)}}}}}}
+					Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(0.0), Max: utils.Ptr(0.0)}}}}}}
 			Expect(cfg.ValidateParams(
 				map[string]interface{}{"Light": map[string]interface{}{"Brightness": 50.0}})).To(BeEmpty())
 		})
@@ -275,6 +276,86 @@ var _ = Describe("NodeCfg.ValidateParams", func() {
 		It("returns no spec at all when the config carries nothing to describe", func() {
 			Expect(config.NodeCfg{}.ParamSpec()).To(BeNil())
 		})
+	})
+})
+
+var _ = Describe("bounds written as ints and as floats", func() {
+	// thermostat is decoded from JSON, as a stored config is, so each bound arrives as the literal firmware wrote.
+	thermostat := func() config.NodeCfg {
+		var raw map[string]interface{}
+		Expect(json.Unmarshal([]byte(`{"devices": [{"id": "Thermostat", "params": [
+			{"id": "Fan", "type": "esp.param.speed", "data_type": "int", "properties": ["read", "write"], "bounds": {"min": 0, "max": 5, "step": 1}},
+			{"id": "Level", "type": "esp.param.brightness", "data_type": "int", "properties": ["read", "write"], "bounds": {"min": 0.0, "max": 100.0}},
+			{"id": "Setpoint", "type": "esp.param.temperature", "data_type": "float", "properties": ["read", "write"], "bounds": {"min": 15.5, "max": 30.5, "step": 0.5}},
+			{"id": "Offset", "type": "esp.param.offset", "data_type": "float", "properties": ["read", "write"], "bounds": {"min": -5, "max": 5}},
+			{"id": "Floor", "data_type": "float", "properties": ["read", "write"], "bounds": {"min": 0.5}},
+			{"id": "Ceiling", "data_type": "float", "properties": ["read", "write"], "bounds": {"max": 9.5}}
+		]}]}`), &raw)).To(Succeed())
+		cfg, err := config.ToNodeCfg(raw)
+		Expect(err).NotTo(HaveOccurred())
+		return cfg
+	}
+
+	It("should decode int and float literals to the same numbers", func() {
+		cfg := thermostat()
+		bounds := map[string]config.NodeCfgParamBounds{}
+		for _, param := range cfg.Devices[0].Params {
+			bounds[param.ID] = *param.Bounds
+		}
+		Expect(bounds).To(Equal(map[string]config.NodeCfgParamBounds{
+			"Fan":      {Min: utils.Ptr(0.0), Max: utils.Ptr(5.0), Step: utils.Ptr(1.0)},
+			"Level":    {Min: utils.Ptr(0.0), Max: utils.Ptr(100.0)},
+			"Setpoint": {Min: utils.Ptr(15.5), Max: utils.Ptr(30.5), Step: utils.Ptr(0.5)},
+			"Offset":   {Min: utils.Ptr(-5.0), Max: utils.Ptr(5.0)},
+			"Floor":    {Min: utils.Ptr(0.5)},
+			"Ceiling":  {Max: utils.Ptr(9.5)},
+		}))
+	})
+
+	DescribeTable("should accept a value inside the bounds, the bounds included", func(param string, value interface{}) {
+		Expect(thermostat().ValidateParams(map[string]interface{}{"Thermostat": map[string]interface{}{param: value}})).To(BeEmpty())
+	},
+		Entry("an int param's int maximum", "Fan", 5.0),
+		Entry("an int param's minimum written as a float", "Level", 0.0),
+		Entry("a float param's fractional minimum", "Setpoint", 15.5),
+		Entry("a float param's fractional maximum", "Setpoint", 30.5),
+		Entry("a whole number inside fractional bounds", "Setpoint", 16.0),
+		Entry("a fraction inside int bounds", "Offset", -4.5),
+		Entry("a fraction above a lone minimum", "Floor", 0.75),
+		Entry("a fraction below a lone maximum", "Ceiling", 9.25),
+	)
+
+	DescribeTable("should refuse a value outside the bounds, naming them", func(param string, value interface{}, expected string) {
+		violations := thermostat().ValidateParams(map[string]interface{}{"Thermostat": map[string]interface{}{param: value}})
+		Expect(violations).To(HaveLen(1))
+		Expect(violations[0].Kind).To(Equal(config.ViolationOutOfBounds))
+		Expect(violations[0].Expected).To(Equal(expected))
+	},
+		Entry("above an int param's int maximum", "Fan", 6.0, "int 0-5"),
+		Entry("above an int maximum written as a float", "Level", 101.0, "int 0-100"),
+		Entry("just below a fractional minimum", "Setpoint", 15.4, "float 15.5-30.5"),
+		Entry("a whole number above a fractional maximum", "Setpoint", 31.0, "float 15.5-30.5"),
+		Entry("a fraction above an int maximum", "Offset", 5.5, "float -5-5"),
+		Entry("below a lone fractional minimum", "Floor", 0.25, "float 0.5 or more"),
+		Entry("above a lone fractional maximum", "Ceiling", 9.75, "float up to 9.5"),
+	)
+
+	It("should show a model each range as the config wrote it", func() {
+		spec := thermostat().ParamSpec()["Thermostat"]
+		Expect(spec).To(Equal(map[string]string{
+			"Fan":      "int 0-5, speed",
+			"Level":    "int 0-100, brightness",
+			"Setpoint": "float 15.5-30.5, temperature",
+			"Offset":   "float -5-5, offset",
+			"Floor":    "float 0.5 or more",
+			"Ceiling":  "float up to 9.5",
+		}))
+	})
+
+	It("should ignore degenerate fractional bounds, as it does int ones", func() {
+		cfg := config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Thermostat", Params: []config.NodeCfgDeviceParam{
+			{ID: "Setpoint", DataType: "float", Properties: []string{"write"}, Bounds: &config.NodeCfgParamBounds{Min: utils.Ptr(20.5), Max: utils.Ptr(20.5)}}}}}}
+		Expect(cfg.ValidateParams(map[string]interface{}{"Thermostat": map[string]interface{}{"Setpoint": 99.0}})).To(BeEmpty())
 	})
 })
 

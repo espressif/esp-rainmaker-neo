@@ -6,6 +6,7 @@ package config
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 
@@ -23,7 +24,10 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
 
-var ErrConfigNotWritable = errors.New("config write is only allowed for a node whose transport lets the app write it")
+var (
+	ErrConfigNotWritable = errors.New("config write is only allowed for a node whose transport lets the app write it")
+	ErrConfigInvalid     = errors.New("the config is not valid for this node")
+)
 
 // NodeCfg represents the configuration structure for a node.
 type NodeCfg struct {
@@ -78,10 +82,11 @@ const (
 	UnitCubicMetersPerHour = "cubic_meters_per_hour"
 )
 
+// NodeCfgParamBounds is float64 because firmware writes a float param's bounds as floats, whole or not: {"min": 0.0, "max": 50.0, "step": 0.5}.
 type NodeCfgParamBounds struct {
-	Min  *int `json:"min,omitempty"`
-	Max  *int `json:"max,omitempty"`
-	Step *int `json:"step,omitempty"`
+	Min  *float64 `json:"min,omitempty"`
+	Max  *float64 `json:"max,omitempty"`
+	Step *float64 `json:"step,omitempty"`
 }
 
 // NodeCfgParamValueLabel is one enumerated choice: the value the param itself carries, and the
@@ -92,16 +97,24 @@ type NodeCfgParamValueLabel struct {
 	Label string      `json:"label"`
 }
 
-// IntBounds returns the param's min, max and step, reading a missing step as 1: {min:1, max:5} -> (1, 5, 1, true). ok is false unless both min and max are set.
+// maxExactInt is the largest integer a JSON number, decoded as a float64, holds exactly.
+const maxExactInt = 1 << 53
+
+// IntBounds reads whole-number bounds, a missing step as 1: {min:1, max:5} -> (1, 5, 1, true); {min:0, max:1, step:0.1} -> ok false.
 func (p NodeCfgDeviceParam) IntBounds() (lo, hi, step int, ok bool) {
 	if p.Bounds == nil || p.Bounds.Min == nil || p.Bounds.Max == nil {
 		return 0, 0, 0, false
 	}
-	step = 1
+	stepValue := 1.0
 	if p.Bounds.Step != nil && *p.Bounds.Step > 0 {
-		step = *p.Bounds.Step
+		stepValue = *p.Bounds.Step
 	}
-	return *p.Bounds.Min, *p.Bounds.Max, step, true
+	for _, bound := range []float64{*p.Bounds.Min, *p.Bounds.Max, stepValue} {
+		if bound != math.Trunc(bound) || math.Abs(bound) > maxExactInt {
+			return 0, 0, 0, false
+		}
+	}
+	return int(*p.Bounds.Min), int(*p.Bounds.Max), int(stepValue), true
 }
 
 type NodeCfgDeviceAttr struct {
@@ -210,14 +223,33 @@ func (s *ConfigService) SetNodeConfig(rmngCtx *rmngctx.RmngContext, data interfa
 
 // Put stores a node's config for a user and fires its node-config-uploaded hook; row is the one group.GetUserNodeAccess returned.
 func (s *ConfigService) Put(rmngCtx *rmngctx.RmngContext, nodeID string, data interface{}, row *group_node_db.GroupNode) error {
-	nodeTransport, err := authorizeAppWrite(rmngCtx, nodeID, row)
+	nodeCloudTransport, err := authorizeAppWrite(rmngCtx, nodeID, row)
 	if err != nil {
+		return err
+	}
+	if err := checkAppConfig(data); err != nil {
 		return err
 	}
 	if _, err := node_details_db.NewNodeDetailsDB(rmngCtx).SetServiceDataForNode(nodeID, s.GetName(), data); err != nil {
 		return rmerror.NewRMError(err, "failed to store node config")
 	}
-	return hooks.OnNodeConfigUploaded(rmngCtx, hooks.Node{NodeID: nodeID, CloudTransport: nodeTransport})
+	return hooks.OnNodeConfigUploaded(rmngCtx, hooks.Node{NodeID: nodeID, CloudTransport: nodeCloudTransport})
+}
+
+// checkAppConfig refuses a config that does not decode before it is stored, as every reader of the stored config decodes it the same way.
+func checkAppConfig(data interface{}) error {
+	doc, ok := data.(map[string]interface{})
+	if !ok {
+		return invalidConfig(nil, "config is not a JSON object")
+	}
+	if _, err := ToNodeCfg(doc); err != nil {
+		return invalidConfig(err, "config does not decode")
+	}
+	return nil
+}
+
+func invalidConfig(err error, message string) error {
+	return rmerror.NewRMError(errors.Join(ErrConfigInvalid, err), message).WithClientStatus(http.StatusBadRequest, ErrConfigInvalid.Error())
 }
 
 func authorizeAppWrite(rmngCtx *rmngctx.RmngContext, nodeID string, row *group_node_db.GroupNode) (string, error) {
@@ -228,18 +260,18 @@ func authorizeAppWrite(rmngCtx *rmngctx.RmngContext, nodeID string, row *group_n
 		return "", rmerror.NewRMError(nil, "no group row for the node's config write")
 	}
 
-	nodeTransport := row.CloudTransport
-	cloudTransport, err := transport.Get(nodeTransport)
+	nodeCloudTransport := row.CloudTransport
+	cloudTransport, err := transport.Get(nodeCloudTransport)
 	if err != nil {
 		return "", rmerror.NewRMError(err, "failed to describe the node's transport")
 	}
 	if !cloudTransport.UserDirectWrite().Config {
 		return "", notWritable()
 	}
-	if !transport.IsBuiltIn(nodeTransport) && rmngCtx.IsAuthorized(utils.GroupWriteNodeConfigParams, row.GroupID) != nil {
+	if !transport.IsBuiltIn(nodeCloudTransport) && rmngCtx.IsAuthorized(utils.GroupWriteNodeConfigParams, row.GroupID) != nil {
 		return "", rmerror.NewRMError(nil, "plugin node config from a non-primary user").WithClientStatus(http.StatusForbidden, "Only the group's primary user can write this node's config")
 	}
-	return nodeTransport, nil
+	return nodeCloudTransport, nil
 }
 
 func notWritable() error {
@@ -266,8 +298,40 @@ func (p NodeCfgDeviceParam) IsIndexed() bool {
 	return slices.Contains(p.Properties, propertyIndexed)
 }
 
+// IsTimeSeries reports whether the param is recorded as timeseries: only time_series counts, not Classic's simple_ts.
 func (p NodeCfgDeviceParam) IsTimeSeries() bool {
 	return slices.Contains(p.Properties, propertyTimeSeries)
+}
+
+const TimezoneParamType = "esp.param.tz"
+
+// HasTimezone reports whether a service declares the timezone param, so a caller can skip reading a shadow that holds none.
+func (nc NodeCfg) HasTimezone() bool {
+	_, _, ok := nc.timezoneParam()
+	return ok
+}
+
+// timezoneParam: {"services": [{"id": "Time", "params": [{"id": "TZ", "type": "esp.param.tz"}]}]} -> ("Time", "TZ", true).
+func (nc NodeCfg) timezoneParam() (serviceID, paramID string, ok bool) {
+	for _, service := range nc.Services {
+		for _, paramConfig := range service.Params {
+			if paramConfig.Type == TimezoneParamType {
+				return service.ID, paramConfig.ID, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// GetTimezone: {"Time": {"TZ": "Asia/Kolkata"}} -> "Asia/Kolkata"; "" when the config declares no timezone param.
+func (nc NodeCfg) GetTimezone(params map[string]interface{}) string {
+	serviceID, paramID, ok := nc.timezoneParam()
+	if !ok {
+		return ""
+	}
+	values, _ := params[serviceID].(map[string]interface{})
+	tz, _ := values[paramID].(string)
+	return tz
 }
 
 // GetTimeSeriesParams names every key a time_series param's points may be stored under: devices "Light1" and "Light2" each with "Power" -> ["Light1.Power", "Light2.Power", "Power"]; a service param gets only "<service>.<param>".

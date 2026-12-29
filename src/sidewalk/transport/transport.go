@@ -24,8 +24,6 @@ func init() { transport.Register(Transport{}) }
 
 type Transport struct{}
 
-var _ transport.Transport = Transport{}
-
 func (Transport) Name() string                { return Name }
 func (Transport) Hooks() []transport.Hook     { return []transport.Hook{transport.HookNodeConfigUploaded} }
 func (Transport) ToNodeMaxAge() time.Duration { return ToNodeMaxAge }

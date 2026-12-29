@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from ..outputs import find_output
 from .user import verify_failed
+from .util import timezone_param
 
 # --- manufacturing store (MFG TLV v8) -----------------------------------------
 # Layout from esp-sidewalk tools/provisioning/sid_provision/run.py: "SID0", a big-endian u32 version,
@@ -94,7 +95,6 @@ CODE_FIELD = "code"
 # Reserved for notifications in reported params, config.NotifyParamsKey in Go.
 NOTIFY_PARAMS_KEY = "notify"
 METADATA_PARAM_TYPES = frozenset({"esp.param.name"})
-TZ_PARAM_TYPE = "esp.param.tz"
 _INT32_MIN, _INT32_MAX = -(1 << 31), (1 << 31) - 1
 _CBOR_UINT, _CBOR_NEGINT, _CBOR_MAP = 0x00, 0x20, 0xA0
 _CBOR_FALSE, _CBOR_TRUE = 0xF4, 0xF5
@@ -379,18 +379,13 @@ def _associate(user, group_id, link):
         time.sleep(ASSOC_RETRY_INTERVAL)
 
 
-def timezone_param(config):
-    """Where a config keeps the timezone: (service id, param id) of its esp.param.tz, or None when it has none."""
-    return next(((svc["id"], p["id"]) for svc in config.get("services", [])
-                 for p in svc.get("params", []) if p.get("type") == TZ_PARAM_TYPE), None)
-
-
 def provision_sidewalk(user, group_id, link, timezone=None):
     """What the phone app does with a Sidewalk device over Bluetooth; returns the app's setup record.
 
     `link` is the device end (the simulator, or one day a BLE transport): read_mac, read_config, write_credentials,
     write_node_id, write_certificate, node_thing_name, sign_challenge and write_timezone. After association the
     timezone, when given and the config has a timezone param, is written to the device, then the config is uploaded.
+    The cloud gets the timezone from util.write_timezone, once the user's MQTT session covers the group.
     Raises RuntimeError naming the step that failed.
     """
     mac = link.read_mac()

@@ -36,10 +36,12 @@ from arn_utils import (
     get_iot_thing_arn,
     get_table_arn,
     get_table_index_arn,
+    get_topic_arn,
 )
 from gsi_infra import GsiReadinessGate
 from src.rmneo.stacks.base_res_constants import (
     FUNCTION_NAMES,
+    IOT_RULE_NAMES,
     NODE_LIFECYCLE_HOOK_EVENTS,
     SSM_PARAMETERS,
     TABLE_NAMES,
@@ -136,6 +138,20 @@ def grant_receive_access(role: iam.Role, name: str, region: str, *, presence: bo
         grant_receive_presence(role, region)
     else:
         grant_shadow_write(role, region)
+
+
+def grant_timeseries_recording(role: iam.Role, region: str) -> None:
+    """A cloud-evaluated transport's from-node role, which records its nodes' points: the reported shadow, for the node's timezone, and a node's batch ts topic through Basic Ingest, which reaches the batch rule and nothing else."""
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["iot:GetThingShadow"],
+        # Any node can send a frame, and node ids are not known at deploy time.
+        resources=[get_iot_thing_arn('*', region)],
+    ))
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["iot:Publish"],
+        # Any node's topic: node ids are not known at deploy time.
+        resources=[get_topic_arn(f"$aws/rules/{IOT_RULE_NAMES['NODE_TS_BATCH']}/rainmaker/nodes/*/ts/*/batch", region)],
+    ))
 
 
 class TransportAliasIndex(Construct):

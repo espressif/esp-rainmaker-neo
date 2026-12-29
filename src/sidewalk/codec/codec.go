@@ -77,7 +77,7 @@ const (
 
 // ValueTypeFor maps a scalar data type onto how it travels. A string travels only as an enum, which takes its valid_strs too (see BuildKeyTable).
 func ValueTypeFor(dataType string) (ValueType, error) {
-	switch NormalizeDataType(dataType) {
+	switch dataType {
 	case config.DataTypeBool:
 		return TypeBool, nil
 	case config.DataTypeInt:
@@ -87,17 +87,6 @@ func ValueTypeFor(dataType string) (ValueType, error) {
 	default:
 		return TypeNone, rmerror.NewRMError(ErrUnsupportedType, fmt.Sprintf("%q", dataType))
 	}
-}
-
-// NormalizeDataType lowers a data type to the spelling config.DataType* uses: "BOOL" -> "bool". The fold is ASCII-only, as firmware compares, so "İNT" does not become "int".
-func NormalizeDataType(dataType string) string {
-	lowered := []byte(dataType)
-	for i, char := range lowered {
-		if 'A' <= char && char <= 'Z' {
-			lowered[i] = char + ('a' - 'A')
-		}
-	}
-	return string(lowered)
 }
 
 // Entry is one parameter in a frame, resolved against the node's dictionary.
