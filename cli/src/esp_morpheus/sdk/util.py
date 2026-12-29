@@ -151,6 +151,8 @@ def assert_user_tags_cleared(device):
 
 
 TIMESERIES_PARAM = "resetparam"
+TIMESERIES_DEVICE = "sensor"
+TIMESERIES_KEY = f"{TIMESERIES_DEVICE}.{TIMESERIES_PARAM}"
 TIMESERIES_DT = "float"
 # Backdated midday samples, oldest first: each later sample archives the previous day's window, so the open current row and archived rows both exist.
 TIMESERIES_DAYS = ["2024-05-10", "2024-05-11", "2024-05-12"]
@@ -168,7 +170,7 @@ def _seed_node_timeseries(user, group_id, device):
         "node_id": node_id,
         "info": {"fw_version": "1.0", "type": "test.reset"},
         "devices": [{
-            "id": "sensor",
+            "id": TIMESERIES_DEVICE,
             "type": "esp.device.sensor",
             "params": [{
                 # NodeCfgDeviceParam.ID is json "id"; "name" leaves it empty and the purge then targets an empty partition key.
@@ -183,7 +185,7 @@ def _seed_node_timeseries(user, group_id, device):
     for date_str in TIMESERIES_DAYS:
         y, m, d = (int(p) for p in date_str.split("-"))
         assert device.publish_timeseries_data(
-            k=TIMESERIES_PARAM, data_type=TIMESERIES_DT, value=1.0,
+            k=TIMESERIES_KEY, data_type=TIMESERIES_DT, value=1.0,
             timestamp=calendar.timegm((y, m, d, 12, 0, 0, 0, 0, 0)), timezone="UTC",
         ), f"Failed to publish the {date_str} timeseries sample"
         time.sleep(1)
@@ -200,7 +202,7 @@ def read_node_timeseries(user, group_id, node_id):
 
     Returns None when any read fails, which is what a user without access to the node gets.
     """
-    args = (group_id, node_id, TIMESERIES_PARAM, TIMESERIES_DT)
+    args = (group_id, node_id, TIMESERIES_KEY, TIMESERIES_DT)
     raw = user.get_node_timeseries_raw(*args, start_time=0)
     current = user.get_node_timeseries_current_aggregates(*args, window="daily")
     archived = {

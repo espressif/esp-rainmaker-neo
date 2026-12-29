@@ -15,6 +15,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/auth"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/timeseries_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/user_group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/group"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
@@ -743,3 +744,29 @@ func onRow(ctx *rmngctx.RmngContext, groupID, nodeID string) *group_node_db.Grou
 	row, _ := group.GetUserNodeAccess(ctx, groupID, nodeID)
 	return row
 }
+
+var _ = Describe("NodeCfg.GetTimeSeriesParams", func() {
+	param := func(id string, props ...string) config.NodeCfgDeviceParam {
+		return config.NodeCfgDeviceParam{ID: id, DataType: "float", Properties: props}
+	}
+	DescribeTable("names every key a time_series param's points may be stored under",
+		func(cfg config.NodeCfg, want []timeseries_db.ParamKey) {
+			Expect(cfg.GetTimeSeriesParams()).To(Equal(want))
+		},
+		Entry("one device: the qualified key and the bare one",
+			config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Sensor", Params: []config.NodeCfgDeviceParam{param("Temperature", "read", "time_series"), param("Name", "read")}}}},
+			[]timeseries_db.ParamKey{{Name: "Sensor.Temperature", DataType: "float"}, {Name: "Temperature", DataType: "float"}}),
+		Entry("two devices sharing a param name: one qualified key each, the bare key once",
+			config.NodeCfg{Devices: []config.NodeCfgDevice{
+				{ID: "Light1", Params: []config.NodeCfgDeviceParam{param("Power", "time_series")}},
+				{ID: "Light2", Params: []config.NodeCfgDeviceParam{param("Power", "time_series")}},
+			}},
+			[]timeseries_db.ParamKey{{Name: "Light1.Power", DataType: "float"}, {Name: "Light2.Power", DataType: "float"}, {Name: "Power", DataType: "float"}}),
+		Entry("service param: the qualified key only",
+			config.NodeCfg{Services: []config.NodeCfgService{{ID: "Meter", Params: []config.NodeCfgDeviceParam{param("Energy", "time_series")}}}},
+			[]timeseries_db.ParamKey{{Name: "Meter.Energy", DataType: "float"}}),
+		Entry("no time_series param: nothing",
+			config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Light", Params: []config.NodeCfgDeviceParam{param("Power", "read", "write")}}}},
+			[]timeseries_db.ParamKey(nil)),
+	)
+})

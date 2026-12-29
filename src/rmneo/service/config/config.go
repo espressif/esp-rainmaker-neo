@@ -19,7 +19,6 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/principal"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
-	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
@@ -267,17 +266,33 @@ func (p NodeCfgDeviceParam) IsIndexed() bool {
 	return slices.Contains(p.Properties, propertyIndexed)
 }
 
-func (nc NodeCfg) GetTimeSeriesParams() []timeseries_db.ParamKey {
-	var params []timeseries_db.ParamKey
+func (p NodeCfgDeviceParam) IsTimeSeries() bool {
+	return slices.Contains(p.Properties, propertyTimeSeries)
+}
 
-	// RMNG devices
+// GetTimeSeriesParams names every key a time_series param's points may be stored under: devices "Light1" and "Light2" each with "Power" -> ["Light1.Power", "Light2.Power", "Power"]; a service param gets only "<service>.<param>".
+func (nc NodeCfg) GetTimeSeriesParams() []timeseries_db.ParamKey {
+	var qualified, bare []timeseries_db.ParamKey
+	seen := map[timeseries_db.ParamKey]bool{}
 	for _, device := range nc.Devices {
 		for _, param := range device.Params {
-			if exists, _ := collections.ItemExists(param.Properties, propertyTimeSeries); exists {
-				params = append(params, timeseries_db.ParamKey{Name: param.ID, DataType: param.DataType})
+			if !param.IsTimeSeries() {
+				continue
+			}
+			qualified = append(qualified, timeseries_db.ParamKey{Name: device.ID + "." + param.ID, DataType: param.DataType})
+			key := timeseries_db.ParamKey{Name: param.ID, DataType: param.DataType}
+			if !seen[key] {
+				seen[key] = true
+				bare = append(bare, key)
 			}
 		}
 	}
-
-	return params
+	for _, svc := range nc.Services {
+		for _, param := range svc.Params {
+			if param.IsTimeSeries() {
+				qualified = append(qualified, timeseries_db.ParamKey{Name: svc.ID + "." + param.ID, DataType: param.DataType})
+			}
+		}
+	}
+	return append(qualified, bare...)
 }

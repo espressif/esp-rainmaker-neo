@@ -312,14 +312,14 @@ var _ = Describe("TimeseriesService", func() {
 				},
 			})
 
-			// Insert timeseries data using PutTimeseriesData
+			// Temperature under the qualified key firmware sends, Humidity under the bare key.
 			tsDB := timeseries_db.NewTimeseriesDB(rmngCtx)
 			Expect(tsDB.PutTimeseriesData(&timeseries_db.TimeseriesEntry{
-				NodeID: testNodeID, DataKey: "Temperature", DataType: "float",
+				NodeID: testNodeID, DataKey: "Sensor.Temperature", DataType: "float",
 				Timestamp: 1000, Value: 25.5,
 			})).To(BeNil())
 			Expect(tsDB.PutTimeseriesData(&timeseries_db.TimeseriesEntry{
-				NodeID: testNodeID, DataKey: "Temperature", DataType: "float",
+				NodeID: testNodeID, DataKey: "Sensor.Temperature", DataType: "float",
 				Timestamp: 2000, Value: 26.0,
 			})).To(BeNil())
 			Expect(tsDB.PutTimeseriesData(&timeseries_db.TimeseriesEntry{
@@ -328,7 +328,7 @@ var _ = Describe("TimeseriesService", func() {
 			})).To(BeNil())
 
 			// Verify data exists before delete using service-level GetLatest
-			tempLatest, err := timeseriesService.GetLatest(rmngCtx, testNodeID, "Temperature", "float")
+			tempLatest, err := timeseriesService.GetLatest(rmngCtx, testNodeID, "Sensor.Temperature", "float")
 			Expect(err).To(BeNil())
 			Expect(tempLatest).ToNot(BeNil(), "Pre-condition: Temperature data should exist")
 
@@ -341,8 +341,8 @@ var _ = Describe("TimeseriesService", func() {
 			Expect(err).To(BeNil())
 
 			// Verify data deleted using service-level GetLatest — returns error when no data found
-			_, err = timeseriesService.GetLatest(rmngCtx, testNodeID, "Temperature", "float")
-			Expect(err).To(HaveOccurred(), "Temperature timeseries data should be deleted")
+			_, err = timeseriesService.GetLatest(rmngCtx, testNodeID, "Sensor.Temperature", "float")
+			Expect(err).To(HaveOccurred(), "Sensor.Temperature timeseries data should be deleted")
 
 			_, err = timeseriesService.GetLatest(rmngCtx, testNodeID, "Humidity", "int")
 			Expect(err).To(HaveOccurred(), "Humidity timeseries data should be deleted")
