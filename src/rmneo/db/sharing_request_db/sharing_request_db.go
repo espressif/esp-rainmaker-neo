@@ -70,12 +70,16 @@ Query Patterns:
    - Query the by-group GSI by group_id, filtered on sharing_request_id, to learn the row's user_id, then delete the row
    - Used by any primary user of the group to take back a pending invite, whoever sent it
 
+5. Delete a group's or subgroup's requests:
+   - Query the by-group GSI by group_id, narrowed to one sub_entity_id for a subgroup, and batch delete the rows
+   - Used when the group or subgroup itself is deleted
+
 Lifecycle:
 1. A primary user shares group/subgroup -> Creates request
-2. Target user accepts or rejects it, or a primary user withdraws it -> Request deleted; an accept then creates the user_group_mapping entry
+2. Target user accepts or rejects it, a primary user withdraws it, or its group or subgroup is deleted -> Request deleted; an accept then creates the user_group_mapping entry
 3. Auto-expires after 24 hours, or 7 days for an unclaimed QR-code request
 
-Each of these deletes requires the row to still exist, so only one accept, reject or withdraw of a request can succeed.
+An accept, reject or withdraw requires the row to still exist, so only one of them can succeed.
 
 Unclaimed (QR code) requests:
 - CreateSharingRequest may be called with an empty userID when the sharer
@@ -103,6 +107,7 @@ Decoy requests:
 
 Access Control:
 - Creating, listing and withdrawing a group's requests requires group sharing permission
+- Deleting them with their group or subgroup requires permission for that delete (group:delete or group:deletesubgroup), not for sharing: a secondary user may delete a subgroup but not share it
 - Users can only view/accept their own requests
 - Requests automatically expire after 24 hours; unclaimed QR-code requests get 7 days
 */
@@ -333,6 +338,35 @@ func (db *SharingRequestDB) WithdrawGroupSharingRequest(groupID, sharingRequestI
 	return db.deleteSharingRequestByUserIDAuthorized(entry.UserID, sharingRequestID, ddbu.WriteOpts{
 		If: expression.Name("group_id").Equal(expression.Value(groupID)),
 	})
+}
+
+// DeleteGroupSharingRequests deletes every pending request of a group being deleted, subgroup requests included.
+func (db *SharingRequestDB) DeleteGroupSharingRequests(groupID string) error {
+	if err := db.Ctx.IsAuthorized(utils.GroupDelete, groupID); err != nil {
+		return rmerror.NewRMError(err, "insufficient permissions to delete the group's sharing requests")
+	}
+
+	keyCondition := expression.Key("group_id").Equal(expression.Value(groupID))
+	if err := db.requests.QueryDelete(db.Ctx.Context, keyCondition, ddbu.QueryDeleteOpts{Index: SharingRequestsByGroupIndex}); err != nil {
+		return rmerror.NewRMError(err, "failed to delete the group's sharing requests")
+	}
+	return nil
+}
+
+// DeleteSubGroupSharingRequests deletes every pending request of a subgroup being deleted. It checks group:deletesubgroup, not group:share, because a secondary user may delete a subgroup but not share it.
+func (db *SharingRequestDB) DeleteSubGroupSharingRequests(groupID, subGroupID string) error {
+	if err := db.Ctx.IsAuthorized(utils.GroupDeleteSubGroup, groupID); err != nil {
+		return rmerror.NewRMError(err, "insufficient permissions to delete the subgroup's sharing requests")
+	}
+	if subGroupID == WholeGroupSubEntityID {
+		return rmerror.NewRMError(nil, "cannot delete whole-group sharing requests as a subgroup's")
+	}
+
+	keyCondition := expression.Key("group_id").Equal(expression.Value(groupID)).And(expression.Key("sub_entity_id").Equal(expression.Value(subGroupID)))
+	if err := db.requests.QueryDelete(db.Ctx.Context, keyCondition, ddbu.QueryDeleteOpts{Index: SharingRequestsByGroupIndex}); err != nil {
+		return rmerror.NewRMError(err, "failed to delete the subgroup's sharing requests")
+	}
+	return nil
 }
 
 // findGroupSharingRequest reads the row of groupID's request sharingRequestID through the by-group GSI, which is the only way to learn a named request's user_id from its ID.

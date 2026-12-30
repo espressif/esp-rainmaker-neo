@@ -1379,6 +1379,7 @@ paths:
         Deletes an empty group. The group must have no nodes and no
         subgroups; otherwise the request is rejected with 409. Remove all
         nodes and delete all subgroups first, then delete the group.
+        The group's pending sharing requests are deleted with it.
       tags:
         - Group Management
       security:
@@ -1442,6 +1443,7 @@ paths:
         the subgroup first, then delete it.
         - Removes the subgroup from the database.
         - Removes associated user-subgroup mappings.
+        - Deletes the subgroup's pending sharing requests.
         - Does NOT delete the nodes.
       tags:
         - Group Management

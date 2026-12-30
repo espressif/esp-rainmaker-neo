@@ -614,8 +614,7 @@ func UpdateSubGroup(ctx *rmngctx.RmngContext, groupID string, subGroupID string,
 	return nil
 }
 
-// DeleteGroup deletes an empty group. Returns ErrGroupNotEmpty if any
-// user node or subgroup remains.
+// DeleteGroup deletes an empty group and its pending sharing requests. Returns ErrGroupNotEmpty if any user node or subgroup remains.
 func DeleteGroup(ctx *rmngctx.RmngContext, groupID string) error {
 	userGroupDB := user_group_db.NewUserGroupDB(ctx)
 
@@ -643,6 +642,11 @@ func DeleteGroup(ctx *rmngctx.RmngContext, groupID string) error {
 	}
 	if ContainsNonChildNode(grpNodes) {
 		return ErrGroupNotEmpty
+	}
+
+	// Before the group's rows, so a failure here leaves the group whole and the caller can retry.
+	if err := sharing_request_db.NewSharingRequestDB(ctx).DeleteGroupSharingRequests(groupID); err != nil {
+		return rmerror.NewRMError(err, "failed to delete the group's sharing requests")
 	}
 
 	groupDB := group_db.NewGroupDB(ctx)
@@ -674,12 +678,12 @@ func CleanupGroupAsync(ctx *rmngctx.RmngContext, groupID string) {
 	}
 }
 
-// DeleteSubGroup deletes an empty subgroup. Returns ErrSubGroupNotEmpty
-// if any user node still carries the subgroup tag. On success it also
-// scrubs the subgroup from every user's sub_entity_ids (unconditional,
-// so a shared-but-nodeless subgroup is cleaned up too). Nodes stay in
-// the parent group.
+// DeleteSubGroup deletes an empty subgroup and its pending sharing requests, and removes it from every user's sub_entity_ids. Returns ErrSubGroupNotEmpty if any user node still carries the subgroup tag; child nodes do not count and stay in the parent group.
 func DeleteSubGroup(ctx *rmngctx.RmngContext, groupID string, subGroupID string) error {
+	if subGroupID == sharing_request_db.WholeGroupSubEntityID {
+		return rmerror.NewRMError(group_db.ErrSubGroupNotFound, "the whole-group marker is not a subgroup")
+	}
+
 	_, err := GetUserSubGroupAccess(ctx, groupID, subGroupID)
 	if err != nil {
 		return rmerror.NewRMError(errors.Join(ErrSubGroupAccessDenied, err), "subgroup does not exist or access denied")
@@ -696,6 +700,11 @@ func DeleteSubGroup(ctx *rmngctx.RmngContext, groupID string, subGroupID string)
 	}
 	if ContainsNonChildNode(subgrpNodes[subGroupID]) {
 		return ErrSubGroupNotEmpty
+	}
+
+	// Before the subgroup row: once it is gone, a retry of a failed delete is refused as not found.
+	if err := sharing_request_db.NewSharingRequestDB(ctx).DeleteSubGroupSharingRequests(groupID, subGroupID); err != nil {
+		return rmerror.NewRMError(err, "failed to delete the subgroup's sharing requests")
 	}
 
 	groupDB := group_db.NewGroupDB(ctx)
