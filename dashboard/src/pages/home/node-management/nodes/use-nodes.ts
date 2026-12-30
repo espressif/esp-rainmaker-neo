@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import { useSetState } from "react-use";
 import { useAuthStore } from "@/stores/auth.store";
 import { listThings, searchThings } from "@/aws/services/thing.service";
@@ -45,7 +45,7 @@ export function useNodes(enabled: boolean) {
 
   const queryString = buildThingsSearchQuery(filters);
 
-  const { data, isLoading, error, isFetching } = useQuery({
+  const { data, isLoading, error, isFetching, refetch } = useQuery({
     queryKey: [
       "iot",
       "things",
@@ -105,6 +105,8 @@ export function useNodes(enabled: boolean) {
     },
     enabled: !!credentials && enabled,
     placeholderData: (prev) => prev,
+    // Nodes come online and get registered outside the dashboard: a result kept for the default 5 minutes hides them until a full page load.
+    staleTime: 0,
   });
 
   const things: ThingRow[] = data?.things ?? [];
@@ -120,14 +122,20 @@ export function useNodes(enabled: boolean) {
 
   const handleSearch = useCallback(
     (value: string) => {
-      setFilters({
+      const searchFilters = {
         ...CLEARED_THING_LIST_FILTERS,
         ...SEARCH_CLEAR,
         thingName: value || undefined,
-      });
+      };
+      // Enter on the search already on screen leaves the query key unchanged, so the query would not run again.
+      if (!hasPrevPage && hashKey([searchFilters]) === hashKey([filters])) {
+        void refetch();
+        return;
+      }
+      setFilters(searchFilters);
       resetPagination();
     },
-    [setFilters, resetPagination],
+    [filters, hasPrevPage, refetch, setFilters, resetPagination],
   );
 
   const handleSearchClear = useCallback(() => {
