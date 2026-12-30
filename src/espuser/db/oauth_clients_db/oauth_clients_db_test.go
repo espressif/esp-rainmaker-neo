@@ -16,6 +16,8 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -164,6 +166,30 @@ var _ = Describe("OAuthClientsDB", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got.RedirectURIs).To(ConsistOf("https://app.example/cb", "https://app.example/cb2"))
 			Expect(got.UpdatedAt).To(Equal(int64(300)))
+		})
+
+		It("replaces a redirect_uris stored as NULL, as a set emptied before 48bb54890 was, then adds to it", func() {
+			Expect(db.CreateClient(newClient("rm_null"))).To(Succeed())
+			_, err := dbMock.UpdateItem(context.Background(), &dynamodb.UpdateItemInput{
+				TableName:                 aws.String("espuser-oauth-clients"),
+				Key:                       map[string]types.AttributeValue{"client_id": &types.AttributeValueMemberS{Value: "rm_null"}},
+				UpdateExpression:          aws.String("SET redirect_uris = :null"),
+				ExpressionAttributeValues: map[string]types.AttributeValue{":null": &types.AttributeValueMemberNULL{Value: true}},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			merged, err := db.AddRedirectURIs("rm_null", []string{"https://app.example/linked"}, 300)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(merged).To(ConsistOf("https://app.example/linked"))
+
+			got, err := db.GetClient("rm_null")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.RedirectURIs).To(ConsistOf("https://app.example/linked"))
+			Expect(got.UpdatedAt).To(Equal(int64(300)))
+
+			merged, err = db.AddRedirectURIs("rm_null", []string{"https://app.example/second"}, 400)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(merged).To(ConsistOf("https://app.example/linked", "https://app.example/second"))
 		})
 
 		It("fails on an unknown client and does not create it", func() {

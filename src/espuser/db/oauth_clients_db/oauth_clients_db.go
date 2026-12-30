@@ -147,12 +147,17 @@ func (db *OAuthClientsDB) UpdateClient(entry *OAuthClientEntry) error {
 	return nil
 }
 
-// AddRedirectURIs unions uris into the client's redirect_uris string set in one conditional UpdateItem (ADD is a set-union, so DynamoDB dedups) and returns the merged set.
+// AddRedirectURIs unions uris into the client's redirect_uris string set with a conditional UpdateItem (ADD is a set-union, so DynamoDB dedups) and returns the merged set.
 func (db *OAuthClientsDB) AddRedirectURIs(clientID string, uris []string, updatedAt int64) ([]string, error) {
-	update := expression.
-		Add(expression.Name("redirect_uris"), expression.Value(&types.AttributeValueMemberSS{Value: uris})).
-		Set(expression.Name("updated_at"), expression.Value(updatedAt))
-	updated, err := db.clients.Update(db.Ctx.Context, db.clients.Key(clientID), update)
+	redirectURIs := expression.Name("redirect_uris")
+	added := &types.AttributeValueMemberSS{Value: uris}
+	update := expression.Add(redirectURIs, expression.Value(added)).Set(expression.Name("updated_at"), expression.Value(updatedAt))
+	updated, err := db.clients.Update(db.Ctx.Context, db.clients.Key(clientID), update, ddbu.WriteOpts{If: expression.AttributeNotExists(redirectURIs).Or(expression.AttributeType(redirectURIs, expression.StringSet))})
+	if ddbu.IsConditionFailed(err) {
+		// Legacy handling: a set emptied before 48bb54890 was stored as NULL, which ADD cannot extend, so the URIs replace it.
+		update = expression.Set(redirectURIs, expression.Value(added)).Set(expression.Name("updated_at"), expression.Value(updatedAt))
+		updated, err = db.clients.Update(db.Ctx.Context, db.clients.Key(clientID), update, ddbu.WriteOpts{If: expression.AttributeType(redirectURIs, expression.Null)})
+	}
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to add redirect uris")
 	}
