@@ -10,12 +10,24 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
 
 import boto3
+import yaml
+from botocore.client import BaseClient
 from botocore.exceptions import ClientError
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+STACKFILE = Path(__file__).resolve().parent.parent / 'cdk' / 'Stackfile.yaml'
+
+
+def regional_stack_regions() -> set[str]:
+    """Regions the Stackfile pins a stack to, such as the three Alexa skill regions: where a backend keeps Lambdas outside its own region."""
+    stacks = yaml.safe_load(STACKFILE.read_text())['stacks']
+    return {region for stack in stacks.values() for region in stack['regions']['explicit']}
+
 
 class DrX:
     def __init__(self):
@@ -24,6 +36,8 @@ class DrX:
             logger.warning("AWS_REGION environment variable not set. Using default region.")
         self.lambda_client = boto3.client('lambda', region_name=region)
         self.ssm_client = boto3.client('ssm', region_name=region)
+        # The backend's region. Every Lambda of the deployment reads its RLOG config from SSM here, also one that runs in another region.
+        self.region = self.lambda_client.meta.region_name
 
     def list_functions(self) -> None:
         """List all Lambda functions in the deployment."""
@@ -43,15 +57,17 @@ class DrX:
             logger.error(f"Error listing functions: {str(e)}")
             sys.exit(1)
 
-    def update_function_env(self, function_name: str, env_updates: dict[str, str]) -> None:
+    def update_function_env(self, function_name: str, env_updates: dict[str, str], lambda_client: BaseClient | None = None) -> None:
         """Update environment variables for a specific Lambda function.
         
         Args:
             function_name: Name of the Lambda function
             env_updates: Dictionary of environment variable name-value pairs to update
+            lambda_client: Client of the region the function runs in; the backend's region when omitted
         """
+        lambda_client = lambda_client or self.lambda_client
         try:
-            response = self.lambda_client.get_function_configuration(
+            response = lambda_client.get_function_configuration(
                 FunctionName=function_name
             )
             
@@ -61,7 +77,7 @@ class DrX:
             
             env_vars.update(env_updates)
             
-            self.lambda_client.update_function_configuration(
+            lambda_client.update_function_configuration(
                 FunctionName=function_name,
                 Environment={'Variables': env_vars}
             )
@@ -78,7 +94,7 @@ class DrX:
         """Set logging configuration for a Lambda function.
 
         Dual-writes to SSM (persistent across deploys) and the Lambda env var
-        (immediate effect on warm containers).
+        (immediate effect on warm containers), on the Lambda's copy in every region it runs in.
 
         Args:
             function_name: Name of the Lambda function
@@ -92,6 +108,7 @@ class DrX:
             if reset:
                 self._delete_ssm_parameter(ssm_param)
                 self.update_function_env(function_name, {"RLOG": ""})
+                self._update_regional_copies({"RLOG": ""}, function_name)
                 logger.info(f"Reset RLOG configuration for function {function_name}")
                 return
 
@@ -108,6 +125,7 @@ class DrX:
             self._put_ssm_parameter(ssm_param, rlog_value)
             # Env var for immediate effect on warm containers
             self.update_function_env(function_name, {"RLOG": rlog_value})
+            self._update_regional_copies({"RLOG": rlog_value}, function_name)
 
             logger.info(f"Configured logging for function {function_name}: {rlog_value}")
 
@@ -119,7 +137,7 @@ class DrX:
         """Set logging configuration for all Lambda functions.
 
         Writes to the global SSM parameter /rmng/rlog/global (persistent) and
-        sets the env var on every Lambda (immediate effect).
+        sets the env var on every Lambda, also the backend's copies in other regions (immediate effect).
 
         Args:
             log_level: Logging level (info, debug, trace, warn)
@@ -154,6 +172,7 @@ class DrX:
                     except Exception as e:
                         logger.error(f"Failed to update env for function {function_name}: {str(e)}")
                         continue
+            self._update_regional_copies({"RLOG": "" if reset else rlog_value})
 
             action = "Reset" if reset else "Configured"
             logger.info(f"{action} logging for all functions (SSM: {ssm_param})")
@@ -187,6 +206,18 @@ class DrX:
         except ClientError as e:
             logger.error(f"Error reading log configuration: {str(e)}")
             sys.exit(1)
+
+    def _update_regional_copies(self, env_updates: dict[str, str], function_name: str | None = None) -> None:
+        """Apply env_updates to this backend's Lambdas that run in the Stackfile's other regions, such as the Alexa skill Lambda. With function_name, only to that Lambda's copies."""
+        for region in sorted(regional_stack_regions() - {self.region}):
+            lambda_client = boto3.client('lambda', region_name=region)
+            for page in lambda_client.get_paginator('list_functions').paginate():
+                for function in page['Functions']:
+                    # A Lambda outside its backend's region names the backend in RMNG_REGION; another value is another backend's Lambda.
+                    if function.get('Environment', {}).get('Variables', {}).get('RMNG_REGION') != self.region:
+                        continue
+                    if function_name in (None, function['FunctionName']):
+                        self.update_function_env(function['FunctionName'], env_updates, lambda_client)
 
     def _put_ssm_parameter(self, name: str, value: str) -> None:
         self.ssm_client.put_parameter(
