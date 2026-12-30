@@ -107,6 +107,15 @@
     "CONTINUOUS": "Continuous",
     "SNAPSHOT": "Snapshot"
   },
+  "search": {
+    "jobName": {
+      "placeholder": "Search by name or ID"
+    },
+    "nodeId": {
+      "label": "Node ID",
+      "placeholder": "Enter the full Node ID"
+    }
+  },
   "filters": {
     "targetSelectionTrigger": "Job Mode",
     "groupLabel": "Node group",

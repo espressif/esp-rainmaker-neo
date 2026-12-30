@@ -7,6 +7,7 @@
 ## Key design decisions
 
 1. **Firmware version, model and platform are read from an ESP app image's header and locked in the upload form, so a tag set through the dashboard cannot contradict the binary.**
+2. **OTA job search reads the whole job list in the browser and filters it there, because AWS IoT `ListJobs` has no name or thing filter.** Rejected: a searchable job table in the backend, kept in step with AWS IoT Jobs: a table, a Lambda and an API to save a few list calls per search. Revisit when a deployment nears 10,000 jobs.
 
 ## Route Structure
 
@@ -110,7 +111,16 @@ Non-ESP files (`.hex`, `.elf`, MCU images) skip extraction silently and leave
 every field editable. Node/device *type* is not extractable — it is set at
 runtime by the firmware (`esp_rmaker_node_init`), not stored in the image header.
 
-**API calls:** `ListObjectsV2Command` (S3), `ListJobsCommand`, `DescribeJobCommand`, `CreateJobCommand`, `CreateStreamCommand`
+**Search (OTA jobs):** one box with a field picker, run on Enter, over all jobs and not only the loaded page. It combines with the Status, Node group and Job Mode dropdowns.
+
+| Field | Matches | AWS calls per result page |
+|---|---|---|
+| Name / ID | Jobs whose name contains the text, in any case; a pasted `AFR_OTA-…` job ID also matches | 1 `ListJobs` per 250 jobs read, until one match beyond the page is found or the list ends |
+| Node ID | Jobs sent to exactly that Node ID; an unknown node, or text that cannot be a Node ID, shows no jobs | The same, plus 1 `ListJobExecutionsForThing` per 250 jobs of that node |
+
+While a shown job is still active the page repeats the read every 10 s, as the unfiltered list does. A search over 10,000 jobs needs 40 `ListJobs` calls against a limit of 10 per second (see [limits](../limits.md)).
+
+**API calls:** `ListObjectsV2Command` (S3), `ListJobsCommand`, `ListJobExecutionsForThingCommand`, `DescribeJobCommand`, `CreateJobCommand`, `CreateStreamCommand`
 
 
 ## Known gaps

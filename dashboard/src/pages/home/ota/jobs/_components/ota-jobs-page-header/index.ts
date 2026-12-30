@@ -5,4 +5,7 @@
  */
 
 export { OtaJobsPageHeader } from "./ota-jobs-page-header";
-export type { OtaJobsPageHeaderProps } from "./ota-jobs-page-header.props";
+export type {
+  OtaJobsPageHeaderProps,
+  OtaJobsSearchValue,
+} from "./ota-jobs-page-header.props";
