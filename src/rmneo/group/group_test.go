@@ -2328,6 +2328,142 @@ var _ = Describe("ListGroupSharingRequests", func() {
 
 })
 
+var _ = Describe("Deleting a group or subgroup with pending sharing requests", func() {
+	var (
+		dbMock                                  *mock.DynamoDBMock
+		owner, secondary, subOnly               *rmngctx.RmngContext
+		groupID, kitchenID, bedroomID           string
+		kitchenInvite, bedroomInvite            string
+		groupInvite, qrInvite, otherGroupInvite string
+	)
+
+	// pendingRequestIDs reads the stored rows directly, since listing needs access to a group that may be gone.
+	pendingRequestIDs := func() []string {
+		out, err := dbMock.Scan(context.Background(), &dynamodb.ScanInput{TableName: aws.String(sharing_request_db.SharingRequestsTable)})
+		Expect(err).To(BeNil())
+		var rows []sharing_request_db.SharingRequestEntry
+		Expect(attributevalue.UnmarshalListOfMaps(out.Items, &rows)).To(Succeed())
+		requestIDs := make([]string, 0, len(rows))
+		for _, row := range rows {
+			requestIDs = append(requestIDs, row.SharingRequestID)
+		}
+		return requestIDs
+	}
+
+	inviteToGroup := func(targetGroupID string, target group.ShareTarget) string {
+		requestID, err := group.ShareGroupWithTarget(owner, targetGroupID, target, utils.GroupSecondaryAccess, auth.UserInfo{})
+		Expect(err).To(BeNil())
+		return requestID
+	}
+
+	inviteToSubGroup := func(subGroupID string, target group.ShareTarget) string {
+		requestID, err := group.ShareSubGroupWithTarget(owner, groupID, subGroupID, target, auth.UserInfo{})
+		Expect(err).To(BeNil())
+		return requestID
+	}
+
+	failInviteReads := func() {
+		awscommon.SetDynamoDBClient(&mock.FailingIndexQuery{DynamoDBMock: dbMock, IndexName: sharing_request_db.SharingRequestsByGroupIndex})
+	}
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		dbMock = awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+		owner = rmngctx.NewRmngContext(user.NewUser("dp-owner"))
+		secondary = rmngctx.NewRmngContext(user.NewUser("dp-secondary"))
+		subOnly = rmngctx.NewRmngContext(user.NewUser("dp-subonly"))
+
+		house, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
+		Expect(err).To(BeNil())
+		groupID = house.GroupID
+		kitchen, err := group.CreateSubGroup(owner, groupID, "Kitchen")
+		Expect(err).To(BeNil())
+		kitchenID = kitchen.SubGroupID
+		bedroom, err := group.CreateSubGroup(owner, groupID, "Bedroom")
+		Expect(err).To(BeNil())
+		bedroomID = bedroom.SubGroupID
+		ShareAndApproveGroup(owner, secondary, groupID, utils.GroupSecondaryAccess)
+		ShareAndApproveSubGroup(owner, subOnly, groupID, kitchenID)
+
+		office, err := group.CreateGroupForUserWithOptions(owner, "Office", nil)
+		Expect(err).To(BeNil())
+
+		invitee := group.ShareTarget{UserID: "dp-invitee", Username: "invitee@example.com"}
+		kitchenInvite = inviteToSubGroup(kitchenID, invitee)
+		bedroomInvite = inviteToSubGroup(bedroomID, invitee)
+		groupInvite = inviteToGroup(groupID, invitee)
+		qrInvite = inviteToGroup(groupID, group.ShareTarget{})
+		otherGroupInvite = inviteToGroup(office.GroupID, invitee)
+	})
+
+	deleteSubGroups := func() {
+		for _, subGroupID := range []string{kitchenID, bedroomID} {
+			Expect(group.DeleteSubGroup(owner, groupID, subGroupID)).To(Succeed())
+		}
+	}
+
+	It("should delete every request of a deleted group, across pages, and keep another group's", func() {
+		deleteSubGroups()
+		inviteToGroup(groupID, group.ShareTarget{Username: "unregistered@example.com"})
+		dbMock.MaxPageItems = 2
+
+		Expect(group.DeleteGroup(owner, groupID)).To(Succeed())
+
+		dbMock.MaxPageItems = 0
+		Expect(pendingRequestIDs()).To(ConsistOf(otherGroupInvite))
+	})
+
+	It("should delete only the deleted subgroup's requests, even when a secondary user deletes it", func() {
+		kitchenQR := inviteToSubGroup(kitchenID, group.ShareTarget{})
+		Expect(pendingRequestIDs()).To(ContainElement(kitchenQR))
+
+		Expect(group.DeleteSubGroup(secondary, groupID, kitchenID)).To(Succeed())
+
+		Expect(pendingRequestIDs()).To(ConsistOf(bedroomInvite, groupInvite, qrInvite, otherGroupInvite))
+	})
+
+	It("should leave the group whole when its requests cannot be deleted, so the caller can retry", func() {
+		deleteSubGroups()
+		failInviteReads()
+		Expect(group.DeleteGroup(owner, groupID)).NotTo(Succeed())
+
+		awscommon.SetDynamoDBClient(dbMock)
+		house, err := group.GetGroupByID(owner, groupID)
+		Expect(err).To(BeNil())
+		Expect(house.GroupName).To(Equal("House"))
+		Expect(group.DeleteGroup(owner, groupID)).To(Succeed())
+		Expect(pendingRequestIDs()).To(ConsistOf(otherGroupInvite))
+	})
+
+	It("should fail a subgroup delete whose requests cannot be deleted, so the caller can retry it", func() {
+		failInviteReads()
+		Expect(group.DeleteSubGroup(owner, groupID, kitchenID)).NotTo(Succeed())
+
+		awscommon.SetDynamoDBClient(dbMock)
+		Expect(group.DeleteSubGroup(owner, groupID, kitchenID)).To(Succeed())
+		Expect(pendingRequestIDs()).To(ConsistOf(bedroomInvite, groupInvite, qrInvite, otherGroupInvite))
+	})
+
+	It("should not take the whole-group marker for a subgroup, which would delete the group's own requests", func() {
+		Expect(group.DeleteSubGroup(secondary, groupID, sharing_request_db.WholeGroupSubEntityID)).To(MatchError(group_db.ErrSubGroupNotFound))
+
+		Expect(pendingRequestIDs()).To(ConsistOf(kitchenInvite, bedroomInvite, groupInvite, qrInvite, otherGroupInvite))
+	})
+
+	It("should keep every request when the delete is refused", func() {
+		test_utils.ManuallyAddNodeToGroup(owner.Context, groupID, "dp-node")
+		_, err := group_node_db.NewGroupNodeDB(rmngctx.NewRmngContext(utils.NewSystemActor())).UpdateSubGroup(groupID, "dp-node", kitchenID, group_node_db.SubGroupOperationTypeAdd)
+		Expect(err).To(BeNil())
+
+		Expect(group.DeleteGroup(owner, groupID)).To(MatchError(group.ErrGroupNotEmpty))
+		Expect(group.DeleteGroup(secondary, groupID)).To(MatchError(group.ErrGroupDeleteForbidden))
+		Expect(group.DeleteSubGroup(owner, groupID, kitchenID)).To(MatchError(group.ErrSubGroupNotEmpty))
+		Expect(group.DeleteSubGroup(subOnly, groupID, kitchenID)).To(MatchError(group.ErrSubGroupDeleteForbidden))
+
+		Expect(pendingRequestIDs()).To(ConsistOf(kitchenInvite, bedroomInvite, groupInvite, qrInvite, otherGroupInvite))
+	})
+})
+
 var _ = Describe("ListUsersForGroupOrSubGroup", func() {
 	var (
 		rmng_context1 *rmngctx.RmngContext

@@ -824,3 +824,43 @@ def test_primary_withdraws_named_and_qr_invites(test_user1, test_user2, test_use
         assert resp.status_code == 404, f"Withdrawing twice returned {resp.status_code}: {resp.text}"
     finally:
         user1_group_api.delete_group(group_id, warn_error=True)
+
+
+def test_deleting_subgroup_and_group_deletes_their_invites(test_user1, test_user2, test_user3):
+    """Deleting a subgroup or a group deletes its pending invites, so they can no longer be accepted; a sibling subgroup's and another group's invites stay."""
+    group_api = Group(test_user1)
+    group_id = group_api.create_group(f"Test Group {uuid.uuid4()}")
+    other_group_id = group_api.create_group(f"Other Group {uuid.uuid4()}")
+    deleted_subgroup_id = group_api.create_subgroup(group_id, "Kitchen")
+    kept_subgroup_id = group_api.create_subgroup(group_id, "Bedroom")
+
+    def get_received_request_ids():
+        return {r["sharing_request_id"] for r in test_user2.get_sharing_requests()}
+
+    def assert_not_acceptable(user, request_id):
+        resp = user.process_sharing_request_raw(request_id, "accept")
+        assert resp.status_code == 404, f"Accepting an invite to a deleted group or subgroup returned {resp.status_code}: {resp.text}"
+
+    deleted_subgroup_invite = group_api.share_subgroup(group_id, deleted_subgroup_id, test_user2.username)
+    kept_subgroup_invite = group_api.share_subgroup(group_id, kept_subgroup_id, test_user2.username)
+    group_invite = group_api.share_group(group_id, test_user2.username, "secondary").json()["request_id"]
+    qr_invite = group_api.share_group_by_qr_code(group_id, "primary")
+    other_group_invite = group_api.share_group(other_group_id, test_user2.username, "secondary").json()["request_id"]
+    invites = {deleted_subgroup_invite, kept_subgroup_invite, group_invite, qr_invite}
+    # test_user2 comes from a pool, so other tests' invites can be in their list too.
+    this_test_invites = invites | {other_group_invite}
+    assert invites <= set(_listed(group_api, group_id)), "The group's list is missing an invite"
+
+    group_api.delete_subgroup(group_id, deleted_subgroup_id)
+    assert get_received_request_ids() & this_test_invites == {kept_subgroup_invite, group_invite, other_group_invite}, \
+        "Deleting a subgroup should delete its invites and no others"
+    assert_not_acceptable(test_user2, deleted_subgroup_invite)
+
+    group_api.delete_group(group_id)
+    assert get_received_request_ids() & this_test_invites == {other_group_invite}, \
+        "Deleting a group should delete its invites and no others"
+    assert_not_acceptable(test_user2, group_invite)
+    assert_not_acceptable(test_user3, qr_invite)
+    assert not any(g["group_id"] == group_id for g in Group(test_user3).list_groups()["groups"]), "A deleted group came back through its QR invite"
+
+    accept_sharing_request_for(test_user2, other_group_id, "")

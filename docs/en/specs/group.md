@@ -658,7 +658,7 @@ fabric data, since that data lives on the main group entry.
 - User clicks delete on the (now empty) group
 - User confirms deletion
 - Client calls delete group API
-- The group entry and all user-access mappings for it are deleted
+- The group entry, its pending sharing requests and all user-access mappings for it are deleted
 
 #### Internal Flow
 
@@ -676,11 +676,17 @@ fabric data, since that data lives on the main group entry.
    - Reject with 409 if any user node is still attached. Child nodes (named with
      the `--` parent-managed convention) are not counted, so a group whose only
      remaining nodes are child nodes can still be deleted.
-3. Delete all group entries from database (the main group entry, which carries any
+3. Delete the group's pending sharing requests
+   - TableName: `rmng-sharing-requests`
+   - IndexName: `rmng-sharing-requests-by-group`
+   - Query by `group_id` using secondary index and batch delete
+   - The index is eventually consistent, so a request created just before the delete can be missed; it stays acceptable until it expires
+   - Runs before step 4, so that a delete that fails here leaves the group whole and the caller can retry it
+4. Delete all group entries from database (the main group entry, which carries any
    Matter fabric data)
    - TableName: `groups`
    - Query by `group_id` (PK) and batch delete all rows
-4. Delete all user-group mappings from database
+5. Delete all user-group mappings from database
    - TableName: `rmng-user-group-assoc`
    - IndexName: `rmng-user-group-assoc-by-group-id`
    - Query by `group_id` using secondary index and batch delete
@@ -711,6 +717,7 @@ sequenceDiagram
     participant UserGroupDB as "DynamoDB rmng-user-group-assoc"
     participant GroupDB as "DynamoDB groups"
     participant GroupNodeDB as "DynamoDB rmng-group-node-assoc"
+    participant SharingDB as "DynamoDB rmng-sharing-requests"
 
     Client->>DeleteAPI: DELETE /v1/groups/{groupId}
     activate DeleteAPI
@@ -724,6 +731,8 @@ sequenceDiagram
     alt Has subgroups or user nodes
         DeleteAPI->>Client: 409 group not empty
     else Empty
+        DeleteAPI->>SharingDB: Query by group_id (GSI)
+        DeleteAPI->>SharingDB: BatchDelete all sharing requests
         DeleteAPI->>GroupDB: BatchDelete all group entries
         DeleteAPI->>UserGroupDB: Query by group_id (GSI)
         DeleteAPI->>UserGroupDB: BatchDelete all user mappings
@@ -824,6 +833,7 @@ delete it. Nodes are not deleted and stay in the parent group.
 - Client calls delete subgroup API
 - Subgroup is deleted; nodes remain in the parent group
 - Users with sub-entity access to only this subgroup lose access entirely
+- Pending sharing requests for the subgroup are deleted
 
 #### Internal Flow
 
@@ -842,10 +852,16 @@ delete it. Nodes are not deleted and stay in the parent group.
      `subgrp1`, `subgrp2`, or `subgrp3`.
    - Reject with 409 if any user node is still in the subgroup. Child nodes (the
      `--` parent-managed convention) are not counted.
-3. Delete subgroup entry from database
+3. Delete the subgroup's pending sharing requests
+   - TableName: `rmng-sharing-requests`
+   - IndexName: `rmng-sharing-requests-by-group`
+   - Query by `group_id` and `sub_entity_id` and batch delete
+   - The index is eventually consistent, so a request created just before the delete can be missed; it stays acceptable until it expires
+   - Runs before step 4, because once the subgroup entry is gone a retry returns 404
+4. Delete subgroup entry from database
    - TableName: `groups`
    - DeleteItem by `group_id` (PK) and `sub_group_id` (SK)
-4. Scrub the subgroup from every user's sub-entity access
+5. Scrub the subgroup from every user's sub-entity access
    - TableName: `rmng-user-group-assoc`
    - IndexName: `rmng-user-group-assoc-by-group-id`
    - Query by `group_id` and remove `subGroupId` from each user's `sub_entity_ids`.
@@ -890,6 +906,7 @@ sequenceDiagram
     participant UserGroupDB as "DynamoDB rmng-user-group-assoc"
     participant GroupDB as "DynamoDB groups"
     participant GroupNodeDB as "DynamoDB rmng-group-node-assoc"
+    participant SharingDB as "DynamoDB rmng-sharing-requests"
 
     Client->>DeleteSubAPI: DELETE /v1/groups/{groupId}/subgroups/{subGroupId}
     activate DeleteSubAPI
@@ -903,6 +920,8 @@ sequenceDiagram
     alt Subgroup still has user nodes
         DeleteSubAPI->>Client: 409 subgroup not empty
     else Empty
+        DeleteSubAPI->>SharingDB: Query by group_id, sub_entity_id (GSI)
+        DeleteSubAPI->>SharingDB: BatchDelete the subgroup's sharing requests
         DeleteSubAPI->>GroupDB: DeleteItem (group_id, sub_group_id)
 
         DeleteSubAPI->>UserGroupDB: Query by group_id (GSI)
@@ -1367,7 +1386,7 @@ QR-code request IDs are returned in full. A primary user can already create such
 3. Delete sharing request
    - TableName: `rmng-sharing-requests`
    - Delete by `user_id` (PK) and `sharing_request_id` (SK), on condition that the row still exists
-   - A failed condition means the request was withdrawn, rejected or accepted since step 1, so the accept fails with `404` and grants nothing. Deleting before granting access is what makes a withdraw that lands mid-accept stick; the cost is that a failure in the next steps leaves the request spent, and the sharer must send a new one.
+   - A failed condition means the request was withdrawn, rejected or accepted, or its group or subgroup was deleted, since step 1, so the accept fails with `404` and grants nothing. Deleting before granting access is what makes a withdraw that lands mid-accept stick; the cost is that a failure in the next steps leaves the request spent, and the sharer must send a new one.
 4. Verify existing access:
    1. If group sharing request and user already has the same access type, reject with "no change to user group mapping"
    2. If subgroup sharing request and user already has group level access, reject with "cannot add sub-group access to a group level access"
