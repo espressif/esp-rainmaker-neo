@@ -17,6 +17,7 @@ import {
   DeleteStreamCommand,
   type JobExecutionStatus,
   type JobStatus,
+  type JobSummary,
   type TargetSelection,
 } from "@aws-sdk/client-iot";
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
@@ -99,6 +100,116 @@ export async function listJobExecutionsForThing(params: {
     }));
 
   return { executions, nextToken: response.nextToken };
+}
+
+export type OtaJobSearchField = "jobName" | "nodeId";
+
+// The most AWS IoT returns from one ListJobs or ListJobExecutionsForThing call.
+const MAX_LIST_PAGE_SIZE = 250;
+
+// AWS IoT refuses a request for a thing name outside this pattern, so no node has one.
+const THING_NAME_PATTERN = /^[a-zA-Z0-9:_-]{1,128}$/;
+
+/** Where a search stopped: the ListJobs page it was reading, and how many of that page's matches are already shown. */
+interface OtaJobSearchCursor {
+  listToken?: string;
+  shownMatches: number;
+}
+
+/** IDs of the OTA jobs sent to a node. AWS IoT answers a node it does not know with an empty list, not an error. */
+async function listOtaJobIdsForThing(thingName: string, signal?: AbortSignal) {
+  const jobIds = new Set<string>();
+  let nextToken: string | undefined;
+  do {
+    signal?.throwIfAborted();
+    const page = await listJobExecutionsForThing({
+      thingName,
+      maxResults: MAX_LIST_PAGE_SIZE,
+      nextToken,
+    });
+    page.executions.forEach((execution) => jobIds.add(execution.jobId));
+    nextToken = page.nextToken;
+  } while (nextToken);
+  return jobIds;
+}
+
+/** The part of a job ID or of typed text that a name search compares: "AFR_OTA-Lamp-v2" -> "lamp-v2", "LAMP" -> "lamp". */
+function searchableJobName(text: string): string {
+  const lowerText = text.toLowerCase();
+  const lowerPrefix = OTA_JOB_PREFIX.toLowerCase();
+  return lowerText.startsWith(lowerPrefix)
+    ? lowerText.slice(lowerPrefix.length)
+    : lowerText;
+}
+
+/** Tells whether a job ID matches the search; null when no job can. By name, "lamp" finds AFR_OTA-Lamp-v2; by node, the jobs sent to exactly that Node ID. */
+async function otaJobMatcher(
+  searchField: OtaJobSearchField,
+  searchValue: string,
+  signal?: AbortSignal,
+): Promise<((jobId: string) => boolean) | null> {
+  if (searchField === "nodeId") {
+    if (!THING_NAME_PATTERN.test(searchValue)) {
+      return null;
+    }
+    const nodeJobIds = await listOtaJobIdsForThing(searchValue, signal);
+    return nodeJobIds.size > 0 ? (jobId) => nodeJobIds.has(jobId) : null;
+  }
+  const nameText = searchableJobName(searchValue);
+  return (jobId) => searchableJobName(jobId).includes(nameText);
+}
+
+/**
+ * One page of the OTA jobs matching a search across all jobs. ListJobs cannot filter by name or node, so every job is read, 250 per call. Slow past ~10,000 jobs (AWS allows 10 calls/s).
+ */
+export async function searchOTAJobs(params: {
+  searchField: OtaJobSearchField;
+  searchValue: string;
+  pageSize: number;
+  nextToken?: string;
+  thingGroupName?: string;
+  status?: JobStatus;
+  targetSelection?: TargetSelection;
+  signal?: AbortSignal;
+}): Promise<{ jobs: JobSummary[]; nextToken?: string }> {
+  const { searchField, searchValue, pageSize, nextToken, signal, ...listFilters } = params;
+  const isMatch = await otaJobMatcher(searchField, searchValue, signal);
+  if (!isMatch) {
+    return { jobs: [] };
+  }
+
+  let { listToken, shownMatches }: OtaJobSearchCursor = nextToken
+    ? (JSON.parse(nextToken) as OtaJobSearchCursor)
+    : { shownMatches: 0 };
+  const jobs: JobSummary[] = [];
+  for (;;) {
+    signal?.throwIfAborted();
+    const page = await listOTAJobs({
+      ...listFilters,
+      maxResults: MAX_LIST_PAGE_SIZE,
+      nextToken: listToken,
+    });
+    const newMatches = page.jobs
+      .filter((job) => isMatch(job.jobId ?? ""))
+      .slice(shownMatches);
+    const room = pageSize - jobs.length;
+    if (newMatches.length > room) {
+      const nextCursor: OtaJobSearchCursor = {
+        listToken,
+        shownMatches: shownMatches + room,
+      };
+      return {
+        jobs: [...jobs, ...newMatches.slice(0, room)],
+        nextToken: JSON.stringify(nextCursor),
+      };
+    }
+    jobs.push(...newMatches);
+    if (!page.nextToken) {
+      return { jobs };
+    }
+    listToken = page.nextToken;
+    shownMatches = 0;
+  }
 }
 
 export async function describeJob(jobId: string) {

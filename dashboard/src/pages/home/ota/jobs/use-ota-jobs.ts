@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useSetState } from "react-use";
 import type { JobStatus, TargetSelection } from "@aws-sdk/client-iot";
 import { useTokenPagination } from "@/hooks/use-token-pagination";
@@ -14,11 +14,15 @@ import {
   type OtaJobRow,
   type OtaJobsFilters,
 } from "./ota-jobs.props";
+import type { OtaJobsSearchValue } from "./_components/ota-jobs-page-header";
 
 const INITIAL_PAGE_SIZE = 10;
 
 export function useOtaJobs() {
   const [filters, setFilters] = useSetState<OtaJobsFilters>({});
+  const [searchQuery, setSearchQuery] = useState<OtaJobsSearchValue | null>(
+    null,
+  );
 
   const {
     state: pagination,
@@ -35,6 +39,8 @@ export function useOtaJobs() {
     status: filters.status,
     targetSelection: filters.targetSelection,
     thingGroupName: filters.groupName,
+    searchField: searchQuery?.id,
+    searchValue: searchQuery?.value,
   });
 
   const rows: OtaJobRow[] = (data?.jobs ?? []).map((job) => ({
@@ -50,6 +56,14 @@ export function useOtaJobs() {
   const handleNextPage = useCallback(() => {
     goNext(data?.nextToken);
   }, [goNext, data?.nextToken]);
+
+  const handleSearch = useCallback(
+    (query: OtaJobsSearchValue | null) => {
+      setSearchQuery(query);
+      resetPagination();
+    },
+    [resetPagination],
+  );
 
   const handleStatusChange = useCallback(
     (status: JobStatus | null) => {
@@ -92,6 +106,7 @@ export function useOtaJobs() {
     handleNextPage,
     handlePrevPage: goPrev,
     handlePageSizeChange,
+    handleSearch,
     handleStatusChange,
     handleTargetSelectionChange,
     handleGroupChange,

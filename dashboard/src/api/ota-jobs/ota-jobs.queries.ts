@@ -23,7 +23,9 @@ import {
   listJobExecutionsForThing,
   listOTAJobs,
   OTA_JOB_PREFIX,
+  searchOTAJobs,
   type CreateOtaJobParams,
+  type OtaJobSearchField,
 } from "@/aws/services/ota.service";
 
 export interface OtaJobsListParams {
@@ -32,6 +34,8 @@ export interface OtaJobsListParams {
   status?: JobStatus;
   targetSelection?: TargetSelection;
   thingGroupName?: string;
+  searchField?: OtaJobSearchField;
+  searchValue?: string;
 }
 
 export interface ThingOtaJobsListParams {
@@ -110,14 +114,19 @@ export const otaJobsQueries = {
   list: (params: OtaJobsListParams) =>
     queryOptions({
       queryKey: otaJobsKeys.list(params),
-      queryFn: () =>
-        listOTAJobs({
+      queryFn: ({ signal }) => {
+        const { searchField, searchValue } = params;
+        if (searchField && searchValue) {
+          return searchOTAJobs({ ...params, searchField, searchValue, signal });
+        }
+        return listOTAJobs({
           maxResults: params.pageSize,
           nextToken: params.nextToken,
           status: params.status,
           targetSelection: params.targetSelection,
           thingGroupName: params.thingGroupName,
-        }),
+        });
+      },
       placeholderData: keepPreviousData,
       refetchInterval: (query) =>
         pollWhileActive(query.state.data?.jobs.map((j) => j.status)),

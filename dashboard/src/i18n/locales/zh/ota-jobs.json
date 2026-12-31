@@ -107,6 +107,15 @@
     "CONTINUOUS": "持续",
     "SNAPSHOT": "快照"
   },
+  "search": {
+    "jobName": {
+      "placeholder": "按名称或 ID 搜索"
+    },
+    "nodeId": {
+      "label": "节点 ID",
+      "placeholder": "输入完整的节点 ID"
+    }
+  },
   "filters": {
     "targetSelectionTrigger": "任务模式",
     "groupLabel": "节点组",

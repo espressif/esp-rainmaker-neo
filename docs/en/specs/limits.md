@@ -29,6 +29,8 @@ page for the deployment's region before designing against a number.
 | In-flight shadow messages per thing        | 10         | H     |                                                                                                                   |
 | Rules per account / actions per rule       | 1000 / 10  | S / H | This deployment defines 5 rules, 1–2 actions each                                                                 |
 | Inline session policy (STS `AssumeRole`)   | 2048 chars | H     | 5 groups or 4 shared subgroups per user — see below                                                              |
+| `ListJobs` results per call                | 250        | H     | The dashboard's OTA job search reads every job, this many per call                                               |
+| `ListJobs` calls per second                | 10         | S     | Per Region. An OTA job search over 10,000 jobs needs 40 calls                                                    |
 
 
 
