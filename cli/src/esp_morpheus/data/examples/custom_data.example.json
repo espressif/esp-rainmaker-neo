@@ -1,0 +1,6 @@
+{
+  "theme": {"v": {"mode": "dark", "accent": "blue"}},
+  "scene_list": {"v": ["movie", "dinner"], "p": {"r": ["sec"], "rw": ["sec"]}},
+  "layout": {"v": {"cols": 2}, "op": "replace"},
+  "old_key": null
+}

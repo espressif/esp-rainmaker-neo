@@ -75,7 +75,7 @@ func (g *TFGroup) Setup(context *rmngctx.RmngContext, grp *group.Group, tfOutput
 	}
 
 	for sgrp_name, subGroup := range g.SubGroups {
-		sgrp, err := group.CreateSubGroup(context, grp.GroupID, sgrp_name)
+		sgrp, err := group.CreateSubGroup(context, grp.GroupID, sgrp_name, nil)
 		Expect(err).To(BeNil())
 		tfOutput.SubGroups[sgrp_name] = sgrp
 		subGroup.Setup(context, grp, sgrp)

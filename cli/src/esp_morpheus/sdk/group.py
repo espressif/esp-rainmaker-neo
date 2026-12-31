@@ -12,10 +12,12 @@ class Group:
     def __init__(self, user: User):
         self.user = user
 
-    def create_group(self, group_name: str, capabilities: list = None) -> str:
+    def create_group(self, group_name: str, capabilities: list = None, custom_data: dict = None) -> str:
         data = {"group_name": group_name}
         if capabilities:
             data["capabilities"] = capabilities
+        if custom_data is not None:
+            data["custom_data"] = custom_data
         create_group_data = json.dumps(data)
         create_group_response = self.user.make_api_request('POST', '/v1/groups', data=create_group_data)
         assert create_group_response.status_code == 201, f"Expected 201, but got {create_group_response.status_code}"
@@ -68,8 +70,11 @@ class Group:
         else:
             assert delete_group_response.status_code == 200, f"Expected 200, but got {delete_group_response.status_code} while deleting group {group_id}"
 
-    def create_subgroup(self, group_id: str, subgroup_name: str) -> str:
-        create_subgroup_data = json.dumps({"subgroup_name": subgroup_name})
+    def create_subgroup(self, group_id: str, subgroup_name: str, custom_data: dict = None) -> str:
+        data = {"subgroup_name": subgroup_name}
+        if custom_data is not None:
+            data["custom_data"] = custom_data
+        create_subgroup_data = json.dumps(data)
         create_subgroup_response = self.user.make_api_request('POST', f'/v1/groups/{group_id}/subgroups', data=create_subgroup_data)
         assert create_subgroup_response.status_code == 201, f"Expected 201, but got {create_subgroup_response.status_code}"
         
@@ -120,8 +125,10 @@ class Group:
     def empty_and_delete_group(self, group_id: str, warn_error=False):
         return self.delete_group(group_id, warn_error=warn_error)
 
-    def list_groups(self):
-        list_groups_response = self.user.make_api_request('GET', '/v1/groups')
+    def list_groups(self, include_custom_data: bool = False):
+        """include_custom_data=True embeds each group's and subgroup's readable custom data (?include=custom_data)."""
+        params = {"include": "custom_data"} if include_custom_data else None
+        list_groups_response = self.user.make_api_request('GET', '/v1/groups', params=params)
         assert list_groups_response.status_code == 200, f"Expected 200, but got {list_groups_response.status_code}"
 
         return list_groups_response.json()
@@ -287,6 +294,25 @@ class Group:
         assert update_response.status_code == 200, f"Expected 200, but got {update_response.status_code}"
         assert update_response.json().get("message"), "Failed to update group"
         return update_response
+
+    @staticmethod
+    def _custom_data_path(group_id: str, subgroup_id: str = None) -> str:
+        if subgroup_id:
+            return f'/v1/groups/{group_id}/subgroups/{subgroup_id}/custom-data'
+        return f'/v1/groups/{group_id}/custom-data'
+
+    def get_custom_data(self, group_id: str, subgroup_id: str = None, keys: list = None):
+        """The raw response to reading the group's (or subgroup's) custom data the caller may read, narrowed to keys when given."""
+        params = {"keys": ",".join(keys)} if keys else None
+        return self.user.make_api_request('GET', self._custom_data_path(group_id, subgroup_id), params=params)
+
+    def patch_custom_data(self, group_id: str, custom_data: dict, subgroup_id: str = None):
+        """The raw response to writing the named keys: a None value deletes its key, a v merges per RFC 7396 unless "op" is "replace", omitted perms keep the stored lists."""
+        return self.user.make_api_request('PATCH', self._custom_data_path(group_id, subgroup_id), data=json.dumps({"custom_data": custom_data}))
+
+    def clear_custom_data(self, group_id: str, subgroup_id: str = None):
+        """The raw response to clearing every key but the product's `_` keys; primary only."""
+        return self.user.make_api_request('DELETE', self._custom_data_path(group_id, subgroup_id))
 
     def update_subgroup(self, group_id: str, subgroup_id: str, new_subgroup_name: str, expected_status=200):
         print(f"User {self.user.username} updating subgroup {subgroup_id} in group {group_id} to '{new_subgroup_name}'")

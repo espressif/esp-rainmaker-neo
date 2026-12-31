@@ -388,7 +388,7 @@ var _ = Describe("ShadowNode", func() {
 			iotDataClient.PublishCalls = []iotdataplane.PublishInput{}
 
 			// Add node to a subgroup in the old group
-			subGroup, err := group.CreateSubGroup(oldCtx, oldGroup.GroupID, "old-subgroup")
+			subGroup, err := group.CreateSubGroup(oldCtx, oldGroup.GroupID, "old-subgroup", nil)
 			Expect(err).To(BeNil())
 			err = node.ShadowNodeUpdateSubGroup(oldCtx, nodeID, oldGroup.GroupID, subGroup.SubGroupID, group_node_db.SubGroupOperationTypeAdd)
 			Expect(err).To(BeNil())
@@ -465,11 +465,11 @@ var _ = Describe("ShadowNode", func() {
 			Expect(err).To(BeNil())
 
 			// Create a subgroup
-			subGroup, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName)
+			subGroup, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName, nil)
 			Expect(err).To(BeNil())
 
 			// Create another subgroup
-			subGroup2, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName2)
+			subGroup2, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName2, nil)
 			Expect(err).To(BeNil())
 
 			// Add node to main group first
@@ -562,9 +562,9 @@ var _ = Describe("ShadowNode", func() {
 			Expect(err).To(BeNil())
 
 			// Create two subgroups
-			subGroup, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName)
+			subGroup, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName, nil)
 			Expect(err).To(BeNil())
-			subGroup2, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName2)
+			subGroup2, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName2, nil)
 			Expect(err).To(BeNil())
 
 			// Add node to main group
@@ -687,9 +687,9 @@ var _ = Describe("ShadowNode", func() {
 			Expect(err).To(BeNil())
 
 			// Create two subgroups
-			subGroup, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, "subGroup 1")
+			subGroup, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, "subGroup 1", nil)
 			Expect(err).To(BeNil())
-			subGroup2, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, "subGroup 2")
+			subGroup2, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, "subGroup 2", nil)
 			Expect(err).To(BeNil())
 
 			// Add node to one subgroup
@@ -733,7 +733,7 @@ var _ = Describe("ShadowNode", func() {
 			Expect(err).To(BeNil())
 
 			// Create a subgroup
-			subGroup, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName)
+			subGroup, err := group.CreateSubGroup(rmng_context, mainGroup.GroupID, subGroupName, nil)
 			Expect(err).To(BeNil())
 
 			// Now add node to subgroup

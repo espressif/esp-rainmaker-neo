@@ -938,9 +938,9 @@ var _ = Describe("Notifications Handler", func() {
 				subGroupUserARN := "arn:aws:sns:us-east-1:123456789012:endpoint/APNS_SANDBOX/ios-app/subgroup-user-token"
 				Expect(user_integration_db.NewUserDB(subGroupUserCtx).RegisterClient(user_integration_db.UserIntegrationEntry{IntegrationID: "APNS_ios_subgroup-user-token", EndpointID: subGroupUserARN, SNSEndpointARN: subGroupUserARN})).To(Succeed())
 
-				sharedSubGroup, err := group.CreateSubGroup(ownerCtx, groupID, "Shared")
+				sharedSubGroup, err := group.CreateSubGroup(ownerCtx, groupID, "Shared", nil)
 				Expect(err).To(BeNil())
-				otherSubGroup, err := group.CreateSubGroup(ownerCtx, groupID, "Other")
+				otherSubGroup, err := group.CreateSubGroup(ownerCtx, groupID, "Other", nil)
 				Expect(err).To(BeNil())
 				requestID, err := group.ShareSubGroupWithTarget(ownerCtx, groupID, sharedSubGroup.SubGroupID, group.ShareTarget{UserID: "subgroup-user"}, auth.UserInfo{})
 				Expect(err).To(BeNil())

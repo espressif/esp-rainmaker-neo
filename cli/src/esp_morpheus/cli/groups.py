@@ -8,7 +8,7 @@ import click
 
 from ..sdk.group import Group
 from . import output
-from .context import pass_user
+from .context import pass_user, split_csv
 
 GROUP_ID_LABEL = 'group_id'
 
@@ -59,13 +59,6 @@ def emit_group(group=None, **overrides):
     if matter:
         fields.update(matter_fields(matter))
     output.emit_kv(None, fields, min_width=GROUP_LABEL_WIDTH)
-
-
-def split_csv(ctx, param, value):
-    """A comma-separated option value as a list, ignoring empty entries."""
-    if not value:
-        return []
-    return [item.strip() for item in value.split(',') if item.strip()]
 
 
 @click.group('group')
@@ -180,12 +173,11 @@ def share(user, group_id, access_type, username):
 def users(user, group_id, subgroup_id):
     """List GROUP_ID's users and their access."""
     api = Group(user)
+    scope = _describe_scope(group_id, subgroup_id)
     if subgroup_id:
         response = api.list_subgroup_users_raw(group_id, subgroup_id)
-        scope = f"subgroup {subgroup_id} of group {group_id}"
     else:
         response = api.list_group_users_raw(group_id)
-        scope = f"group {group_id}"
     if response.status_code != 200:
         output.fail_response(f"list users of {scope}", response)
     entries = response.json().get('users') or []
@@ -202,11 +194,71 @@ def users(user, group_id, subgroup_id):
                       title=f"Users of {scope}")
 
 
+# --- custom data ------------------------------------------------------------
+
+def _describe_scope(group_id, subgroup_id):
+    return f"subgroup {subgroup_id} of group {group_id}" if subgroup_id else f"group {group_id}"
+
+
+def _add_custom_data_commands(parent, entity):
+    """Add `custom-data get | update | clear` under PARENT for ENTITY, 'group' or 'subgroup': a subgroup's commands also take SUBGROUP_ID."""
+    @parent.group('custom-data')
+    def custom_data():
+        """Read and write custom data."""
+
+    def add_entity_id_arguments(command):
+        if entity == 'subgroup':
+            command = click.argument('subgroup_id')(command)
+        return click.argument('group_id')(command)
+
+    @custom_data.command('get')
+    @add_entity_id_arguments
+    @click.option('--keys', callback=split_csv, help='Only these comma-separated keys.')
+    @pass_user
+    def custom_data_get(user, group_id, keys, subgroup_id=None):
+        """Show the custom data this user may read."""
+        response = Group(user).get_custom_data(group_id, subgroup_id, keys)
+        if response.status_code != 200:
+            output.fail_response(f"read custom data of {_describe_scope(group_id, subgroup_id)}", response)
+        output.emit_json(response.json())
+
+    @custom_data.command('update')
+    @add_entity_id_arguments
+    @click.argument('data', nargs=-1)
+    @click.option('--file', 'file_path', type=click.Path(exists=True, dir_okay=False),
+                  help='Read the custom data patch from a file; data/examples/custom_data.example.json in this package shows the format.')
+    @pass_user
+    def custom_data_update(user, group_id, data, file_path, subgroup_id=None):
+        """Write the keys DATA names, a JSON object of keys: {"theme": {"v": "dark"}, "old": null}."""
+        patch = output.parse_custom_data_patch(data, file_path)
+        response = Group(user).patch_custom_data(group_id, patch, subgroup_id)
+        if response.status_code != 200:
+            output.fail_response(f"write custom data of {_describe_scope(group_id, subgroup_id)}", response)
+        output.ok(f"Wrote {len(patch)} key(s) on {_describe_scope(group_id, subgroup_id)}")
+        output.emit_json(response.json())
+
+    @custom_data.command('clear')
+    @add_entity_id_arguments
+    @pass_user
+    def custom_data_clear(user, group_id, subgroup_id=None):
+        """Remove every key but the product's `_` keys (primary only)."""
+        response = Group(user).clear_custom_data(group_id, subgroup_id)
+        if response.status_code != 204:
+            output.fail_response(f"clear custom data of {_describe_scope(group_id, subgroup_id)}", response)
+        output.ok(f"Cleared custom data of {_describe_scope(group_id, subgroup_id)}")
+
+
+_add_custom_data_commands(group_cmd, 'group')
+
+
 # --- subgroups --------------------------------------------------------------
 
 @group_cmd.group('subgroup')
 def subgroup():
     """Create and manage subgroups."""
+
+
+_add_custom_data_commands(subgroup, 'subgroup')
 
 
 @subgroup.command('create')

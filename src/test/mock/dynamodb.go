@@ -1129,8 +1129,23 @@ func incorrectOperandTypeError() error {
 	return &smithy.GenericAPIError{Code: "ValidationException", Message: "An operand in the update expression has an incorrect data type"}
 }
 
+// maxExpressionBytes is DynamoDB's cap on any one expression string: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html#limits-expression-parameters
+const maxExpressionBytes = 4096
+
+func checkExpressionSize(expressions ...*string) error {
+	for _, expression := range expressions {
+		if expression != nil && len(*expression) > maxExpressionBytes {
+			return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("expression of %d bytes is over the 4 KB limit", len(*expression))}
+		}
+	}
+	return nil
+}
+
 func (m *DynamoDBMock) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	output := &dynamodb.UpdateItemOutput{}
+	if err := checkExpressionSize(input.UpdateExpression, input.ConditionExpression); err != nil {
+		return nil, err
+	}
 	// Extract the table name and item ID from the input
 	tableName, pkey, skey, err := m.GetKeys(input)
 	if err != nil {

@@ -243,6 +243,14 @@ func ParsePageSize(params map[string]string, defaultPageSize ...int64) int64 {
 	return fallback
 }
 
+// ParseQueryList splits a comma-separated query parameter: "a,b" -> ["a", "b"]; an absent or empty one -> nil.
+func ParseQueryList(params map[string]string, name string) []string {
+	if params[name] == "" {
+		return nil
+	}
+	return strings.Split(params[name], ",")
+}
+
 // RedactForLog returns a copy of the request safe to log: the Authorization
 // header (single- and multi-value forms, case-insensitive) is replaced with a
 // placeholder so bearer tokens never land in the logs. The request is taken by

@@ -46,11 +46,11 @@ var _ = Describe("GetUserGroupSubgroupAccessWithData", func() {
 		Expect(err).To(BeNil())
 		parentID = parentGroup.GroupID
 
-		sharedSubGroup, err := group.CreateSubGroup(ownerCtx, parentID, "Shared")
+		sharedSubGroup, err := group.CreateSubGroup(ownerCtx, parentID, "Shared", nil)
 		Expect(err).To(BeNil())
 		sharedSub = sharedSubGroup.SubGroupID
 
-		otherSubGroup, err := group.CreateSubGroup(ownerCtx, parentID, "Other")
+		otherSubGroup, err := group.CreateSubGroup(ownerCtx, parentID, "Other", nil)
 		Expect(err).To(BeNil())
 		otherSub = otherSubGroup.SubGroupID
 

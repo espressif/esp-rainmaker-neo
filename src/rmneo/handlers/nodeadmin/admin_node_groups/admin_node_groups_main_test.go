@@ -87,9 +87,9 @@ var _ = Describe("Admin Node Groups Main", func() {
 
 		It("should return group info with subgroups for a node in subgroups", func() {
 			nodeID := "test-node-2"
-			subGroup1, err := group.CreateSubGroup(adminContext, testGroup.GroupID, "Sub Group 1")
+			subGroup1, err := group.CreateSubGroup(adminContext, testGroup.GroupID, "Sub Group 1", nil)
 			Expect(err).To(BeNil())
-			subGroup2, err := group.CreateSubGroup(adminContext, testGroup.GroupID, "Sub Group 2")
+			subGroup2, err := group.CreateSubGroup(adminContext, testGroup.GroupID, "Sub Group 2", nil)
 			Expect(err).To(BeNil())
 
 			// Manually add node to group with subgroups via direct DB mock

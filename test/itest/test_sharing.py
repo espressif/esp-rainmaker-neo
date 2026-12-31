@@ -78,6 +78,27 @@ def test_subgroup_sharing_access(shared_subgroup, subtests):
             assert shared_group['access_type'] == 'subgroup', f"Expected 'subgroup' for subgroup-shared user, got '{shared_group.get('access_type')}'"
             assert any(subgroup['subgroup_id'] == data['subgroup_id'] for subgroup in shared_group.get('subgroups', [])), "Shared subgroup not found in test_user2's groups"
 
+            # A subgroup-only member reads its subgroup's custom data, never the group's, and writes only keys whose rw names sub.
+            response = user2_group_api.get_custom_data(data['group_id'], subgroup_id=data['subgroup_id'])
+            assert response.status_code == 200, response.text
+            assert set(response.json()) == {"timer", "scene"}
+            assert user2_group_api.get_custom_data(data['group_id']).status_code == 404
+            assert user2_group_api.patch_custom_data(data['group_id'], {"timer": {"v": 120}}, subgroup_id=data['subgroup_id']).status_code == 200
+            response = user2_group_api.patch_custom_data(data['group_id'], {"scene": {"v": "party"}}, subgroup_id=data['subgroup_id'])
+            assert response.status_code == 403, response.text
+            response = user2_group_api.patch_custom_data(data['group_id'], {"timer": {"v": 120, "p": {"r": ["sub"]}}}, subgroup_id=data['subgroup_id'])
+            assert response.status_code == 403, response.text
+
+            # Embedded in the group listing, the member gets its subgroup's keys and none of the group's.
+            listed = user2_group_api.list_groups(include_custom_data=True)
+            listed_group = next(group for group in listed['groups'] if group['group_id'] == data['group_id'])
+            assert not listed_group.get("custom_data"), f"a subgroup-only member must not see the group's keys: {listed_group.get('custom_data')}"
+            listed_subgroup = next(subgroup for subgroup in listed_group['subgroups'] if subgroup['subgroup_id'] == data['subgroup_id'])
+            assert set(listed_subgroup["custom_data"]) == {"timer", "scene"}
+        if stage == "subgroup_unshare":
+            # Unshared, the member reaches the subgroup's custom data no more.
+            assert user2_group_api.get_custom_data(data['group_id'], subgroup_id=data['subgroup_id']).status_code == 404
+
     run_shared_subgroup_stages(shared_subgroup, subtests, body)
 
 def test_share_group_with_secondary_access(test_user1, test_user2, test_user3):
@@ -86,7 +107,7 @@ def test_share_group_with_secondary_access(test_user1, test_user2, test_user3):
     user1_group_api = Group(test_user1)
     user2_group_api = Group(test_user2)
     user3_group_api = Group(test_user3)
-    group_id = user1_group_api.create_group(group_name)
+    group_id = user1_group_api.create_group(group_name, custom_data={"scene": {"v": "movie", "p": {"rw": ["sec"]}}})
     assert group_id is not None, "Failed to create group"
 
     # Share the group with test_user2 with secondary access
@@ -94,6 +115,12 @@ def test_share_group_with_secondary_access(test_user1, test_user2, test_user3):
 
     assert_sharing_request_has_primary_user_info(test_user2, group_id)
     accept_sharing_request_for(test_user2, group_id, "")
+
+    # A secondary edits custom data its rw allows, but never changes perms or clears.
+    assert user2_group_api.patch_custom_data(group_id, {"scene": {"v": "dinner"}}).status_code == 200
+    response = user2_group_api.patch_custom_data(group_id, {"scene": {"v": "dinner", "p": {"rw": []}}})
+    assert response.status_code == 403, response.text
+    assert user2_group_api.clear_custom_data(group_id).status_code == 403
 
     # Attempt to share the group from test_user2 to test_user3 (should fail)
     with pytest.raises(AssertionError, match="Expected 201, but got"):
@@ -103,6 +130,11 @@ def test_share_group_with_secondary_access(test_user1, test_user2, test_user3):
     user1_group_api.share_group(group_id, test_user2.username, "primary")
     assert_sharing_request_has_primary_user_info(test_user2, group_id)
     accept_sharing_request_for(test_user2, group_id, "")
+
+    # Promoted, the same user now changes perms: access is read from the membership on every request.
+    response = user2_group_api.patch_custom_data(group_id, {"scene": {"v": "dinner", "p": {"rw": []}}})
+    assert response.status_code == 200, response.text
+    assert response.json()["scene"]["p"]["rw"] == ["prim"]
 
     # Now test_user2 should be able to share the group with test_user3
     user2_group_api.share_group(group_id, test_user3.username, "secondary")
@@ -121,6 +153,16 @@ def test_share_group_with_secondary_access(test_user1, test_user2, test_user3):
     user2_group = next((g for g in groups['groups'] if g['group_id'] == group_id), None)
     assert user2_group is not None, "Shared group not found in test_user2's groups"
     assert user2_group['access_type'] == 'primary', f"Expected 'primary' after upgrade, got '{user2_group.get('access_type')}'"
+
+    # Demoted again, by unsharing and sharing as secondary: perms changes are refused and nothing is written.
+    user1_group_api.unshare_group(group_id, test_user2.user_id)
+    user1_group_api.share_group(group_id, test_user2.username, "secondary")
+    accept_sharing_request_for(test_user2, group_id, "")
+    response = user2_group_api.patch_custom_data(group_id, {"scene": {"v": "dinner", "p": {"rw": ["sec"]}}})
+    assert response.status_code == 403, response.text
+    response = user2_group_api.patch_custom_data(group_id, {"scene": {"v": "lunch"}})
+    assert response.status_code == 403, response.text
+    assert user1_group_api.get_custom_data(group_id).json()["scene"] == {"v": "dinner", "p": {"r": ["prim", "sec"], "rw": ["prim"]}}
     user1_group_api.delete_group(group_id)
 
 def _drain_connection_queue(user):

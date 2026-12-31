@@ -957,7 +957,7 @@ var _ = Describe("AutomationService", func() {
 		})
 
 		It("subgroup access: subgroup share denies all automation ops (read+write)", func() {
-			createdSubgroup, err := group.CreateSubGroup(ownerCtx, sharedGroup, "Test Subgroup")
+			createdSubgroup, err := group.CreateSubGroup(ownerCtx, sharedGroup, "Test Subgroup", nil)
 			Expect(err).To(BeNil())
 			Expect(createdSubgroup).ToNot(BeNil())
 			subgroupID := createdSubgroup.SubGroupID
@@ -1024,9 +1024,9 @@ var _ = Describe("AutomationService", func() {
 			inScopeNodeID := "node-in-subgroup"
 			outOfScopeNodeID := "node-other-subgroup"
 
-			subgroupVisible, err := group.CreateSubGroup(ownerCtx, sharedGroup, "Visible Subgroup")
+			subgroupVisible, err := group.CreateSubGroup(ownerCtx, sharedGroup, "Visible Subgroup", nil)
 			Expect(err).To(BeNil())
-			subgroupHidden, err := group.CreateSubGroup(ownerCtx, sharedGroup, "Hidden Subgroup")
+			subgroupHidden, err := group.CreateSubGroup(ownerCtx, sharedGroup, "Hidden Subgroup", nil)
 			Expect(err).To(BeNil())
 
 			test_utils.ManuallyAddNodeToGroup(context.Background(), sharedGroup, inScopeNodeID)

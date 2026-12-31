@@ -3879,6 +3879,162 @@ var _ = AfterSuite(func() {
 	}
 })
 
+// customDataCallInput is one call to a custom-data route, sent as callerID or, when that is empty, as identity; subGroupID "" is the group route.
+type customDataCallInput struct {
+	method, resource, groupID, subGroupID, callerID, body string
+	identity                                              events.APIGatewayRequestIdentity
+	query                                                 map[string]string
+}
+
+func customDataCall(request customDataCallInput) events.APIGatewayProxyResponse {
+	identity := request.identity
+	if request.callerID != "" {
+		identity = events.APIGatewayRequestIdentity{CognitoIdentityID: request.callerID, CognitoAuthenticationProvider: test_utils.OIDCAuthProvider(request.callerID)}
+	}
+	path := "/v1/groups/" + request.groupID
+	params := map[string]string{"groupId": request.groupID}
+	if request.subGroupID != "" {
+		path += "/subgroups/" + request.subGroupID
+		params["subGroupId"] = request.subGroupID
+	}
+	response, err := handleRequest(context.Background(), events.APIGatewayProxyRequest{
+		HTTPMethod:            request.method,
+		Resource:              request.resource,
+		Path:                  path,
+		Body:                  request.body,
+		PathParameters:        params,
+		QueryStringParameters: request.query,
+		RequestContext:        events.APIGatewayProxyRequestContext{Identity: identity},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	return response
+}
+
+var _ = Describe("Custom data routes", func() {
+	const (
+		ownerID     = "cd-route-owner"
+		secondaryID = "cd-route-secondary"
+		strangerID  = "cd-route-stranger"
+		groupRoute  = "/v1/groups/{groupId}/custom-data"
+		subRoute    = "/v1/groups/{groupId}/subgroups/{subGroupId}/custom-data"
+	)
+	var groupID, subGroupID string
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		for _, id := range []string{ownerID, secondaryID, strangerID} {
+			test_utils.SetupTestUser(context.Background(), id, id+"@example.com")
+		}
+		groupID = CreateGroup(context.Background(), "Home", ownerID)
+		subGroupID = CreateSubgroup(context.Background(), groupID, "Kitchen", ownerID)
+		ShareGroupAndApprove(context.Background(), groupID, ownerID, secondaryID, utils.GroupSecondaryAccess)
+	})
+
+	DescribeTable("answers 404 to a device in the group, and writes nothing",
+		func(method, body string) {
+			Expect(customDataCall(customDataCallInput{method: "PATCH", resource: groupRoute, groupID: groupID, callerID: ownerID, body: `{"custom_data": {"theme": {"v": 1}}}`}).StatusCode).To(Equal(http.StatusOK))
+			test_utils.ManuallyAddNodeToGroup(context.Background(), groupID, "cd-route-node")
+			for _, route := range []struct{ resource, subGroupID string }{{groupRoute, ""}, {subRoute, subGroupID}} {
+				response := customDataCall(customDataCallInput{method: method, resource: route.resource, groupID: groupID, subGroupID: route.subGroupID, identity: test_utils.DeviceIdentity("cd-route-node"), body: body})
+				Expect(response.StatusCode).To(Equal(http.StatusNotFound), route.resource)
+			}
+			stored := customDataCall(customDataCallInput{method: "GET", resource: groupRoute, groupID: groupID, callerID: ownerID})
+			Expect(stored.Body).To(MatchJSON(`{"theme": {"v": 1, "p": {"r": ["prim", "sec"], "rw": ["prim"]}}}`))
+		},
+		Entry("GET", "GET", ""),
+		Entry("PATCH", "PATCH", `{"custom_data": {"theme": {"v": 2}}}`),
+		Entry("DELETE", "DELETE", ""),
+	)
+
+	It("writes and reads back the readable entity custom data, with no wrapper", func() {
+		patch := customDataCall(customDataCallInput{method: "PATCH", resource: groupRoute, groupID: groupID, callerID: secondaryID, body: `{"custom_data": {"theme": {"v": {"dark": true}}}}`})
+		Expect(patch.StatusCode).To(Equal(http.StatusOK))
+		Expect(patch.Body).To(MatchJSON(`{"theme": {"v": {"dark": true}, "p": {"r": ["prim", "sec"], "rw": ["prim", "sec"]}}}`))
+		get := customDataCall(customDataCallInput{method: "GET", resource: groupRoute, groupID: groupID, callerID: ownerID, query: map[string]string{"keys": "theme,missing"}})
+		Expect(get.StatusCode).To(Equal(http.StatusOK))
+		Expect(get.Body).To(MatchJSON(patch.Body))
+	})
+
+	It("serves the subgroup route on the subgroup's own data", func() {
+		Expect(customDataCall(customDataCallInput{method: "PATCH", resource: subRoute, groupID: groupID, subGroupID: subGroupID, callerID: ownerID, body: `{"custom_data": {"timer": {"v": 300}}}`}).StatusCode).To(Equal(http.StatusOK))
+		Expect(customDataCall(customDataCallInput{method: "GET", resource: groupRoute, groupID: groupID, callerID: ownerID}).Body).To(MatchJSON(`{}`))
+		Expect(customDataCall(customDataCallInput{method: "GET", resource: subRoute, groupID: groupID, subGroupID: subGroupID, callerID: ownerID}).Body).To(ContainSubstring(`"timer"`))
+	})
+
+	DescribeTable("refuses a bad request",
+		func(method, callerID, body string, status int, messagePart string) {
+			response := customDataCall(customDataCallInput{method: method, resource: groupRoute, groupID: groupID, callerID: callerID, body: body})
+			Expect(response.StatusCode).To(Equal(status))
+			Expect(response.Body).To(ContainSubstring(messagePart))
+		},
+		Entry("an unknown field", "PATCH", ownerID, `{"custom_data": {"k": {"v": 1, "x": 2}}}`, http.StatusBadRequest, "Invalid request body"),
+		Entry("a body over 64 KB", "PATCH", ownerID, `{"custom_data": {"k": {"v": "`+strings.Repeat("x", 64*1024)+`"}}}`, http.StatusRequestEntityTooLarge, "64 KB"),
+		Entry("a non-member", "GET", strangerID, "", http.StatusNotFound, "Group not found or not accessible"),
+		Entry("a clear by a secondary", "DELETE", secondaryID, "", http.StatusForbidden, "primary"),
+	)
+
+	DescribeTable("refuses a custom_data that is not an object, writing nothing",
+		func(body string) {
+			Expect(customDataCall(customDataCallInput{method: "PATCH", resource: groupRoute, groupID: groupID, callerID: ownerID, body: body}).StatusCode).To(Equal(http.StatusBadRequest))
+			Expect(customDataCall(customDataCallInput{method: "GET", resource: groupRoute, groupID: groupID, callerID: ownerID}).Body).To(MatchJSON(`{}`))
+		},
+		Entry("a number", `{"custom_data": 5}`),
+		Entry("an array", `{"custom_data": [1]}`),
+		Entry("a string", `{"custom_data": "x"}`),
+		Entry("null", `{"custom_data": null}`),
+	)
+
+	It("clears with 204 for the primary", func() {
+		customDataCall(customDataCallInput{method: "PATCH", resource: groupRoute, groupID: groupID, callerID: ownerID, body: `{"custom_data": {"k": {"v": 1}}}`})
+		Expect(customDataCall(customDataCallInput{method: "DELETE", resource: groupRoute, groupID: groupID, callerID: ownerID}).StatusCode).To(Equal(http.StatusNoContent))
+		Expect(customDataCall(customDataCallInput{method: "GET", resource: groupRoute, groupID: groupID, callerID: ownerID}).Body).To(MatchJSON(`{}`))
+	})
+
+	It("embeds custom data in group reads only when include asks for it", func() {
+		customDataCall(customDataCallInput{method: "PATCH", resource: groupRoute, groupID: groupID, callerID: ownerID, body: `{"custom_data": {"theme": {"v": 1}}}`})
+		customDataCall(customDataCallInput{method: "PATCH", resource: subRoute, groupID: groupID, subGroupID: subGroupID, callerID: ownerID, body: `{"custom_data": {"timer": {"v": 2}}}`})
+		get := func(query map[string]string) GroupInfo {
+			response, err := handleRequest(context.Background(), events.APIGatewayProxyRequest{
+				HTTPMethod: "GET", Resource: "/v1/groups/{groupId}", Path: "/v1/groups/" + groupID,
+				PathParameters: map[string]string{"groupId": groupID}, QueryStringParameters: query,
+				RequestContext: events.APIGatewayProxyRequestContext{Identity: events.APIGatewayRequestIdentity{
+					CognitoIdentityID: secondaryID, CognitoAuthenticationProvider: "https://issuer.example:" + secondaryID,
+				}},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(response.StatusCode).To(Equal(http.StatusOK))
+			var info GroupInfo
+			Expect(json.Unmarshal([]byte(response.Body), &info)).To(Succeed())
+			return info
+		}
+		plain := get(nil)
+		Expect(plain.CustomData).To(BeNil())
+		included := get(map[string]string{"include": "custom_data"})
+		Expect(included.CustomData).To(HaveKey("theme"))
+		Expect(included.Subgroups).To(HaveLen(1))
+		Expect(included.Subgroups[0].CustomData).To(HaveKey("timer"))
+	})
+
+	It("creates a group with custom data, and creates no group when its custom data is refused", func() {
+		create := func(body string) events.APIGatewayProxyResponse {
+			response, err := handlePostGroup(context.Background(), events.APIGatewayProxyRequest{
+				HTTPMethod: "POST", Resource: "/v1/groups", Body: body,
+				RequestContext: events.APIGatewayProxyRequestContext{Identity: events.APIGatewayRequestIdentity{
+					CognitoIdentityID: ownerID, CognitoAuthenticationProvider: "https://issuer.example:" + ownerID,
+				}},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			return response
+		}
+		Expect(create(`{"group_name": "Office", "custom_data": {"theme": {"v": 1}}}`).StatusCode).To(Equal(http.StatusCreated))
+		refused := create(`{"group_name": "Shed", "custom_data": {"_product": {"v": 1}}}`)
+		Expect(refused.StatusCode).To(Equal(http.StatusBadRequest))
+		Expect(refused.Body).To(ContainSubstring("reserved"))
+		Expect(refused.Body).NotTo(ContainSubstring("was created"))
+		Expect(ListGroups(context.Background(), ownerID).Groups).To(HaveLen(2))
+	})
+})
+
 func TestGroup(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Group API Suite")

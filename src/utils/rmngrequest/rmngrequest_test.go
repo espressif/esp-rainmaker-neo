@@ -153,6 +153,17 @@ var _ = Describe("ParsePageSize", func() {
 	})
 })
 
+var _ = Describe("ParseQueryList", func() {
+	It("splits a comma-separated parameter", func() {
+		Expect(ParseQueryList(map[string]string{"keys": "a,b"}, "keys")).To(Equal([]string{"a", "b"}))
+	})
+
+	It("returns nil for an absent or empty parameter", func() {
+		Expect(ParseQueryList(map[string]string{}, "keys")).To(BeNil())
+		Expect(ParseQueryList(map[string]string{"keys": ""}, "keys")).To(BeNil())
+	})
+})
+
 var _ = Describe("RedactForLog", func() {
 	It("should redact the Authorization header", func() {
 		request := events.APIGatewayProxyRequest{
