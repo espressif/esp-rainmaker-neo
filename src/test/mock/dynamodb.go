@@ -161,6 +161,8 @@ type DynamoDBMock struct {
 	// If the table has a sort key, then the structure is like this:
 	items_pskey map[string]*orderedmap.OrderedMap
 	PutItemErr  error
+	// PutItemErrFn, when set, fails only the PutItem calls it returns an error for.
+	PutItemErrFn func(*dynamodb.PutItemInput) error
 	// MaxPageItems caps how many items one Query returns, standing in for the service's 1 MB
 	// page cap so tests can exercise a multi-page read. Zero (the default) means unlimited.
 	MaxPageItems int
@@ -629,6 +631,11 @@ func (m *DynamoDBMock) PutItem(ctx context.Context, params *dynamodb.PutItemInpu
 
 	if m.PutItemErr != nil {
 		return nil, m.PutItemErr
+	}
+	if m.PutItemErrFn != nil {
+		if err := m.PutItemErrFn(params); err != nil {
+			return nil, err
+		}
 	}
 
 	if params.ConditionExpression != nil {

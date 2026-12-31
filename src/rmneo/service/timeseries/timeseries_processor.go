@@ -16,6 +16,7 @@ This processor handles:
 package timeseries
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -28,6 +29,9 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
+
+// ErrUnaggregatableValue marks a sample whose value can never be folded into aggregates, so retrying it cannot succeed.
+var ErrUnaggregatableValue = errors.New("value cannot be aggregated")
 
 // WindowAggregatesProcessor handles aggregation calculations (business logic)
 type WindowAggregatesProcessor struct {
@@ -333,14 +337,14 @@ func (p *TimeseriesProcessor) ConvertValueToFloat64(value interface{}) (float64,
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			return f, nil
 		}
-		return 0, fmt.Errorf("cannot convert string '%s' to float64", v)
+		return 0, fmt.Errorf("%w: cannot convert string '%s' to float64", ErrUnaggregatableValue, v)
 	case bool:
 		if v {
 			return 1.0, nil
 		}
 		return 0.0, nil
 	default:
-		return 0, fmt.Errorf("unsupported value type: %T", value)
+		return 0, fmt.Errorf("%w: unsupported value type: %T", ErrUnaggregatableValue, value)
 	}
 }
 

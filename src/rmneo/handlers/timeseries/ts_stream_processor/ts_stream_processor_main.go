@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"time"
@@ -38,6 +39,7 @@ type ProcessingMetrics struct {
 	AggregationTimeMs int64  `json:"aggregation_time_ms"`
 	BatchSize         int    `json:"batch_size,omitempty"`
 	BatchTimeMs       int64  `json:"batch_time_ms,omitempty"`
+	FailedRecords     int    `json:"failed_records,omitempty"`
 	EventType         string `json:"event_type"`
 }
 
@@ -85,13 +87,18 @@ func (p *TSStreamProcessor) ProcessRecord(record events.DynamoDBEventRecord) err
 	conversionStart := time.Now()
 	rawEntry, err := p.timeseriesDB.UnMarshalToTimeseriesEntry(newImage)
 	if err != nil {
-		return rmerror.NewRMError(err, "failed to convert DynamoDB record to timeseries entry")
+		p.logSkippedRecord(record, rmerror.NewRMError(err, "failed to convert DynamoDB record to timeseries entry"))
+		return nil
 	}
 	metrics.ConversionTimeMs = time.Since(conversionStart).Milliseconds()
 
 	// Process all window aggregations using the processor
 	aggregationStart := time.Now()
 	if err := p.processor.ProcessTimeseriesEntry(rawEntry); err != nil {
+		if errors.Is(err, timeseries.ErrUnaggregatableValue) {
+			p.logSkippedRecord(record, err)
+			return nil
+		}
 		return rmerror.NewRMError(err, "failed to process window aggregations")
 	}
 	metrics.AggregationTimeMs = time.Since(aggregationStart).Milliseconds()
@@ -99,22 +106,39 @@ func (p *TSStreamProcessor) ProcessRecord(record events.DynamoDBEventRecord) err
 	return nil
 }
 
-func (p *TSStreamProcessor) ProcessRecords(records []events.DynamoDBEventRecord) error {
+// logSkippedRecord records a sample that retrying can never aggregate; the raw table still holds it.
+func (p *TSStreamProcessor) logSkippedRecord(record events.DynamoDBEventRecord, err error) {
+	nodeKeyDt, ts := seriesAndTimestamp(record)
+	rlog.Warn(p.rmngCtx).Err(err).Str("node_key_dt", nodeKeyDt).Int64("ts", ts).Str("event_id", record.EventID).Msg("Skipping timeseries record that cannot be aggregated")
+}
+
+// ProcessRecords folds a batch in and returns the records Lambda must redeliver. A failure also holds back the rest of its series in this batch: folding a later sample would mark the failed one stale on redelivery.
+func (p *TSStreamProcessor) ProcessRecords(records []events.DynamoDBEventRecord) events.DynamoDBEventResponse {
 	batchStartTime := time.Now()
 	metrics := ProcessingMetrics{
 		BatchSize: len(records),
 	}
+	var failures []events.DynamoDBBatchItemFailure
 	defer func() {
 		metrics.BatchTimeMs = time.Since(batchStartTime).Milliseconds()
+		metrics.FailedRecords = len(failures)
 		p.logMetrics(metrics)
 	}()
 
+	failedSeries := make(map[string]bool)
 	for _, record := range sortBySeriesAndTimestamp(records) {
-		if err := p.ProcessRecord(record); err != nil {
-			return err
+		nodeKeyDt, ts := seriesAndTimestamp(record)
+		if !failedSeries[nodeKeyDt] {
+			err := p.ProcessRecord(record)
+			if err == nil {
+				continue
+			}
+			rlog.Error(p.rmngCtx).Err(err).Str("node_key_dt", nodeKeyDt).Int64("ts", ts).Str("sequence_number", record.Change.SequenceNumber).Msg("Failed to process timeseries record; reporting it for redelivery")
+			failedSeries[nodeKeyDt] = true
 		}
+		failures = append(failures, events.DynamoDBBatchItemFailure{ItemIdentifier: record.Change.SequenceNumber})
 	}
-	return nil
+	return events.DynamoDBEventResponse{BatchItemFailures: failures}
 }
 
 // sortBySeriesAndTimestamp returns a copy of the batch ordered by node_key_dt, then ts, so each parameter's samples are folded in chronologically: [a@3, b@1, a@1] -> [a@1, a@3, b@1]. A record without a readable node_key_dt or ts sorts first and ProcessRecord handles it as before.
@@ -141,9 +165,9 @@ func seriesAndTimestamp(record events.DynamoDBEventRecord) (string, int64) {
 	return key, ts
 }
 
-func HandleRequest(ctx context.Context, event events.DynamoDBEvent) error {
-	processor := NewTSStreamProcessor()
-	return processor.ProcessRecords(event.Records)
+// HandleRequest returns a partial-batch response, which the event-source mapping honours because it enables report_batch_item_failures.
+func HandleRequest(ctx context.Context, event events.DynamoDBEvent) (events.DynamoDBEventResponse, error) {
+	return NewTSStreamProcessor().ProcessRecords(event.Records), nil
 }
 
 func main() {

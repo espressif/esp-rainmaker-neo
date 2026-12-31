@@ -13,7 +13,12 @@ from aws_cdk import (
 )
 from constructs import Construct
 
-from app_common import CommonResources, create_base_lambda_role, create_lambda_function
+from app_common import (
+    CommonResources,
+    create_base_lambda_role,
+    create_lambda_function,
+    create_sqs_dlq,
+)
 from arn_utils import get_table_arn
 from src.rmneo.stacks.base_res_constants import SSM_PARAMETERS, TABLE_NAMES
 
@@ -86,6 +91,11 @@ class TimeseriesStreamProcessorCore(Construct):
             table_stream_arn=raw_ts_data_table_stream_arn
         )
 
+        # Records a batch dropped after its last retry: shard and sequence range only; the samples stay in the raw table.
+        self.ts_stream_processor_dlq = create_sqs_dlq(
+            self, "TsStreamProcessorDLQ", queue_name="ts-stream-processor-dlq",
+        )
+
         # Add the DynamoDB stream as an event source for the Lambda function
         stream_event_source = lambda_event_sources.DynamoEventSource(
             table=raw_ts_data_table,
@@ -95,6 +105,7 @@ class TimeseriesStreamProcessorCore(Construct):
             retry_attempts=3,  # Retry failed records 3 times
             parallelization_factor=1,  # Keep it simple with no parallelization for now
             report_batch_item_failures=True,  # Enable partial batch failure reporting
+            on_failure=lambda_event_sources.SqsDlq(self.ts_stream_processor_dlq),
             filters=[
                 lambda_.FilterCriteria.filter({
                     "eventName": lambda_.FilterRule.is_equal("INSERT")

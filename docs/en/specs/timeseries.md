@@ -85,7 +85,7 @@ node at one instant. As stored in the raw table it carries:
 
 `value` is coerced to a floating-point number for aggregation: numbers pass
 through, numeric strings are parsed, and booleans map to `1.0` / `0.0`. A
-value that cannot be coerced fails aggregation for that sample.
+value that cannot be coerced is skipped for aggregation (§3.4).
 
 ### 2.2 The partition key: `node_key_dt`
 
@@ -376,6 +376,18 @@ is the raw table's DynamoDB stream:
 - **Batching:** `batch_size = 25`, `max_batching_window = 5s`,
   `parallelization_factor = 1`, `starting_position = TRIM_HORIZON`.
 - **Resilience:** `retry_attempts = 3`, `report_batch_item_failures = true`.
+  The handler returns a partial-batch response: a record that fails with a
+  retryable error, such as a DynamoDB throttle, is reported by its sequence
+  number, and so are its parameter's later records in the batch. Holding
+  them back matters because folding a later sample would make the failed one
+  stale on redelivery. Lambda checkpoints at the lowest reported sequence
+  number and redelivers from there. Records already folded in are skipped as
+  stale (§3.5), so a redelivery never counts a sample twice.
+- **On-failure destination:** when a record is still failing after the last
+  retry, Lambda skips past it and sends the batch's shard ID and
+  sequence-number range to `ts-stream-processor-dlq` (14-day retention). The
+  message carries no samples; they stay in the raw table, and the range
+  shows which parameters' aggregates are missing data.
 - **Timeout:** 1 minute.
 
 The Lambda runs under a **system-actor** context, which bypasses the
@@ -392,6 +404,12 @@ the stale-sample check (§3.5). For each record it:
 2. Converts the DynamoDB stream image into a data point,
    validating that `node_id`, `ts`, `key`, and `value` are present.
 3. Hands it to the aggregation logic.
+
+A record that can never be aggregated is logged as a warning and treated as
+handled, so it neither fails the batch nor holds back the records after it.
+That covers a malformed stream image and a value that cannot be coerced to
+a number (e.g. `"warm"` on a `string` parameter). Retrying cannot fix
+either, and the raw table still holds the sample for `/raw` and `/latest`.
 
 A per-record and per-batch metrics line (conversion / aggregation / total
 milliseconds) is logged for observability.
@@ -647,15 +665,16 @@ start through the processor and the range query) is listed under Future work.
   - `dynamodb:GetItem` / `PutItem` / `UpdateItem` / `Query` on the processed
     table and its indexes;
   - `dynamodb:DescribeStream` / `GetRecords` / `GetShardIterator` /
-    `ListStreams` on the raw table's stream ARN.
+    `ListStreams` on the raw table's stream ARN;
+  - `sqs:SendMessage` on `ts-stream-processor-dlq`.
 - An event-source mapping wires the stream to the Lambda with the `INSERT`
-  filter, batch/window/retry settings, and `report_batch_item_failures`
-  from §3.4. (The event-source mapping has no physical name, so it can be
+  filter, batch/window/retry settings, `report_batch_item_failures`, and the
+  `ts-stream-processor-dlq` on-failure destination from §3.4. (The event-source mapping has no physical name, so it can be
   moved between stacks without a naming conflict.)
 
 Least privilege throughout: the batch ingest role can only consume its queue
 and write the raw table, and the processor role can only read the stream and
-read/write the processed table.
+read/write the processed table and record dropped batches.
 
 ### 5.3 Query path
 
