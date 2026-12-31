@@ -16,6 +16,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/parallel"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
@@ -284,8 +285,9 @@ func selectCandidates(index nodeIndex, filter DeviceFilter) ([]string, error) {
 				return nil, deviceNotFoundError(nodeID, filter.GroupID)
 			}
 		}
+		nodeIDs := collections.Unique(filter.NodeIDs)
 		// Sorted like the unfiltered list, since the page cursor is a position in this order.
-		nodeIDs := slices.Compact(slices.Sorted(slices.Values(filter.NodeIDs)))
+		slices.Sort(nodeIDs)
 		return withinSubgroup(nodeIDs, index, filter.SubgroupID), nil
 	}
 

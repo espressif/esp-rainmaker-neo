@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
@@ -172,7 +173,7 @@ func ListAttachedPolicies(ctx context.Context, principalArn string) ([]string, e
 
 // AttachPolicies attaches each named policy to certArn once, skipping repeats. Idempotent, so a retry after a partial attach completes it.
 func AttachPolicies(ctx context.Context, certArn string, names []string) error {
-	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
+	for _, name := range collections.Unique(names) {
 		if err := AttachPolicy(ctx, name, certArn); err != nil {
 			return err
 		}

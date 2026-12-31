@@ -75,16 +75,12 @@ func authorizedResources(client *clients.ClientResponse, requested []string) ([]
 		}
 		return []string{client.DefaultResource}, nil
 	}
-	resources := make([]string, 0, len(requested))
 	for _, r := range requested {
 		if !client.AllowsResource(r) {
 			return nil, ErrResourceNotAllowed
 		}
-		if !collections.Contains(resources, r) {
-			resources = append(resources, r)
-		}
 	}
-	return resources, nil
+	return collections.Unique(requested), nil
 }
 
 // SetTokenAudienceFromResource picks the one resource an access token is for (RFC 8707 s2.2): the one requested, else the only one authorized, else the client's default. Authorized [neo, account] with nothing requested and default neo -> neo.
