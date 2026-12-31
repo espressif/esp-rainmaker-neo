@@ -5,6 +5,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -23,6 +25,8 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 
 	"github.com/aws/aws-lambda-go/events"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -218,7 +222,7 @@ var _ = Describe("TSStreamProcessor", func() {
 		})
 
 		Context("when processing malformed events", func() {
-			It("2.7 should return error for malformed events", func() {
+			It("2.7 should skip malformed events without failing the batch", func() {
 				record := events.DynamoDBEventRecord{
 					EventName: "INSERT",
 					Change: events.DynamoDBStreamRecord{
@@ -230,12 +234,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				}
 
 				err := processor.ProcessRecord(record)
-				Expect(err).ToNot(BeNil())
-				// The error could be either conversion or processing failure
-				Expect(err.Error()).To(SatisfyAny(
-					ContainSubstring("failed to convert DynamoDB record to timeseries entry"),
-					ContainSubstring("failed to process window aggregations"),
-				))
+				Expect(err).To(BeNil())
 			})
 		})
 	})
@@ -438,6 +437,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				Expect(err).ToNot(BeNil())
 				Expect(result).To(Equal(0.0))
 				Expect(err.Error()).To(ContainSubstring("cannot convert string"))
+				Expect(err).To(MatchError(timeseries.ErrUnaggregatableValue))
 			})
 		})
 
@@ -464,6 +464,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				Expect(err).ToNot(BeNil())
 				Expect(result).To(Equal(0.0))
 				Expect(err.Error()).To(ContainSubstring("unsupported value type"))
+				Expect(err).To(MatchError(timeseries.ErrUnaggregatableValue))
 			})
 		})
 	})
@@ -2975,7 +2976,7 @@ var _ = Describe("TSStreamProcessor", func() {
 		})
 
 		Context("malformed DynamoDB data handling", func() {
-			It("12.1 should handle missing required fields gracefully", func() {
+			It("12.1 should skip a record missing required fields", func() {
 				// Test missing node_id
 				eventMissingNodeID := events.DynamoDBEventRecord{
 					EventName: "INSERT",
@@ -2989,10 +2990,10 @@ var _ = Describe("TSStreamProcessor", func() {
 				}
 
 				err := processor.ProcessRecord(eventMissingNodeID)
-				Expect(err).ToNot(BeNil())
+				Expect(err).To(BeNil())
 			})
 
-			It("12.2 should handle malformed timestamp values", func() {
+			It("12.2 should skip a record with a malformed timestamp", func() {
 				// Test non-numeric timestamp
 				eventInvalidTS := events.DynamoDBEventRecord{
 					EventName: "INSERT",
@@ -3008,10 +3009,10 @@ var _ = Describe("TSStreamProcessor", func() {
 				}
 
 				err := processor.ProcessRecord(eventInvalidTS)
-				Expect(err).ToNot(BeNil())
+				Expect(err).To(BeNil())
 			})
 
-			It("12.3 should handle malformed value fields", func() {
+			It("12.3 should skip a value that cannot be aggregated without creating aggregates", func() {
 				// Test non-convertible value
 				eventInvalidValue := events.DynamoDBEventRecord{
 					EventName: "INSERT",
@@ -3027,10 +3028,14 @@ var _ = Describe("TSStreamProcessor", func() {
 				}
 
 				err := processor.ProcessRecord(eventInvalidValue)
-				Expect(err).ToNot(BeNil())
+				Expect(err).To(BeNil())
+
+				entry, err := processed_ts_db.NewProcessedTsDB(processor.rmngCtx).GetCurrentEntry("test-node", "temperature", "float")
+				Expect(err).To(BeNil())
+				Expect(entry).To(BeNil())
 			})
 
-			It("12.4 should handle empty DynamoDB stream records", func() {
+			It("12.4 should skip empty DynamoDB stream records", func() {
 				// Test empty NewImage
 				eventEmptyImage := events.DynamoDBEventRecord{
 					EventName: "INSERT",
@@ -3040,7 +3045,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				}
 
 				err := processor.ProcessRecord(eventEmptyImage)
-				Expect(err).ToNot(BeNil())
+				Expect(err).To(BeNil())
 
 				// Test nil NewImage
 				eventNilImage := events.DynamoDBEventRecord{
@@ -3133,10 +3138,10 @@ var _ = Describe("TSStreamProcessor", func() {
 			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
 				streamRecord("meter", "energy", at(1), "10", true),
 				streamRecord("meter", "energy", at(3), "30", true),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
 				streamRecord("meter", "energy", at(2), "20", true),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 
 			entry, err := processedDB.GetCurrentEntry("meter", "energy", "float")
 			Expect(err).ToNot(HaveOccurred())
@@ -3152,10 +3157,10 @@ var _ = Describe("TSStreamProcessor", func() {
 			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
 				streamRecord("meter", "energy", at(1), "100", true),
 				streamRecord("meter", "energy", at(2), "120", true),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
 				streamRecord("meter", "energy", at(3), "5", true),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 
 			entry, err := processedDB.GetCurrentEntry("meter", "energy", "float")
 			Expect(err).ToNot(HaveOccurred())
@@ -3170,8 +3175,8 @@ var _ = Describe("TSStreamProcessor", func() {
 				streamRecord("sensor", "temperature", at(1), "24.0", false),
 				streamRecord("sensor", "temperature", at(2), "26.0", false),
 			}
-			Expect(processor.ProcessRecords(batch)).To(Succeed())
-			Expect(processor.ProcessRecords(batch)).To(Succeed())
+			Expect(processor.ProcessRecords(batch).BatchItemFailures).To(BeEmpty())
+			Expect(processor.ProcessRecords(batch).BatchItemFailures).To(BeEmpty())
 
 			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
 			Expect(err).ToNot(HaveOccurred())
@@ -3183,10 +3188,10 @@ var _ = Describe("TSStreamProcessor", func() {
 			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
 				streamRecord("sensor", "temperature", at(50), "24.0", false),
 				streamRecord("sensor", "temperature", at(62), "25.0", false),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
 				streamRecord("sensor", "temperature", at(58), "30.0", false),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 
 			archived, err := processedDB.GetWindowEntries("sensor", "temperature", "float", timewindow.WindowHourly, base, base.Add(2*time.Hour))
 			Expect(err).ToNot(HaveOccurred())
@@ -3214,13 +3219,13 @@ var _ = Describe("TSStreamProcessor", func() {
 				LastUpdateTime:   at(20).Unix(),
 			})).To(Succeed())
 
-			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("legacy", "temperature", at(10), "99.0", false)})).To(Succeed())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("legacy", "temperature", at(10), "99.0", false)}).BatchItemFailures).To(BeEmpty())
 			entry, err := processedDB.GetCurrentEntry("legacy", "temperature", "float")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(entry.HourlyAggregates.Count).To(Equal(int64(1)))
 			Expect(entry.LastUpdateTime).To(Equal(at(20).UnixMilli()))
 
-			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("legacy", "temperature", at(30), "26.0", false)})).To(Succeed())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("legacy", "temperature", at(30), "26.0", false)}).BatchItemFailures).To(BeEmpty())
 			entry, err = processedDB.GetCurrentEntry("legacy", "temperature", "float")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(entry.HourlyAggregates.Count).To(Equal(int64(2)))
@@ -3232,12 +3237,12 @@ var _ = Describe("TSStreamProcessor", func() {
 				streamRecord("shuffled", "energy", at(1), "10", true),
 				streamRecord("shuffled", "energy", at(3), "30", true),
 				streamRecord("shuffled", "energy", at(2), "20", true),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
 				streamRecord("ordered", "energy", at(1), "10", true),
 				streamRecord("ordered", "energy", at(2), "20", true),
 				streamRecord("ordered", "energy", at(3), "30", true),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 
 			shuffled, err := processedDB.GetCurrentEntry("shuffled", "energy", "float")
 			Expect(err).ToNot(HaveOccurred())
@@ -3255,7 +3260,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				streamRecord("sensor", "temperature", at(3), "26.0", false),
 				streamRecord("sensor", "humidity", at(1), "60.0", false),
 				streamRecord("sensor", "temperature", at(1), "24.0", false),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 
 			for key, want := range map[string][2]float64{"humidity": {60, 62}, "temperature": {24, 26}} {
 				entry, err := processedDB.GetCurrentEntry("sensor", key, "float")
@@ -3271,7 +3276,7 @@ var _ = Describe("TSStreamProcessor", func() {
 				streamRecord("sensor", "temperature", at(2), "26.0", false),
 				{EventName: "INSERT"},
 				streamRecord("sensor", "temperature", at(1), "24.0", false),
-			})).To(Succeed())
+			}).BatchItemFailures).To(BeEmpty())
 
 			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
 			Expect(err).ToNot(HaveOccurred())
@@ -3280,13 +3285,180 @@ var _ = Describe("TSStreamProcessor", func() {
 
 		It("13.9 should skip a stale sample from the same second as the newest one", func() {
 			newest := at(1).Add(500 * time.Millisecond)
-			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("sensor", "temperature", newest, "24.0", false)})).To(Succeed())
-			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("sensor", "temperature", at(1).Add(200*time.Millisecond), "30.0", false)})).To(Succeed())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("sensor", "temperature", newest, "24.0", false)}).BatchItemFailures).To(BeEmpty())
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{streamRecord("sensor", "temperature", at(1).Add(200*time.Millisecond), "30.0", false)}).BatchItemFailures).To(BeEmpty())
 
 			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(entry.HourlyAggregates.Count).To(Equal(int64(1)))
 			Expect(entry.LastUpdateTime).To(Equal(newest.UnixMilli()))
+		})
+	})
+
+	Describe("Step 14: Records That Cannot Be Aggregated", func() {
+		var (
+			processor   *TSStreamProcessor
+			processedDB *processed_ts_db.ProcessedTsDB
+			base        time.Time
+		)
+
+		BeforeEach(func() {
+			processor = NewTSStreamProcessor()
+			processedDB = processed_ts_db.NewProcessedTsDB(processor.rmngCtx)
+			base = time.Date(2025, 4, 3, 10, 0, 0, 0, time.UTC)
+		})
+
+		warm := func(nodeID, key, dt string, ts time.Time) events.DynamoDBEventRecord {
+			return events.DynamoDBEventRecord{
+				EventName: "INSERT",
+				Change: events.DynamoDBStreamRecord{
+					NewImage: map[string]events.DynamoDBAttributeValue{
+						"node_key_dt": events.NewStringAttribute(nodeID + "." + key + "." + dt),
+						"ts":          events.NewNumberAttribute(strconv.FormatInt(ts.UnixMilli(), 10)),
+						"node_id":     events.NewStringAttribute(nodeID),
+						"key":         events.NewStringAttribute(key),
+						"dt":          events.NewStringAttribute(dt),
+						"tz":          events.NewStringAttribute("UTC"),
+						"value":       events.NewStringAttribute("warm"),
+					},
+				},
+			}
+		}
+
+		It("14.1 should aggregate the valid records around a non-numeric one exactly once", func() {
+			batch := []events.DynamoDBEventRecord{
+				streamRecord("meter", "energy", base.Add(1*time.Minute), "10", true),
+				warm("meter", "Light.Mode", "string", base.Add(2*time.Minute)),
+				streamRecord("meter", "energy", base.Add(3*time.Minute), "20", true),
+			}
+			Expect(processor.ProcessRecords(batch).BatchItemFailures).To(BeEmpty())
+
+			entry, err := processedDB.GetCurrentEntry("meter", "energy", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(1)))
+			Expect(entry.HourlyAggregates.Sum).To(Equal(10.0))
+			Expect(entry.LastUpdateTime).To(Equal(base.Add(3 * time.Minute).UnixMilli()))
+
+			mode, err := processedDB.GetCurrentEntry("meter", "Light.Mode", "string")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(mode).To(BeNil())
+		})
+
+		It("14.2 should skip a non-numeric value inside a numeric series and keep folding the rest", func() {
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				streamRecord("sensor", "temperature", base.Add(1*time.Minute), "24.0", false),
+				warm("sensor", "temperature", "float", base.Add(2*time.Minute)),
+				streamRecord("sensor", "temperature", base.Add(3*time.Minute), "26.0", false),
+			}).BatchItemFailures).To(BeEmpty())
+
+			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(2)))
+			Expect(entry.HourlyAggregates.Sum).To(Equal(50.0))
+		})
+	})
+
+	Describe("Step 15: Partial Batch Failures", func() {
+		var (
+			processor   *TSStreamProcessor
+			processedDB *processed_ts_db.ProcessedTsDB
+			base        time.Time
+		)
+
+		BeforeEach(func() {
+			processor = NewTSStreamProcessor()
+			processedDB = processed_ts_db.NewProcessedTsDB(processor.rmngCtx)
+			base = time.Date(2025, 4, 3, 10, 0, 0, 0, time.UTC)
+			DeferCleanup(func() { mockDB.PutItemErrFn = nil })
+		})
+
+		at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
+		withSeq := func(record events.DynamoDBEventRecord, seq string) events.DynamoDBEventRecord {
+			record.Change.SequenceNumber = seq
+			return record
+		}
+		// failCurrentRowWrites throttles the next `times` current-row writes for one series, as a transient DynamoDB error would.
+		failCurrentRowWrites := func(nodeKeyDt string, times int) {
+			mockDB.PutItemErrFn = func(input *dynamodb.PutItemInput) error {
+				key, _ := input.Item["node_key_dt"].(*types.AttributeValueMemberS)
+				interval, _ := input.Item["interval_key"].(*types.AttributeValueMemberS)
+				if times > 0 && key != nil && key.Value == nodeKeyDt && interval != nil && interval.Value == "current" {
+					times--
+					return errors.New("ProvisionedThroughputExceededException")
+				}
+				return nil
+			}
+		}
+		failedSequences := func(response events.DynamoDBEventResponse) []string {
+			sequences := make([]string, len(response.BatchItemFailures))
+			for i, failure := range response.BatchItemFailures {
+				sequences[i] = failure.ItemIdentifier
+			}
+			return sequences
+		}
+
+		It("15.1 should report only the failed series and fold it in once when Lambda redelivers from the checkpoint", func() {
+			batch := []events.DynamoDBEventRecord{
+				withSeq(streamRecord("sensor", "temperature", at(1), "24.0", false), "100"),
+				withSeq(streamRecord("sensor", "humidity", at(1), "60.0", false), "101"),
+				withSeq(streamRecord("sensor", "temperature", at(2), "26.0", false), "102"),
+				withSeq(streamRecord("sensor", "humidity", at(2), "62.0", false), "103"),
+			}
+			failCurrentRowWrites("sensor.humidity.float", 1)
+			Expect(failedSequences(processor.ProcessRecords(batch))).To(ConsistOf("101", "103"))
+
+			temperature, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(temperature.HourlyAggregates.Count).To(Equal(int64(2)))
+			humidity, err := processedDB.GetCurrentEntry("sensor", "humidity", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(humidity).To(BeNil())
+
+			// Lambda checkpoints at the lowest reported sequence number and redelivers everything from it.
+			Expect(processor.ProcessRecords(batch[1:]).BatchItemFailures).To(BeEmpty())
+
+			temperature, err = processedDB.GetCurrentEntry("sensor", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(temperature.HourlyAggregates.Count).To(Equal(int64(2)))
+			Expect(temperature.HourlyAggregates.Sum).To(Equal(50.0))
+			humidity, err = processedDB.GetCurrentEntry("sensor", "humidity", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(humidity.HourlyAggregates.Count).To(Equal(int64(2)))
+			Expect(humidity.HourlyAggregates.Sum).To(Equal(122.0))
+		})
+
+		It("15.2 should not double count a redelivered record whose archive write landed but whose current-row write failed", func() {
+			Expect(processor.ProcessRecords([]events.DynamoDBEventRecord{
+				withSeq(streamRecord("sensor", "temperature", at(50), "24.0", false), "200"),
+			}).BatchItemFailures).To(BeEmpty())
+
+			crossing := []events.DynamoDBEventRecord{withSeq(streamRecord("sensor", "temperature", at(62), "25.0", false), "201")}
+			failCurrentRowWrites("sensor.temperature.float", 1)
+			Expect(failedSequences(processor.ProcessRecords(crossing))).To(ConsistOf("201"))
+			Expect(processor.ProcessRecords(crossing).BatchItemFailures).To(BeEmpty())
+
+			archived, err := processedDB.GetWindowEntries("sensor", "temperature", "float", timewindow.WindowHourly, base, base.Add(2*time.Hour))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(archived).To(HaveLen(1))
+			Expect(archived[0].Count).To(Equal(int64(1)))
+			Expect(archived[0].Sum).To(Equal(24.0))
+
+			entry, err := processedDB.GetCurrentEntry("sensor", "temperature", "float")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entry.HourlyAggregates.Count).To(Equal(int64(1)))
+			Expect(entry.HourlyAggregates.WindowStart).To(Equal(at(60).Unix()))
+			Expect(entry.DailyAggregates.Count).To(Equal(int64(2)))
+			Expect(entry.DailyAggregates.Sum).To(Equal(49.0))
+		})
+
+		It("15.3 should return the partial-batch response from the Lambda handler instead of an error", func() {
+			failCurrentRowWrites("sensor.temperature.float", 1)
+			response, err := HandleRequest(context.Background(), events.DynamoDBEvent{Records: []events.DynamoDBEventRecord{
+				withSeq(streamRecord("sensor", "temperature", at(1), "24.0", false), "300"),
+				withSeq(streamRecord("sensor", "humidity", at(1), "60.0", false), "301"),
+			}})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(failedSequences(response)).To(ConsistOf("300"))
 		})
 	})
 })

@@ -806,6 +806,19 @@ def create_iot_rule_log_group(
     return log_group
 
 
+def create_sqs_dlq(
+    scope: Construct,
+    construct_id: str,
+    *,
+    queue_name: str,
+    retention: Duration = Duration.days(14),
+) -> sqs.Queue:
+    """Create a standalone dead-letter queue with a stable logical ID, e.g. an on-failure destination for a stream event source."""
+    dlq = sqs.Queue(scope, construct_id, queue_name=queue_name, retention_period=retention)
+    dlq.node.default_child.override_logical_id(stable_logical_id("SQSQueue", queue_name))
+    return dlq
+
+
 def create_sqs_queue_with_dlq(
     scope: Construct,
     construct_id: str,
