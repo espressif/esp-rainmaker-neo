@@ -7,6 +7,7 @@
 import click
 
 from ..sdk.group import Group
+from ..sdk.keys import KEY_TYPES
 from . import output
 from .context import Session, pass_user
 
@@ -53,8 +54,10 @@ def remove(ctx, device_id, group_id):
               help='Role the node serves (bridge, controller). Repeat for several.')
 @click.option('--out-dir', type=click.Path(file_okay=False), default='.', show_default=True,
               help='Where to write the issued certificate, key and CA.')
+@click.option('--key-type', type=click.Choice(KEY_TYPES), default='ec', show_default=True,
+              help='The device key to generate: ec (P-256), ec521 (P-521), rsa (2048) or rsa3072.')
 @pass_user
-def claim(user, mac_addr, services, roles, out_dir):
+def claim(user, mac_addr, services, roles, out_dir, key_type):
     """Run an assisted claim for MAC_ADDR, generating one when it is omitted.
 
     Writes <node_id>.crt, <node_id>.key and <node_id>-ca.crt so a device can use them.
@@ -62,7 +65,7 @@ def claim(user, mac_addr, services, roles, out_dir):
     import os
 
     try:
-        result = user.claim(mac_addr, services=list(services) or None, roles=list(roles) or None)
+        result = user.claim(mac_addr, services=list(services) or None, roles=list(roles) or None, key_type=key_type)
     except RuntimeError as e:
         output.fail(f"Claim failed: {e}")
 

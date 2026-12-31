@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from ..outputs import DEFAULT_HOME_APP_CLIENT_ID, RmngSettings
-from . import smartthings
+from . import keys, smartthings
 from .errors import requires
 from .util import shadow_to_unstructured
 
@@ -1035,28 +1035,23 @@ class User:
         return self.make_api_request('POST', '/v1/claim/verify', data=json.dumps(body))
 
     @staticmethod
-    def generate_claim_csr(common_name="ignored-by-the-server"):
-        """Generate a P-256 key pair and a CSR for it.
+    def generate_claim_csr(common_name="ignored-by-the-server", key_type='ec'):
+        """Generate a key pair of key_type (one of keys.KEY_TYPES; P-256 by default) and a CSR for it.
 
         The server discards the CSR subject and names the certificate after the
         reserved node, so the common name is immaterial. Returns
         (csr_pem, private_key_pem).
         """
-        key = ec.generate_private_key(ec.SECP256R1())
+        key = keys.generate_private_key(key_type)
         csr = (
             x509.CertificateSigningRequestBuilder()
             .subject_name(x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, common_name)]))
-            .sign(key, hashes.SHA256())
+            .sign(key, keys.signing_hash(key))
         )
         csr_pem = csr.public_bytes(serialization.Encoding.PEM).decode()
-        key_pem = key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.NoEncryption(),
-        ).decode()
-        return csr_pem, key_pem
+        return csr_pem, keys.private_key_pem(key)
 
-    def claim(self, mac_addr=None, services=None, roles=None):
+    def claim(self, mac_addr=None, services=None, roles=None, key_type='ec'):
         """Run a full assisted claim: initiate, then verify with a fresh CSR.
 
         Generates the device key pair locally (the private key never leaves the
@@ -1071,7 +1066,7 @@ class User:
             raise RuntimeError(f"claim initiate failed ({init.status_code}): {init.text}")
         node_id = init.json()["node_id"]
 
-        csr_pem, key_pem = self.generate_claim_csr()
+        csr_pem, key_pem = self.generate_claim_csr(key_type=key_type)
         resp = self.claim_verify(mac_addr, csr_pem, services=services, roles=roles)
         if resp.status_code != 201:
             raise RuntimeError(f"claim verify failed ({resp.status_code}): {resp.text}")
