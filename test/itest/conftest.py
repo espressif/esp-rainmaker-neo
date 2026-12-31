@@ -464,6 +464,10 @@ def _reset_user(user):
         delete_user_groups(user)
     except Exception as e:
         print(f"Warning cleaning user groups: {e}")
+    try:
+        user.clear_custom_data()
+    except Exception as e:
+        print(f"Warning clearing user custom data: {e}")
     # These users come from a pool, so anything left set here lands on whichever test borrows next.
     try:
         # First: a set flag makes the interrupt callback tear down mid-disconnect.

@@ -154,6 +154,7 @@ someone@example.com > q
 esp-morpheus [--client-outputs SRC] [--json] [--raw] [-v]
   user [--password PW] <identity> [SUBCOMMAND...]             # no subcommand -> prompt
       auth  connect  subscribe  publish  read-shadow  upload-file
+      custom-data            get | update | clear
       api                    get | post | put | patch | delete
       group                  create | list | rename | add-capabilities | share | users
       group custom-data      get | update | clear
@@ -222,6 +223,7 @@ sharing withdraw <group_id> <request_id>   # take back a pending invite
 group users <group_id>                     # a group's users and their access
 group custom-data update <group_id> --file custom_data.json   # write custom data keys
 group subgroup custom-data get <group_id> <subgroup_id>      # a subgroup's custom data
+custom-data update --file user_custom_data.json              # write this user's own custom data keys
 ```
 
 `src/esp_morpheus/data/examples/` has an example file for each `--file` above.

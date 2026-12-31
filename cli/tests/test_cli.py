@@ -78,6 +78,7 @@ def isolated_config(tmp_path, monkeypatch):
     ['user', 'someone', 'group', 'subgroup', '--help'],
     ['user', 'someone', 'group', 'custom-data', '--help'],
     ['user', 'someone', 'group', 'subgroup', 'custom-data', '--help'],
+    ['user', 'someone', 'custom-data', '--help'],
     ['user', 'someone', 'group', 'users', '--help'],
     ['user', 'someone', 'matter', '--help'],
     ['user', 'someone', 'node', '--help'],
@@ -4552,3 +4553,35 @@ def test_custom_data_clear_expects_204(run, custom_data_user):
 
     assert result.exit_code == 0, result.output
     assert 'Cleared custom data of group g1' in result.output
+
+
+def test_user_custom_data_update_sends_the_example_file_wrapped(run, custom_data_user):
+    calls, replies = custom_data_user
+    replies[('PATCH', '/v1/user/custom-data')] = _Response(200, {'last_home': {'v': 'group-1'}})
+    example = Path(__file__).parents[1] / 'src/esp_morpheus/data/examples/user_custom_data.example.json'
+
+    result = run('user', 'someone', 'custom-data', 'update', '--file', str(example))
+
+    assert result.exit_code == 0, result.output
+    assert calls == [('PATCH', '/v1/user/custom-data', {'custom_data': json.loads(example.read_text())}, None)]
+
+
+def test_user_custom_data_get_narrows_to_keys_and_a_refusal_names_the_api_message(run, custom_data_user):
+    calls, replies = custom_data_user
+    replies[('GET', '/v1/user/custom-data')] = _Response(403, {'message': 'Only a signed-in user has user custom data'})
+
+    result = run('user', 'someone', 'custom-data', 'get', '--keys', 'units')
+
+    assert result.exit_code != 0
+    assert 'Only a signed-in user has user custom data' in result.output
+    assert calls == [('GET', '/v1/user/custom-data', None, {'keys': 'units'})]
+
+
+def test_user_custom_data_clear_expects_204(run, custom_data_user):
+    _, replies = custom_data_user
+    replies[('DELETE', '/v1/user/custom-data')] = _Response(204, {})
+
+    result = run('user', 'someone', 'custom-data', 'clear')
+
+    assert result.exit_code == 0, result.output
+    assert "Cleared the user's custom data" in result.output
