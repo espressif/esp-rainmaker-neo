@@ -6,6 +6,7 @@ package certissuer_test
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	crand "crypto/rand"
@@ -323,12 +324,45 @@ var _ = Describe("CertIssuer", func() {
 		It("rejects a digest that is not SHA-256", func() {
 			_, err := signer.Sign(crand.Reader, []byte("short"), nil)
 			Expect(err).NotTo(BeNil())
+			_, err = signer.Sign(crand.Reader, make([]byte, 48), crypto.SHA384)
+			Expect(err).NotTo(BeNil(), "a P-256 key signs SHA-256 digests only")
 		})
 
 		It("exposes the KMS key ID it is bound to", func() {
 			Expect(signer.KeyID()).To(Equal(keyID))
 		})
 	})
+
+	DescribeTable("a CA on a stronger curve signs with the hash that matches it, and its leaves verify",
+		func(curve elliptic.Curve, algorithm x509.SignatureAlgorithm, kmsAlgorithm string, digestLen int) {
+			const strongKeyID = "arn:aws:kms:us-east-1:111122223333:key/claiming-ca-2"
+			kmsMock.AddKeyOnCurve(strongKeyID, curve)
+			strongSigner, err := kmsutil.NewSigner(ctx, strongKeyID)
+			Expect(err).To(BeNil())
+			strongCAPEM, err := certissuer.NewSelfSignedCA("RMNG Claiming CA", certissuer.Subject{}, strongSigner, 120*365*24*time.Hour)
+			Expect(err).To(BeNil())
+			strongIssuer, err := certissuer.NewSigningIssuer(strongCAPEM, strongSigner)
+			Expect(err).To(BeNil())
+
+			kmsMock.SignCalls = nil
+			res, err := strongIssuer.Issue(ctx, newSubjectKey(), certissuer.Profile{CAID: caID, CommonName: nodeID})
+			Expect(err).To(BeNil())
+
+			Expect(kmsMock.SignCalls).To(HaveLen(1))
+			Expect(string(kmsMock.SignCalls[0].SigningAlgorithm)).To(Equal(kmsAlgorithm))
+			Expect(kmsMock.SignCalls[0].Message).To(HaveLen(digestLen))
+
+			caCert, err := certissuer.ParseCertificatePEM(strongCAPEM)
+			Expect(err).To(BeNil())
+			Expect(caCert.SignatureAlgorithm).To(Equal(algorithm))
+			leaf, err := certissuer.ParseCertificatePEM(res.CertPEM)
+			Expect(err).To(BeNil())
+			Expect(leaf.SignatureAlgorithm).To(Equal(algorithm))
+			Expect(leaf.CheckSignatureFrom(caCert)).To(Succeed())
+		},
+		Entry("P-384", elliptic.P384(), x509.ECDSAWithSHA384, "ECDSA_SHA_384", 48),
+		Entry("P-521", elliptic.P521(), x509.ECDSAWithSHA512, "ECDSA_SHA_512", 64),
+	)
 
 	Describe("self-signed CA", func() {
 		It("produces a CA certificate with a Subject Key Identifier and cert-signing usage", func() {

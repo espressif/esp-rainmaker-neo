@@ -77,10 +77,15 @@ func (m *MockKMS) AddRSAKeyWith(keyID string, key *rsa.PrivateKey) *rsa.PrivateK
 // AddKey creates an ECDSA P-256 key under keyID and returns it, so a test can
 // independently verify signatures the mock produced.
 func (m *MockKMS) AddKey(keyID string) *ecdsa.PrivateKey {
+	return m.AddKeyOnCurve(keyID, elliptic.P256())
+}
+
+// AddKeyOnCurve is AddKey for P-384 and P-521 keys.
+func (m *MockKMS) AddKeyOnCurve(keyID string, curve elliptic.Curve) *ecdsa.PrivateKey {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	key, err := ecdsa.GenerateKey(curve, crand.Reader)
 	if err != nil {
 		panic("mock kms: failed to generate key: " + err.Error())
 	}
@@ -125,9 +130,22 @@ func (m *MockKMS) publicKey(keyID string) (crypto.PublicKey, kms_types.KeySpec, 
 		return &key.PublicKey, kms_types.KeySpecRsa2048, kms_types.SigningAlgorithmSpecRsassaPkcs1V15Sha256, nil
 	}
 	if key, ok := m.keys[keyID]; ok {
+		switch key.Curve {
+		case elliptic.P384():
+			return &key.PublicKey, kms_types.KeySpecEccNistP384, kms_types.SigningAlgorithmSpecEcdsaSha384, nil
+		case elliptic.P521():
+			return &key.PublicKey, kms_types.KeySpecEccNistP521, kms_types.SigningAlgorithmSpecEcdsaSha512, nil
+		}
 		return &key.PublicKey, kms_types.KeySpecEccNistP256, kms_types.SigningAlgorithmSpecEcdsaSha256, nil
 	}
 	return nil, "", "", &kms_types.NotFoundException{Message: aws.String("key not found: " + keyID)}
+}
+
+var digestSize = map[kms_types.SigningAlgorithmSpec]int{
+	kms_types.SigningAlgorithmSpecRsassaPkcs1V15Sha256: crypto.SHA256.Size(),
+	kms_types.SigningAlgorithmSpecEcdsaSha256:          crypto.SHA256.Size(),
+	kms_types.SigningAlgorithmSpecEcdsaSha384:          crypto.SHA384.Size(),
+	kms_types.SigningAlgorithmSpecEcdsaSha512:          crypto.SHA512.Size(),
 }
 
 func (m *MockKMS) Sign(ctx context.Context, params *kms.SignInput, optFns ...func(*kms.Options)) (*kms.SignOutput, error) {
@@ -148,15 +166,15 @@ func (m *MockKMS) Sign(ctx context.Context, params *kms.SignInput, optFns ...fun
 	}
 
 	// Mirror the real service: a pre-computed digest requires MessageType DIGEST, each
-	// key spec supports exactly one SHA-256 algorithm, and the digest is 32 bytes.
+	// key spec supports exactly one algorithm, and the digest is that algorithm's hash size.
 	if params.MessageType != kms_types.MessageTypeDigest {
 		return nil, errors.New("mock kms: expected MessageType DIGEST, got " + string(params.MessageType))
 	}
 	if params.SigningAlgorithm != algorithm {
 		return nil, errors.New("mock kms: unsupported signing algorithm " + string(params.SigningAlgorithm))
 	}
-	if len(params.Message) != crypto.SHA256.Size() {
-		return nil, errors.New("mock kms: SHA-256 digest must be 32 bytes")
+	if len(params.Message) != digestSize[algorithm] {
+		return nil, errors.New("mock kms: wrong digest size for " + string(algorithm))
 	}
 
 	sig, err := m.sign(*params.KeyId, params.Message)
