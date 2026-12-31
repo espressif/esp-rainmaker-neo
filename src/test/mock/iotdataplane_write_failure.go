@@ -7,6 +7,7 @@ package mock
 import (
 	"context"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
@@ -22,15 +23,17 @@ func (s ShadowWriteFailure) UpdateThingShadow(context.Context, *iotdataplane.Upd
 	return nil, s.Err
 }
 
-// PublishFailure passes every Publish to the wrapped client, so a mock there records it, then fails it with Err.
+// PublishFailure passes every Publish to the wrapped client, so a mock there records it, then fails it with Err; with Topic set only a Publish on Topic fails.
 type PublishFailure struct {
 	awscommon.IoTDataPlaneClientInterface
-	Err error
+	Err   error
+	Topic string
 }
 
-func (p PublishFailure) Publish(ctx context.Context, params *iotdataplane.PublishInput, optFns ...func(*iotdataplane.Options)) (*iotdataplane.PublishOutput, error) {
-	if _, err := p.IoTDataPlaneClientInterface.Publish(ctx, params, optFns...); err != nil {
-		return nil, err
+func (p PublishFailure) Publish(ctx context.Context, in *iotdataplane.PublishInput, optFns ...func(*iotdataplane.Options)) (*iotdataplane.PublishOutput, error) {
+	out, err := p.IoTDataPlaneClientInterface.Publish(ctx, in, optFns...)
+	if err != nil || (p.Topic != "" && aws.ToString(in.Topic) != p.Topic) {
+		return out, err
 	}
 	return nil, p.Err
 }

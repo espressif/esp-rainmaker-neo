@@ -542,7 +542,7 @@ sequenceDiagram
 
 ## 8. From node
 
-Device to cloud: decode the frame, write the shadow, mark the node online, record its timeseries points.
+Device to cloud: decode the frame, publish the node's trigger results, write the shadow, mark the node online, record its timeseries points.
 
 | Why | Detail |
 |---|---|
@@ -564,6 +564,7 @@ sequenceDiagram
     participant Sh as params and iparams shadows
     participant App as Phone app
     participant TS as node_ts_batch_rule
+    participant NR as node_notify_rule
 
     Dev->>AWS: binary parameter message
     AWS->>Rule: Basic Ingest on the destination topic, wireless device id only
@@ -572,6 +573,8 @@ sequenceDiagram
     Fn->>Row: read 1: query by alias_sidewalk, exactly one row
     Fn->>N: read 2: the record's configuration
     Fn->>Fn: decode against the configuration
+    Fn->>Sh: read the params before the frame, when it gives a trigger a result
+    Fn->>NR: trigger results through Basic Ingest, when a result flipped, is new, or retriggers
     Fn->>Sh: params, online=true, sidewalk.sent_at and link. No notify map
     Fn->>Sh: indexed params to iparams, in parallel
     Sh-->>App: live update
@@ -600,12 +603,15 @@ flowchart TD
     F -- fails --> R1["error returned, retried"]
     F -- ok --> G{"Decodes against<br/>the configuration?"}
     G -- "invalid_config or undecodable" --> X6["drop, error"]
-    G -- yes --> H{"Shadow writes"}
+    G -- yes --> T{"Trigger results, when the frame<br/>gives a trigger a result"}
+    T -- "refused for its content<br/>or denied" --> H
+    T -- "any other failure,<br/>such as throttling" --> R3["error returned, retried,<br/>nothing written"]
+    T -- "published, or none" --> H{"Shadow writes"}
     H -- "refused for its content" --> X7["drop, error"]
-    H -- "any other failure" --> R2["error returned, retried"]
+    H -- "any other failure" --> R2["error returned, retried,<br/>results published again"]
     H -- ok --> P{"Timeseries points, when the frame<br/>reports a time_series param"}
-    P -- "refused for its content<br/>or denied" --> X9["points dropped, error<br/>(shadow written)"]
-    P -- "any other failure,<br/>such as throttling" --> R4["error returned, retried,<br/>shadow written again"]
+    P -- "refused for its content<br/>or denied" --> X9["points dropped, error<br/>(results published, shadow written)"]
+    P -- "any other failure,<br/>such as throttling" --> R4["error returned, retried,<br/>results published and shadow written again"]
     P -- "published, or none" --> W["written, debug log<br/>(skipped ids listed)"]
 ```
 
@@ -615,7 +621,7 @@ flowchart TD
 | Payload is base64 of hex | Unwrapped: IoT Wireless has been seen sending both forms |
 | No row names the device | Never claimed here, claimed and not associated, removed from its group, or re-claimed over Wi-Fi, which drops the row's `alias_sidewalk` |
 | Two rows name the device | Mid-move. No error is returned, so no batch is poisoned. The next message reads again |
-| Timeseries points refused | The IoT data plane refused the publish for its content (`InvalidRequestException`, `RequestEntityTooLargeException`) or denied the Lambda (401 or 403). No retry fixes either. Every other failure, such as throttling, is returned and retried |
+| Timeseries points or trigger results refused | The IoT data plane refused the publish for its content (`InvalidRequestException`, `RequestEntityTooLargeException`) or denied the Lambda (401 or 403). No retry fixes either. Refused results still let the shadow write and the points go ahead. Every other failure, such as throttling, is returned and retried |
 
 ### 8.3 What is written
 
@@ -629,7 +635,8 @@ flowchart TD
 | `sidewalk.sent_at` | The device's send time in Unix milliseconds. Messages are not ordered: a late one is written, and `sent_at` says how late |
 | `sidewalk.link` | FSK or Bluetooth has ten times the room of the long-range link, which decides whether several parameters fit |
 | No notify map | The shadow-notification rule does not fire |
-| Timeseries points | The transport is cloud-evaluated, since the radio has no ts topic. After the write core publishes the frame's `time_series` params as one batch to the timeseries batch rule through Basic Ingest, so the timeseries API reads them as it reads a Wi-Fi node's ([Time Series §3.2](timeseries.md#32-batch-topic-queue-and-ingestion-lambda)). Each point's `t` is the frame's send time, `sidewalk.sent_at`, so a late frame lands at the time the device sent it, and is a late sample to the aggregates ([Time Series §3.5](timeseries.md#35-aggregation-logic)). A frame with no usable send time is stamped with the time the Lambda read it, so a retry stores its point again. The path reads the shadow for the node's timezone only when the frame reports a `time_series` param and the config declares a timezone; one longer than 64 bytes is dropped, and the aggregation reads a zone it cannot load as UTC |
+| Timeseries points | The radio has no ts topic. After the write core publishes the frame's `time_series` params as one batch to the timeseries batch rule through Basic Ingest, so the timeseries API reads them as it reads a Wi-Fi node's ([Time Series §3.2](timeseries.md#32-batch-topic-queue-and-ingestion-lambda)). Each point's `t` is the frame's send time, `sidewalk.sent_at`, so a late frame lands at the time the device sent it, and is a late sample to the aggregates ([Time Series §3.5](timeseries.md#35-aggregation-logic)). A frame with no usable send time is stamped with the time the Lambda read it, so a retry stores its point again. The path reads the shadow for the node's timezone only when the frame reports a `time_series` param and the config declares a timezone, and reuses the read the trigger results made when there was one; one longer than 64 bytes is dropped, and the aggregation reads a zone it cannot load as UTC |
+| Trigger results | The radio cannot receive a trigger set. Before the write core evaluates the node's triggers against the frame and publishes the results firmware would against the params before it, to the notify rule through Basic Ingest, so automations run unchanged ([Automations §3.7](automations.md#37-trigger-evaluation-for-a-sidewalk-node)). The set comes with the record and the config with the frame's decode; a frame with a result adds one shadow read, for the params before it, and any other frame adds none. A trigger on a param that never travels on the radio is stored and never fires, since no frame reports it |
 | Shared with Wi-Fi | After the write: the named shadow, the live update and the mirroring of indexed params into search |
 
 ### 8.4 Decoding
@@ -658,7 +665,7 @@ flowchart TD
 | Destination | `rmng-sidewalk-wireless-<region>`. Its role may `iot:Publish` the Basic Ingest topic and needs `iot:DescribeEndpoint`; without that every message is dropped before the rule, silently |
 | Rule | `SELECT topic() AS topic, * AS from_node FROM 'rmng/sidewalk/<region>/from_node'`. Error action: a CloudWatch log group, used only when the rule cannot invoke the function |
 | Lambda | `rmng-sidewalk-from-node-<region>`, env `RMNG_REGION` and `SIDEWALK_FROM_NODE_TOPIC`. One retry, 5-minute maximum event age |
-| Role | `Query` on `rmng-group-node-assoc-by-alias-sidewalk`. `GetItem` on `rmng-nodes`. `iot:UpdateThingShadow`. `iot:Publish` on `$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch`. `iot:GetThingShadow`, for the timezone. All in the deployment's region |
+| Role | `Query` on `rmng-group-node-assoc-by-alias-sidewalk`. `GetItem` on `rmng-nodes`. `iot:UpdateThingShadow`. `iot:Publish` on `$aws/rules/node_notify_rule/rainmaker/nodes/*/notify/*` and `$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch`. `iot:GetThingShadow`, for the params before a frame that gives a trigger a result and for the timezone. All in the deployment's region |
 
 ## 9. To node
 
@@ -785,7 +792,8 @@ flowchart TD
 | A throttled send is tried 5 times, over up to 15 s | IoT Wireless takes 10 sends a second per account, and a group command sends one per member at once |
 | `TransmitMode` 0, unacknowledged | The from-node echo is the confirmation |
 | Message type `CUSTOM_COMMAND_ID_NOTIFY` | What the firmware decodes today. TODO: Amazon's type for a to-node message is SET |
-| From-cloud pushes (schedules, triggers, voice-assistant enablement) | The transport takes none: core drops them with a debug log. Nothing tells the sender |
+| From-cloud pushes (schedules, voice-assistant enablement) | The transport takes none: core drops them with a debug log. Nothing tells the sender |
+| Triggers | Never pushed: core evaluates them on each from-node message (§8.3) |
 
 | Result | Log | Meaning |
 |---|---|---|
@@ -851,6 +859,7 @@ sequenceDiagram
 | `POST /v1/groups/{groupId}/node-assoc-requests` | core | Unchanged |
 | `POST /v1/groups/{groupId}/node-assoc-requests/{requestId}/verify` | core | Reads the cloud transport from the claim's certificate |
 | `PUT /v1/groups/{groupId}/nodes/{nodeId}/config` | core | Accepts a node whose transport takes a user config write. Primary user only. Refuses a config that does not decode or that the transport refuses with 400. Fires the node-config-uploaded hook |
+| `PUT`, `DELETE /v1/groups/{groupId}/nodes/{nodeId}/triggers` | core | Never pushed to the device; `PUT` stores the set as any node's, and a trigger core cannot evaluate never fires ([Automations §3.7](automations.md#37-trigger-evaluation-for-a-sidewalk-node)) |
 | `POST /v1/groups/{groupId}/nodes/{nodeId}/assumed-roles` with `services: ["params"]` | core | Credentials to write and read back the node's params shadow directly. Primary user only, and only for a node that cannot report its own params |
 
 ### Claim a Sidewalk device
@@ -1000,7 +1009,6 @@ Every core Lambda knows the `sidewalk` transport and reads what it declares: wha
 
 | Area | Limitation | Why |
 |---|---|---|
-| Automations | A Sidewalk node cannot trigger one. It can be acted on | Triggers are evaluated on the device and reported on a channel it lacks |
 | Schedules | Device schedules do not work | A schedule is an array, which never travels. No cloud-side schedule exists; that is a platform addition |
 | Presence | Always online | No connection, and AWS publishes no Sidewalk connection events |
 | Factory reset | Invisible to the cloud | Announced on a channel the device lacks |
@@ -1032,7 +1040,7 @@ Covered: setup, from-node messages, to-node messages from every sender, and grou
 |---|---|
 | To-node responses | No transport has them |
 | Devices whose credentials someone else wrote at manufacture | Recognising one needs registration to carry a hardware id |
-| Cloud-evaluated triggers and schedules | Platform additions |
+| Schedules run by the cloud | A platform addition |
 | OTA over the long-range link | §16 |
 | Multi-frame messages | The codec's FHDR/FIDX framing is not implemented |
 

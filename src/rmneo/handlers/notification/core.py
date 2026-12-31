@@ -29,6 +29,7 @@ from arn_utils import (
 )
 from src.rmneo.stacks.base_res_constants import (
     FUNCTION_NAMES,
+    IOT_RULE_NAMES,
     NODE_LIFECYCLE_HOOK_EVENTS,
     S3_BUCKETS,
     TABLE_NAMES,
@@ -280,7 +281,7 @@ class NotificationCore(Construct):
         # Create IoT Rule for direct notifications with basic ingest
         node_notify_rule = create_iot_topic_rule(
             self, "NodeNotifyRule",
-            rule_name="node_notify_rule",
+            rule_name=IOT_RULE_NAMES['NODE_NOTIFY'],
             topic_rule_payload=iot.CfnTopicRule.TopicRulePayloadProperty(
                 sql="""
                 SELECT 

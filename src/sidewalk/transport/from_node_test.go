@@ -109,6 +109,7 @@ var _ = Describe("Sidewalk from-node", func() {
 		return frame
 	}
 	unindexed := func() string { return base64.StdEncoding.EncodeToString(brightness(40)) }
+	dimmed := func() string { return base64.StdEncoding.EncodeToString(brightness(10)) }
 
 	// onTopic is body as the from-node rule passes it, published on topic.
 	onTopic := func(topic string, body map[string]any) json.RawMessage {
@@ -474,6 +475,54 @@ var _ = Describe("Sidewalk from-node", func() {
 		Expect(reported()).To(HaveKeyWithValue("online", true))
 	})
 
+	It("should publish the node's trigger results through Basic Ingest, still after two reads and one shadow read", func() {
+		seedNode()
+		seedConfig()
+		_, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).UpdateServiceDataWithVersion(nodeID, "trigger", map[string]any{
+			"triggers": []any{map[string]any{"id": "t1", "path": "Light.Brightness", "operator": "gt", "value": 30}},
+		})
+		Expect(err).To(BeNil())
+
+		Expect(handle(fromNodeWith(wirelessDeviceID, now(), unindexed()))).To(Succeed())
+
+		Expect(reads()).To(ConsistOf(indexRead, recordRead))
+		// The one shadow read: the frame gives a trigger a result, so the value before it tells a flip.
+		Expect(shadows.GetThingShadowCalls).To(HaveLen(1))
+		Expect(shadows.PublishCalls).To(HaveLen(1))
+		Expect(*shadows.PublishCalls[0].Topic).To(Equal("$aws/rules/node_notify_rule/rainmaker/nodes/" + nodeID + "/notify/" + groupID))
+		Expect(string(shadows.PublishCalls[0].Payload)).To(MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`))
+	})
+
+	It("should evaluate a trigger on a float param with a fractional step", func() {
+		seedNode()
+		doc := sidewalktest.Doc(nodeConfig, map[string]any{"Light.Power": 5, "Light.Brightness": 6, "Thermostat.Mode": 12})
+		sidewalktest.SetValidStrs(doc, "Thermostat.Mode", "off", "heat")
+		light := doc["devices"].([]interface{})[0].(map[string]interface{})
+		light["params"] = append(light["params"].([]interface{}), map[string]interface{}{
+			"id": "Temperature", "data_type": "float", "bounds": map[string]interface{}{"min": 0, "max": 50, "step": 0.5}, codec.CodeField: 7,
+		})
+		Expect(sidewalktest.StoreConfig(nodeID, doc)).To(Succeed())
+		_, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).UpdateServiceDataWithVersion(nodeID, "trigger", map[string]any{
+			"triggers": []any{map[string]any{"id": "t1", "path": "Light.Temperature", "operator": "gt", "value": 20.5}},
+		})
+		Expect(err).To(BeNil())
+		keys, err := codec.BuildKeyTable(doc)
+		Expect(err).To(BeNil())
+		entry, ok := keys.Lookup("Light", "Temperature")
+		Expect(ok).To(BeTrue())
+		entry.Value = 21.5
+		frame, err := codec.EncodeFrame([]codec.Entry{entry})
+		Expect(err).To(BeNil())
+
+		Expect(handle(fromNodeWith(wirelessDeviceID, now(), base64.StdEncoding.EncodeToString(frame)))).To(Succeed())
+
+		Expect(reads()).To(ConsistOf(indexRead, recordRead))
+		// The one shadow read: the frame gives a trigger a result, so the value before it tells a flip.
+		Expect(shadows.GetThingShadowCalls).To(HaveLen(1))
+		Expect(shadows.PublishCalls).To(HaveLen(1))
+		Expect(string(shadows.PublishCalls[0].Payload)).To(MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`))
+	})
+
 	It("should record a time_series float param with a fractional step, still after two reads", func() {
 		seedNode()
 		doc := sidewalktest.Doc(nodeConfig, map[string]any{"Light.Power": 5, "Light.Brightness": 6, "Thermostat.Mode": 12})
@@ -498,6 +547,119 @@ var _ = Describe("Sidewalk from-node", func() {
 		Expect(shadows.PublishCalls).To(HaveLen(1))
 		Expect(*shadows.PublishCalls[0].Topic).To(Equal("$aws/rules/node_ts_batch_rule/rainmaker/nodes/" + nodeID + "/ts/" + groupID + "/batch"))
 		Expect(string(shadows.PublishCalls[0].Payload)).To(MatchJSON(fmt.Sprintf(`{"data":[{"k":"Light.Temperature","dt":"float","t":%d,"v":21.5}]}`, sentAt.UnixMilli())))
+	})
+
+	Context("when IoT Core fails the trigger results publish", func() {
+		BeforeEach(func() {
+			seedNode()
+			seedConfig()
+			_, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).UpdateServiceDataWithVersion(nodeID, "trigger", map[string]any{
+				"triggers": []any{map[string]any{"id": "t1", "path": "Light.Brightness", "operator": "gt", "value": 30}},
+			})
+			Expect(err).To(BeNil())
+		})
+
+		It("should drop the message for an InvalidRequestException, which no retry changes", func() {
+			awscommon.SetIoTDataPlaneClient(mock.PublishFailure{IoTDataPlaneClientInterface: shadows, Err: &iotdatatypes.InvalidRequestException{}})
+			Expect(handle(fromNodeWith(wirelessDeviceID, now(), unindexed()))).To(Succeed())
+			Expect(shadowParams()).NotTo(BeEmpty())
+		})
+
+		It("should drop the message for a denial, which no retry changes", func() {
+			awscommon.SetIoTDataPlaneClient(mock.PublishFailure{IoTDataPlaneClientInterface: shadows, Err: &iotdatatypes.UnauthorizedException{}})
+			Expect(handle(fromNodeWith(wirelessDeviceID, now(), unindexed()))).To(Succeed())
+			Expect(shadowParams()).NotTo(BeEmpty())
+		})
+
+		It("should return any other failure, such as throttling, for Lambda to retry", func() {
+			awscommon.SetIoTDataPlaneClient(mock.PublishFailure{IoTDataPlaneClientInterface: shadows, Err: &iotdatatypes.ThrottlingException{}})
+			err := handle(fromNodeWith(wirelessDeviceID, now(), unindexed()))
+			var throttled *iotdatatypes.ThrottlingException
+			Expect(errors.As(err, &throttled)).To(BeTrue())
+		})
+	})
+
+	It("should publish the trigger results and record a time_series param from one frame through Basic Ingest, the point stamped with the frame's send time, still after two reads", func() {
+		seedNode()
+		recorded := config.NodeCfg{Devices: []config.NodeCfgDevice{{ID: "Light", Params: []config.NodeCfgDeviceParam{
+			{ID: "Brightness", Type: "esp.param.brightness", DataType: "int", Properties: []string{"read", "time_series"}},
+		}}}}
+		Expect(sidewalktest.StoreConfig(nodeID, sidewalktest.Doc(recorded, map[string]any{"Light.Brightness": 6}))).To(Succeed())
+		_, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).UpdateServiceDataWithVersion(nodeID, "trigger", map[string]any{
+			"triggers": []any{map[string]any{"id": "t1", "path": "Light.Brightness", "operator": "gt", "value": 30}},
+		})
+		Expect(err).To(BeNil())
+		sentAt := time.Now().Add(-time.Minute).Truncate(time.Second)
+
+		Expect(handle(fromNodeWith(wirelessDeviceID, sentAt.Format(time.RFC3339), unindexed()))).To(Succeed())
+
+		Expect(reads()).To(ConsistOf(indexRead, recordRead))
+		// The one shadow read: the frame gives a trigger a result, so the value before it tells a flip.
+		Expect(shadows.GetThingShadowCalls).To(HaveLen(1))
+		published := map[string]string{}
+		for _, call := range shadows.PublishCalls {
+			published[*call.Topic] = string(call.Payload)
+		}
+		Expect(published).To(HaveLen(2))
+		Expect(published).To(HaveKeyWithValue("$aws/rules/node_notify_rule/rainmaker/nodes/"+nodeID+"/notify/"+groupID, MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`)))
+		Expect(published).To(HaveKeyWithValue("$aws/rules/node_ts_batch_rule/rainmaker/nodes/"+nodeID+"/ts/"+groupID+"/batch", MatchJSON(fmt.Sprintf(`{"data":[{"k":"Light.Brightness","dt":"int","t":%d,"v":40}]}`, sentAt.UnixMilli()))))
+	})
+
+	Describe("trigger results before the shadow write", func() {
+		notifyTopic := "$aws/rules/node_notify_rule/rainmaker/nodes/" + nodeID + "/notify/" + groupID
+
+		BeforeEach(func() {
+			seedNode()
+			seedRecordedConfig()
+			_, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).UpdateServiceDataWithVersion(nodeID, "trigger", map[string]any{
+				"triggers": []any{map[string]any{"id": "t1", "path": "Light.Brightness", "operator": "gt", "value": 30}},
+			})
+			Expect(err).To(BeNil())
+		})
+
+		It("should return a throttled results publish, and send the same points and the results when the message is retried", func() {
+			throttled := &iotdatatypes.ThrottlingException{}
+			message := fromNodeWith(wirelessDeviceID, now(), unindexed())
+
+			awscommon.SetIoTDataPlaneClient(mock.PublishFailure{IoTDataPlaneClientInterface: shadows, Err: throttled, Topic: notifyTopic})
+			Expect(handle(message)).To(MatchError(throttled))
+			awscommon.SetIoTDataPlaneClient(shadows)
+			Expect(handle(message)).To(Succeed())
+
+			topics := []string{}
+			for _, call := range shadows.PublishCalls {
+				topics = append(topics, *call.Topic)
+			}
+			// The failed attempt wrote nothing, so the retry reads the same value before and sends the same results.
+			Expect(topics).To(Equal([]string{notifyTopic, notifyTopic, topics[2]}))
+			Expect(topics[2]).To(HaveSuffix("/batch"))
+			Expect(shadows.PublishCalls[1].Payload).To(MatchJSON(shadows.PublishCalls[0].Payload))
+		})
+
+		It("should publish a flip, told from the shadow before the frame", func() {
+			Expect(handle(fromNodeWith(wirelessDeviceID, now(), unindexed()))).To(Succeed())
+			Expect(handle(fromNodeWith(wirelessDeviceID, now(), dimmed()))).To(Succeed())
+			var results []string
+			for _, call := range shadows.PublishCalls {
+				if *call.Topic == notifyTopic {
+					results = append(results, string(call.Payload))
+				}
+			}
+			Expect(results).To(HaveExactElements(
+				MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`),
+				MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":false}]}}}`),
+			))
+		})
+
+		It("should drop only the results IoT Core refuses as invalid, still writing the params and the points", func() {
+			awscommon.SetIoTDataPlaneClient(mock.PublishFailure{IoTDataPlaneClientInterface: shadows, Err: &iotdatatypes.InvalidRequestException{}, Topic: notifyTopic})
+
+			Expect(handle(fromNodeWith(wirelessDeviceID, now(), unindexed()))).To(Succeed())
+
+			Expect(shadows.PublishCalls).To(HaveLen(2))
+			Expect(*shadows.PublishCalls[1].Topic).To(HaveSuffix("/batch"))
+			Expect(shadowParams()).NotTo(BeEmpty())
+		})
 	})
 
 	It("should drop the message for a points publish IoT Core refuses as invalid, which no retry changes", func() {

@@ -13,7 +13,7 @@ The feature is split across two independently-addressable resources:
   single node, is stored as one of that node's service configurations, and is
   pushed down to the device firmware over MQTT. The firmware is what actually
   evaluates the physical condition (e.g. "Light.Power turned on"); the cloud
-  only stores the definition and forwards it to the device.
+  only stores the definition and forwards it to the device. A node on a plugin transport that cannot receive the set, such as a Sidewalk radio, has core evaluate it on each from-node message instead (§3.7).
 - **Automations** are *group-scoped* rules. An automation references trigger
   IDs in a boolean condition (`and` / `or`), and when that condition is
   satisfied it performs a list of **actions** — each action sets a parameter on
@@ -39,7 +39,7 @@ desired shadows.
    registered services behind a shared router.
 2. **The cloud validates structure, not semantics.** Trigger CRUD enforces only
    that `triggers` is an array of objects with unique string `id`s; every other
-   field is passed through to the firmware verbatim. Automation CRUD validates
+   field is passed through to the firmware verbatim, or for a node whose triggers core evaluates, read by core at runtime (§3.7). Automation CRUD validates
    only the `status` enum. Condition/action *meaning* is enforced at runtime, or
    on the device, not at write time.
 3. **Server-generated automation IDs.** An automation's ID is a short
@@ -82,23 +82,17 @@ The stored shape is:
 }
 ```
 
-The cloud validation in the trigger service enforces exactly three things:
+The trigger service checks, for every node:
 
 1. The payload is an object.
 2. It has a `triggers` field that is an array.
 3. Each element is an object carrying a **unique string `id`**.
 
-Everything beyond `id` — `path`, `operator`, `value`, and any other
-field — is opaque to the cloud and interpreted by the firmware. (The firmware
-accepts the operators `eq`, `ne`, `gt`, `lt`, `ge`, `le`; ordered operators
-are valid only for numeric parameters, and there is no `type` field — the
-value type is inferred from the JSON type of `value`.) The swagger
-`NodeTrigger` schema reflects this with `additionalProperties: true` and only
-`id` required.
+For a Wi-Fi node everything beyond `id` is passed to the firmware, which reads it. For a Sidewalk node the cloud evaluates the triggers and reads the same fields at runtime (§3.7). The firmware accepts the operators `eq`, `ne`, `gt`, `lt`, `ge`, `le`; ordered operators apply to `int` and `float` parameters only. There is no `type` field: the firmware reads `value` as the parameter's `data_type`. The swagger `NodeTrigger` schema has `additionalProperties: true` and only `id` required. A failed structural check returns 400.
 
 Any write (`PUT`) or delete replaces or clears the whole `triggers` array
 (there is no per-trigger endpoint), bumps the node's trigger service version,
-and pushes the current trigger set to the device over MQTT. The version bump
+and pushes the current trigger set to the device over MQTT; a node whose triggers core evaluates gets no push (§3.7). The version bump
 lets a device that reconnects ask for the latest trigger version
 (`getTriggerVer`) and the latest trigger set (`getTriggerDetails`).
 
@@ -168,15 +162,17 @@ stable while presenting a RESTful plural URL.
 | Method | Behaviour | Permission |
 |---|---|---|
 | `GET` | Return the node's trigger config; `{"triggers": []}` when unset | `node:get` |
-| `PUT` | Validate + replace the trigger set, bump version, push to device | `node:putconfig` |
+| `PUT` | Validate + replace the trigger set, bump version, push to device; a Sidewalk node gets no push (§3.7) | `node:putconfig` |
 | `DELETE` | Clear the trigger set, bump version, push to device | `node:deleteconfig` |
 
 There is no create-vs-update distinction and no per-trigger addressing: `PUT`
-replaces the entire array. Both `PUT` and `DELETE` push the current trigger set
-to the device over MQTT after the DB write, so the device is always notified of
-the current set. If that MQTT push fails, the operation returns an error even
-though the DB write already committed — the DB write and the device notification
-are treated as a paired side effect.
+replaces the entire array. For a node whose device evaluates its triggers, both
+`PUT` and `DELETE` push the current trigger set to the device over MQTT after
+the DB write, so the device is always notified of the current set. If that MQTT
+push fails, the operation returns an error even though the DB write already
+committed — the DB write and the device notification are treated as a paired
+side effect. A Sidewalk node gets no push: the cloud evaluates its set on each
+message from the node (§3.7).
 
 The group-access precondition is enforced first by the router (the caller must
 have access to `{groupId}`); the per-node permission (`node:get` /
@@ -281,7 +277,7 @@ notification pipeline, not from the API handlers.
 
 1. A device publishes a direct notification carrying
    `notifyData["automation"]["trigger"]`, an array of `{id, value}` where `id`
-   is a composite trigger ID (§2.3) and `value` is a boolean.
+   is a composite trigger ID (§2.3) and `value` is a boolean. An entry without an id or with a value that is not a boolean is logged and skipped; the rest still land.
 2. For each entry the engine parses the composite ID, verifies the embedded
    `nodeID` matches the notification's sender (rejecting spoofed cross-node IDs),
    and groups updates by `automationID`.
@@ -364,6 +360,64 @@ context these resets sit within.
 
 ---
 
+### 3.7 Trigger evaluation for a Sidewalk node
+
+A Sidewalk radio has no from-cloud path, so it cannot receive its trigger set. Core evaluates the set on each message from the node instead, the way firmware does, and publishes the results firmware would publish on the node's notify topic, so the runtime engine (§3.4) runs unchanged. `retrigger` is applied here, where the node's triggers are evaluated, as firmware applies it on a Wi-Fi node.
+
+```mermaid
+flowchart LR
+    radio[Sidewalk radio] -->|uplink| fromNode[Sidewalk from-node Lambda]
+    fromNode -->|write| shadow[(params shadow)]
+    fromNode -->|"results, Basic Ingest"| rule[node_notify_rule]
+    rule --> notifications[Notifications Lambda]
+    notifications --> engine[Automation engine, §3.4]
+```
+
+| Step | Wi-Fi node | Sidewalk node |
+|---|---|---|
+| Trigger `PUT` | §2.1 checks, store, push on `from_cloud` | §2.1 checks, store; no push |
+| Trigger `DELETE` | clear, push | clear; no push |
+| The node reports params | firmware evaluates and publishes on `rainmaker/nodes/<node>/notify/<groupInfo>` | the from-node Lambda evaluates the set and publishes the same message on `$aws/rules/node_notify_rule/rainmaker/nodes/<node>/notify/<groupInfo>`, then writes the shadow |
+| Notify rule, notifications Lambda, engine | as §3.4 | as §3.4 |
+
+**Evaluation.**
+
+- Every enabled trigger whose path the from-node message reports is evaluated against the trigger's result on the reported params before the message.
+- A result is published when it flipped, when it holds true and the trigger's `retrigger` is true, or when the trigger had no result before (its param was not in the shadow), as firmware reports each trigger's first evaluation. Any other result is not published. `retrigger` is optional and false by default.
+- The reported params are read from the shadow once, before the message is written, and only when the message gives an enabled trigger a result. Nothing about the results is stored.
+- A message with results to publish sends one notify message carrying them: `{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`.
+- `groupInfo` is the group and its sorted subgroups joined by `-`: the params shadow name without `params-`, which the notifications Lambda checks against the node's groups.
+- Two messages from one node handled at the same moment can both read the shadow before either writes it, so a flip between them is missed, or reported twice. A Sidewalk node sends a frame every few seconds at most, so this needs a retry overlapping the next frame. A message that arrives after a later one is evaluated against the later one's params.
+
+**Comparison** follows firmware's `automation.c`:
+
+- `path` is `Device.Param`, split at the first dot and matched case-sensitively, devices before services.
+- Both sides are read as the param's `data_type`, `bool` from a bool or 0/1; `int` from a whole number, compared as an integer; `float` from any number, compared as float32; `string` from a string, compared byte for byte.
+- `eq` and `ne` apply to bool, int, float and string; `gt`, `lt`, `ge` and `le` to int and float only.
+
+**What is skipped.** A `PUT` checks a Sidewalk node's set only as any node's (§2.1), as firmware takes a set and ignores what it cannot run. A trigger core cannot evaluate is stored and never fires: each from-node message skips it.
+
+| Stored trigger | At runtime |
+|---|---|
+| `path` that is not `Device.Param`, or names a param the config lacks | skipped |
+| `operator` that is not one of the six, or does not apply to the param's data type | skipped |
+| `value` that does not read as the param's data type, or no value | skipped |
+| A param that never travels on the radio (a name, a free-form string, an object, an array) | never reported, so never evaluated |
+| `enabled`, `retrigger`, `path` or `operator` of the wrong type | the whole set does not decode: nothing fires, with a warning |
+
+**Delivery.** The from-node Lambda is invoked asynchronously. The results are published before the shadow write, so a failed publish fails the invocation with nothing written, and Lambda retries it against the same reported params ([Lambda asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)). A result therefore arrives at least once, and a failure after the publish, such as the shadow write, publishes it again on the retry, as a device's QoS 1 publish may. The engine's actions are parameter writes, so a repeat writes the same values. Each notify message is its own asynchronous Lambda invoke, so two published moments apart may reach the engine in either order, as two from a Wi-Fi node may. Sidewalk's from-node Lambda drops, with a warning, results the IoT data plane refuses for their content (`InvalidRequestException`, `RequestEntityTooLargeException`) or for the Lambda's permissions (401 or 403), since no retry fixes either, and still writes the params; it returns every other failure, such as throttling, to be retried.
+
+The publish is the IoT data-plane [`Publish`](https://docs.aws.amazon.com/iot/latest/apireference/API_iotdata_Publish.html) in the deployment's region; Sidewalk's Lambda runs in `us-east-1`. [Basic Ingest](https://docs.aws.amazon.com/iot/latest/developerguide/iot-basic-ingest.html) hands the message to the notify rule alone, with no subscriber fan-out, and the rule's `topic(n)` reads the topic without the `$aws/rules/<rule>/` prefix, so the rule's SQL is unchanged. The Lambda's role may publish only on `$aws/rules/node_notify_rule/rainmaker/nodes/*/notify/*` in that region.
+
+**Cost.**
+
+| Path | Added |
+|---|---|
+| Wi-Fi from-node message, notify and automation; any trigger `PUT` or `DELETE` | none |
+| Sidewalk from-node message for a node with no triggers, or that gives no trigger a result | none: the record the from-node Lambda read carries the set |
+| Sidewalk from-node message that gives a trigger a result | one `GetThingShadow`, besides the one for the timezone when its points are recorded |
+| Sidewalk from-node message with results to publish | one data-plane `Publish`, then the run a Wi-Fi notify costs: one notifications Lambda invoke, one `Query` on the node-id index, and per automation it names one `GetItem` and one `UpdateItem` |
+
 ## 4. Access Control and Security
 
 ### 4.1 Trigger permissions
@@ -445,9 +499,9 @@ the schema:
 ## 6. Out of scope
 
 - **Firmware trigger evaluation.** How a device decides that a trigger fired
-  (the `type`/`path`/`operator`/`value` semantics) is firmware behaviour; the
-  cloud stores and forwards the definition, validating only `id` uniqueness and
-  the group membership of referenced nodes (§3.2).
+  (the `path`/`operator`/`value` semantics) is firmware behaviour; the
+  cloud stores and forwards the definition, validating `id` uniqueness and
+  the group membership of referenced nodes (§3.2). Core evaluates a Sidewalk node's set the same way (§3.7).
 - **Per-trigger addressing.** There is no endpoint to add or remove a single
   trigger; `PUT` replaces the whole array.
 - **Automation condition/action schema validation at write time.** The CRUD

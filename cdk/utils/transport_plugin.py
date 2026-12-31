@@ -140,13 +140,27 @@ def grant_receive_access(role: iam.Role, name: str, region: str, *, presence: bo
         grant_shadow_write(role, region)
 
 
-def grant_timeseries_recording(role: iam.Role, region: str) -> None:
-    """A cloud-evaluated transport's from-node role, which records its nodes' points: the reported shadow, for the node's timezone, and a node's batch ts topic through Basic Ingest, which reaches the batch rule and nothing else."""
+def _grant_reported_shadow_read(role: iam.Role, region: str) -> None:
     role.add_to_policy(iam.PolicyStatement(
         actions=["iot:GetThingShadow"],
-        # Any node can send a frame, and node ids are not known at deploy time.
+        # Any node, and node ids are not known at deploy time.
         resources=[get_iot_thing_arn('*', region)],
     ))
+
+
+def grant_trigger_results(role: iam.Role, region: str) -> None:
+    """A from-node role whose nodes cannot evaluate their own triggers: the reported shadow, to tell a flip, and the node's notify topic."""
+    _grant_reported_shadow_read(role, region)
+    role.add_to_policy(iam.PolicyStatement(
+        actions=["iot:Publish"],
+        # Any node's topic through Basic Ingest, which reaches the notify rule and nothing else: node ids are not known at deploy time.
+        resources=[get_topic_arn(f"$aws/rules/{IOT_RULE_NAMES['NODE_NOTIFY']}/rainmaker/nodes/*/notify/*", region)],
+    ))
+
+
+def grant_timeseries_recording(role: iam.Role, region: str) -> None:
+    """A from-node role whose nodes publish no points: the reported shadow, for the node's timezone, and a node's batch ts topic through Basic Ingest, which reaches the batch rule and nothing else."""
+    _grant_reported_shadow_read(role, region)
     role.add_to_policy(iam.PolicyStatement(
         actions=["iot:Publish"],
         # Any node's topic: node ids are not known at deploy time.

@@ -71,6 +71,7 @@ from test.itest.conftest import (
     IOT_ENDPOINT,
     REGION,
     _init_user,
+    connect_device_with_retry,
     rmng_outputs,
 )
 
@@ -591,6 +592,59 @@ def test_resident_from_node_reaches_the_shadow(resident):
     assert _link(resident.user, node_id, shadow) in sent
     # A Sidewalk from-node message notifies nobody, so it carries no notify map. Each run's group is new, so no older message's is here.
     assert "notify" not in _reported(resident.user, node_id, shadow).get("params", {})
+
+
+def test_resident_trigger_runs_an_automation_on_a_wifi_node_and_on_itself(resident, bare_device):
+    """A Sidewalk trigger that flips publishes its result to the notify rule, and the automation acts on a Wi-Fi node and on the Sidewalk node. The save publishes nothing, the first flip after it runs the automation, and a repeat reading publishes nothing. The action writes params the trigger does not watch, so it cannot fire the trigger again."""
+    user, node_id, group_id = resident.user, resident.node_id, resident.group_id
+    target = bare_device()
+    assert connect_device_with_retry(target), "target MQTT connect"
+    assert user.do_user_node_assoc(target, group_id) is None, "associating the target"
+    automation_id = None
+    try:
+        assert target.wait_for_group_info(), "the target's group info"
+        target.set_node_config({"devices": [{"id": "Light", "type": "esp.device.lightbulb", "params": [
+            {"id": "Brightness", "type": "esp.param.brightness", "data_type": "int", "properties": ["read", "write"]}]}]})
+        assert target.subscribe(topic=f"rainmaker/nodes/{target.node_thing_name}/user/params-{group_id}/params")
+        brightness = 10 + int(resident.run, 16) % 80
+        name = f"Automation {resident.run}"
+        created = user.create_automation(group_id, {
+            "name": f"Sidewalk trigger {resident.run}",
+            "conditions": {"and": [f"{node_id}~placeholder~power-on"]},
+            # The Sidewalk target's Name reaches the shadow only once IoT Wireless takes the frame carrying its Brightness (see _send_until_sent), so the action sets both.
+            "actions": {"targets": [{"node": target.node_thing_name, "path": "Light.Brightness", "value": brightness},
+                                    {"node": node_id, "path": "Light", "value": {"Name": name, "Brightness": brightness}}]},
+        })
+        assert created, "creating the automation"
+        automation_id = created["automation_id"]
+        trigger = {"id": f"{node_id}~{automation_id}~power-on", "path": "Light.Power", "operator": "eq", "value": True}
+
+        def power(on):
+            resident.sim.send({"Light": {"Power": on}})
+            _wait_for(lambda: _light(user, node_id, resident.shadow).get("Power") is on, f"Power {on} in the shadow")
+
+        power(False)
+        assert user.set_node_trigger(group_id, node_id, json.dumps({"triggers": [trigger]}))
+        assert target.wait_for_params_message(timeout=NEG_WINDOW) is None, "the save ran the automation"
+        resident.sim.send({"Light": {"Power": True}})
+        message = target.wait_for_params_message(timeout=ASYNC_TIMEOUT)
+        assert message is not None, "the first flip after the save did not run the automation on the Wi-Fi node"
+        assert message.get("Light", {}).get("Brightness") == brightness, message
+        _wait_for(lambda: _light(user, node_id, resident.shadow).get("Name") == name,
+                  "the automation's action on the Sidewalk node to be handed to IoT Wireless")
+
+        hue = 10 + int(resident.run, 16) % 300
+        resident.sim.send({"Light": {"Power": True, "Hue": hue}})
+        _wait_for(lambda: _light(user, node_id, resident.shadow).get("Hue") == hue, "the repeat reading in the shadow")
+        assert target.wait_for_params_message(timeout=NEG_WINDOW) is None, "a repeat reading ran the automation again"
+        power(False)
+        resident.sim.send({"Light": {"Power": True}})
+        assert target.wait_for_params_message(timeout=ASYNC_TIMEOUT) is not None, "the automation did not run after its condition cleared and held again"
+    finally:
+        if automation_id:
+            user.delete_automation(group_id, automation_id)
+        user.delete_node_trigger(group_id, node_id)
+        resident.groups.remove_node_from_group(group_id, target.node_thing_name)
 
 
 def test_resident_to_node_on_its_plugin_topic_reaches_the_radio(resident):

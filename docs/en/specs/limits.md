@@ -13,7 +13,7 @@ page for the deployment's region before designing against a number.
 | Concurrent connections per account         | 500,000    | S     |                                                                                                                   |
 | Subscriptions per connection               | 50         | S     | Binds an app holding many, not a node                                                                             |
 | Topic subscriptions per SUBSCRIBE          | 8          | H     | A node with many subgroups splits its subscribe                                                                   |
-| MQTT payload                               | 128 KB     | H     | One params publish, node config, or timeseries batch                                                              |
+| MQTT payload                               | 128 KB     | H     | One params publish, node config, timeseries batch, or one message's trigger results from a node whose triggers core evaluates (all ids together) |
 | Shadow document                            | 8 KB       | H     | Whole reported state; grows with device/param count                                                               |
 | Shadow JSON depth                          | 8          | H     | `state.reported.params.<device>.<param>` is 5                                                                     |
 | Shadow name                                | 64 B       | H     | `params-<group>[-<sub>…]` is ≤25 B — why ids are short                                                            |

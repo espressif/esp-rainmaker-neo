@@ -360,3 +360,29 @@ func (nc NodeCfg) GetTimeSeriesParams() []timeseries_db.ParamKey {
 	}
 	return append(qualified, bare...)
 }
+
+// GetParamValue reads raw as firmware coerces it to the param's data_type when it evaluates a trigger: a bool also from 0 or 1, an int only from a whole number, a float as float32; a write to the node is checked by typeMismatch, which refuses 0 or 1 for a bool.
+func (p NodeCfgDeviceParam) GetParamValue(raw interface{}) (interface{}, bool) {
+	switch p.DataType {
+	case DataTypeBool:
+		if boolean, ok := raw.(bool); ok {
+			return boolean, true
+		}
+		number, ok := utils.ToNumber(raw)
+		return number == 1, ok && (number == 0 || number == 1)
+	case DataTypeInt:
+		number, ok := utils.ToNumber(raw)
+		if !ok {
+			return nil, false
+		}
+		integer, ok := utils.ToInt64(number)
+		return integer, ok
+	case DataTypeFloat:
+		number, ok := utils.ToNumber(raw)
+		return float32(number), ok
+	case DataTypeString:
+		text, ok := raw.(string)
+		return text, ok
+	}
+	return nil, false
+}

@@ -20,6 +20,7 @@ from transport_plugin import (
     grant_node_record_read,
     grant_receive_access,
     grant_timeseries_recording,
+    grant_trigger_results,
 )
 
 from app_common import (
@@ -189,7 +190,8 @@ class RMNGSidewalkWirelessStack(Stack):
         grant_receive_access(lambda_role, SIDEWALK_TRANSPORT, self.rmng_region, presence=False)
         # Decoding a frame needs the config on the node record.
         grant_node_record_read(lambda_role, self.rmng_region)
-        # src/sidewalk/transport is cloud-evaluated: core records its points.
+        # The radio neither evaluates its triggers nor publishes points, so the from-node Lambda does both.
+        grant_trigger_results(lambda_role, self.rmng_region)
         grant_timeseries_recording(lambda_role, self.rmng_region)
 
         aws_lambda_name = Fn.join("", [f"{common_resources.prefix}sidewalk-from-node-", self.rmng_region])

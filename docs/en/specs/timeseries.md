@@ -312,8 +312,8 @@ SQS mode provides queuing, invocation batching, retry isolation, and
 backpressure during bursts instead of mapping every MQTT publish directly to
 a concurrent Lambda invocation.
 
-**Points core records for a cloud-evaluated node.** A cloud-evaluated
-transport, whose radio has no ts topic, has core record its points (Sidewalk,
+**Points core records for a node whose device publishes none.** A radio
+with no ts topic has core record its points (Sidewalk,
 [Transports](node_params_messaging.md#what-a-plugin-declares)). On each message from the node core builds one batch
 from the reported params and publishes it through Basic Ingest to
 `$aws/rules/node_ts_batch_rule/rainmaker/nodes/{node_id}/ts/{topic_name}/batch`,
@@ -340,6 +340,8 @@ aggregation and queries are unchanged.
   starts a new shadow with no timezone, so until it is set again the points
   bucket in UTC, a change as §2.5 describes.
 - At most 100 points per message, as for firmware; a larger message is split.
+- The points are published after the node's trigger results and the shadow
+  write, so a failed recording repeats both on the retry.
 - A retried message publishes the same points again. The raw table keys on
   `(node_key_dt, ts)`, so the rewrite is a `MODIFY`, or no stream record when
   nothing changed, and the processor, which takes only `INSERT`, counts it

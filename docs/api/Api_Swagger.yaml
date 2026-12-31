@@ -4572,6 +4572,10 @@ paths:
         must contain a `triggers` array; every entry must have a unique string `id`.
         Writing triggers also bumps the node's trigger version and notifies the
         device over MQTT.
+
+        A Sidewalk node is not notified: the cloud evaluates its triggers on each
+        message the node sends. As on a device, a trigger that cannot be
+        evaluated is stored and never fires.
       tags:
         - Node Trigger
       security:
@@ -4605,6 +4609,7 @@ paths:
       summary: Delete node triggers
       description: |
         Removes the trigger configuration from the node and notifies the device.
+        A Sidewalk node is not notified.
       tags:
         - Node Trigger
       security:
@@ -7796,9 +7801,8 @@ components:
       example:
         triggers:
           - id: "t1"
-            type: "param"
             path: "Light.Power"
-            operator: "=="
+            operator: "eq"
             value: true
 
     NodeTrigger:
@@ -7806,13 +7810,38 @@ components:
       required:
         - id
       description: |
-        A node-side trigger definition. The server enforces only the presence
-        and uniqueness of `id`; any additional fields are passed through to the
-        device and interpreted by the firmware.
+        A node-side trigger definition. The server enforces the presence and
+        uniqueness of `id`; any additional fields are passed through to the
+        device and interpreted by the firmware, or for a Sidewalk node read by
+        the cloud.
+
+        An enabled trigger needs `path`, `operator` and `value`. A trigger that
+        lacks them, or names a parameter or comparison the node cannot run, is
+        stored and never fires.
       properties:
         id:
           type: string
           description: Unique trigger identifier within this node.
+        path:
+          type: string
+          description: The parameter to watch, as `Device.Param`.
+          example: "Light.Power"
+        operator:
+          type: string
+          enum: [eq, ne, gt, lt, ge, le]
+          description: |
+            `gt`, `lt`, `ge` and `le` apply to `int` and `float` parameters only.
+        value:
+          description: The value to compare the reported one with, of the parameter's data type.
+        enabled:
+          type: boolean
+          default: true
+          description: A disabled trigger is stored but never evaluated.
+        retrigger:
+          type: boolean
+          default: false
+          description: |
+            false reports the trigger only when its result flips; true also reports it each time its result is true again, so an automation runs again each time. Applied where the triggers are evaluated: by the node, or by the cloud for a Sidewalk node.
         message:
           type: string
       additionalProperties: true

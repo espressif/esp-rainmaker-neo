@@ -94,8 +94,9 @@ IOT_RESOURCES = {
     'DEVICE_VIDEO_ROLE_ALIAS': 'rmng-node-video-role-v1',
 }
 
-# Go twin: node.TimeseriesBatchRuleName, through which core publishes for a node whose device publishes no points.
+# Go twins: node.TimeseriesBatchRuleName and trigger's notifyRuleName, through which core publishes for a node whose device publishes neither.
 IOT_RULE_NAMES = {
+    'NODE_NOTIFY': 'node_notify_rule',
     'NODE_TS_BATCH': 'node_ts_batch_rule',
 }
 

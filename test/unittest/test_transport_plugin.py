@@ -25,6 +25,7 @@ from transport_plugin import (  # noqa: E402
     TransportPlugin,
     grant_receive_access,
     grant_timeseries_recording,
+    grant_trigger_results,
 )
 
 import app_common  # noqa: E402
@@ -137,11 +138,12 @@ def test_only_a_receive_role_that_reports_presence_may_call_the_presence_handler
         assert bool(invokes) == presence
 
 
-@pytest.mark.parametrize("grant, rule_topic, reads_shadow", [
-    (grant_timeseries_recording, "$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch", True),
-], ids=["timeseries"])
-def test_a_receive_role_publishes_only_with_a_cloud_grant_and_only_into_its_rule(grant, rule_topic, reads_shadow):
-    """Timeseries recording also reads a shadow, for the node's timezone."""
+@pytest.mark.parametrize("grant, rule_topic", [
+    (grant_trigger_results, "$aws/rules/node_notify_rule/rainmaker/nodes/*/notify/*"),
+    (grant_timeseries_recording, "$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch"),
+], ids=["trigger_results", "timeseries"])
+def test_a_role_publishes_only_with_a_cloud_grant_and_only_into_its_rule(grant, rule_topic):
+    """Each also reads a shadow: trigger evaluation for the reported params, timeseries recording for the node's timezone."""
     for cloud in (False, True):
         app = cdk.App()
         stack = Stack(app, "radio", env=cdk.Environment(account="123456789012", region=STACK_REGION))
@@ -160,7 +162,7 @@ def test_a_receive_role_publishes_only_with_a_cloud_grant_and_only_into_its_rule
         resource = json.dumps(publishes[0]["Resource"])
         assert f"arn:aws:iot:{DATA_REGION}:" in resource
         assert f":topic/{rule_topic}" in resource
-        assert len(reads) == int(reads_shadow)
+        assert len(reads) == 1
         assert all(f"arn:aws:iot:{DATA_REGION}:" in json.dumps(read["Resource"]) for read in reads)
 
 
