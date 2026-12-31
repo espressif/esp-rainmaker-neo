@@ -385,6 +385,8 @@ MOCK_VENDOR_LINK_SUFFIX = '/link/MOCKVENDOR'
 def _snapshot_alexa_config(admin):
     """The deployment's live manual-setup inputs, or None when Alexa is not configured. The secret is never returned by the API, so it is read from SSM."""
     response = admin.alexa_get_configuration()
+    # Any other answer read as "not configured" would make the restore delete the live credentials.
+    assert response.status_code in (200, 404), f"snapshot failed: {response.status_code} {response.text}"
     body = response.json() if response.status_code == 200 else {}
     if not body.get('client_id'):
         return None
@@ -397,7 +399,9 @@ def _snapshot_alexa_config(admin):
 def _restore_alexa_config(admin, snapshot):
     """Put back what the run replaced. A manual POST re-grants and re-stores the old skill and clears the status; with nothing to restore, remove what the run added."""
     if snapshot:
-        response = admin.alexa_post_configuration(**snapshot)
+        # The API refuses an empty redirect_uris, the state an upgrade from 0.8.x leaves; _remove_mock_redirect_uris drops this stand-in again.
+        redirect_uris = snapshot['redirect_uris'] or ['https://example.com' + MOCK_VENDOR_LINK_SUFFIX]
+        response = admin.alexa_post_configuration(**{**snapshot, 'redirect_uris': redirect_uris})
         assert response.status_code == 200, f"restore failed: {response.status_code} {response.text}"
         return
     for region, arn in ALEXA_REGION_ARNS:
@@ -484,9 +488,19 @@ def test_alexa_auto_configuration_end_to_end(admin_user, webhook_mock):
         assert response.status_code == 200, f"disconnect failed: {response.status_code} {response.text}"
         assert 'lwa_client_id' not in admin_user.alexa_get_configuration().json()
     finally:
-        _restore_alexa_config(admin_user, snapshot)
-        _restore_lwa_connection(lwa_snapshot)
-        _remove_mock_redirect_uris(admin_user)
+        # Only the errors' text is reported: pytest prints frame arguments, and the restores' hold live secrets.
+        errors = []
+        for cleanup, args in (
+            (_restore_alexa_config, (admin_user, snapshot)),
+            (_restore_lwa_connection, (lwa_snapshot,)),
+            (_remove_mock_redirect_uris, (admin_user,)),
+        ):
+            try:
+                cleanup(*args)
+            except Exception as error:
+                errors.append(f"{cleanup.__name__}: {error!r}")
+        if errors:
+            pytest.fail("cleanup failed, the deployment may still hold mock Alexa values:\n" + "\n".join(errors))
 
 
 # ---------------------------------------------------------------------------
