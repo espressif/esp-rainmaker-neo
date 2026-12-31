@@ -56,8 +56,11 @@ certificates.
 ### 2.1 What a node is
 
 A node is a hardware device addressed by a unique `node_id` (the CN of its
-X.509 client certificate). Supported certificate algorithms today: RSA-2048,
-ECC NIST P-256 / P-384 / P-521, RSA-PSS 2048. Each node is materialised as:
+X.509 client certificate). Supported certificate keys: RSA of 2048 bits or more
+(RSA-3072 recommended) and ECC NIST P-256 / P-384 / P-521. Every registration
+path (single, bulk CSV, certificate update, reclaim) applies the same check, to
+the node certificate and to the CA certificate when one is given. Each node is
+materialised as:
 
 - An IoT Core **Thing** named after `node_id`.
 - A registered **X.509 certificate** attached to that Thing.

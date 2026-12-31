@@ -210,10 +210,10 @@ func (m *Minter) IDToken(userID, clientID string, authTime int64, claims UserCla
 	return SignRS256(token, m.signer, m.kid)
 }
 
-// rs256KeyFunc resolves a token's RSA verify key from keySet by kid, rejecting non-RSA algorithms.
+// rs256KeyFunc resolves a token's RSA verify key from keySet by kid, rejecting every algorithm but RS256, including RS384 and RS512.
 func rs256KeyFunc(keySet jwk.Set) jwt.Keyfunc {
 	return func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
+		if token.Method != jwt.SigningMethodRS256 {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		kid, ok := token.Header["kid"].(string)
@@ -223,6 +223,9 @@ func rs256KeyFunc(keySet jwk.Set) jwt.Keyfunc {
 		key, ok := keySet.LookupKeyID(kid)
 		if !ok {
 			return nil, fmt.Errorf("key %v not found in JWKS", kid)
+		}
+		if alg := key.Algorithm().String(); alg != "" && alg != jwt.SigningMethodRS256.Alg() {
+			return nil, fmt.Errorf("key %v is published for %s, not RS256", kid, alg)
 		}
 		var rawKey interface{}
 		if err := key.Raw(&rawKey); err != nil {

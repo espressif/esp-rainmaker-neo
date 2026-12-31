@@ -5,15 +5,13 @@
 package validation
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/espressif/esp-rainmaker-neo/src/utils/cryptopolicy"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
@@ -114,30 +112,8 @@ var validateCert = ValidationFunc{
 			return false
 		}
 
-		// Validate certificate key type and size: RSA2048 or ECC NIST P-256/P-384/P-521
-		pub := parsedCert.PublicKey
-		if pub == nil {
-			utils.Rlog.Debug().Msg("certificate public key is nil")
-			return false
-		}
-
-		switch key := pub.(type) {
-		case *rsa.PublicKey:
-			if key.N.BitLen() != 2048 {
-				utils.Rlog.Debug().Int("key_size", key.N.BitLen()).Msg("invalid RSA key size, must be 2048 bits")
-				return false
-			}
-		case *ecdsa.PublicKey:
-			curve := key.Curve
-			switch curve {
-			case elliptic.P256(), elliptic.P384(), elliptic.P521():
-				// Valid NIST curves
-			default:
-				utils.Rlog.Debug().Str("curve", curve.Params().Name).Msg("invalid EC curve, must be NIST P-256/P-384/P-521")
-				return false
-			}
-		default:
-			utils.Rlog.Debug().Str("key_type", fmt.Sprintf("%T", pub)).Msg("invalid key type, must be RSA-2048 or NIST P-256/P-384/P-521")
+		if err := cryptopolicy.CheckPublicKey(parsedCert.PublicKey); err != nil {
+			utils.Rlog.Debug().Err(err).Msg("certificate public key is not allowed")
 			return false
 		}
 

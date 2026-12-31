@@ -5,9 +5,12 @@
 package node_test
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -43,6 +46,25 @@ func keyAndCert(extra ...pkix.AttributeTypeAndValue) (*x509.Certificate, *ecdsa.
 	return cert, key
 }
 
+func rsaKey(bits int) *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	Expect(err).NotTo(HaveOccurred())
+	return key
+}
+
+// certPEMForKey self-signs a node-1 certificate over any signer's key, for the key types keyAndCert does not make.
+func certPEMForKey(key crypto.Signer) string {
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "node-1"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	Expect(err).NotTo(HaveOccurred())
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
 func certWithNames(extra ...pkix.AttributeTypeAndValue) *x509.Certificate {
 	cert, _ := keyAndCert(extra...)
 	return cert
@@ -73,6 +95,26 @@ var _ = Describe("the transport in a certificate", func() {
 
 		operators := aws.ToString(describe(certWithNames(pkix.AttributeTypeAndValue{Type: asn1.ObjectIdentifier{2, 5, 4, 13}, Value: "Acme Corp"})).CertificatePem)
 		Expect(node.ValidateCAAndGetNodeId(operators, "")).To(Equal("node-1"))
+	})
+
+	It("refuses a certificate and a CA whose key is weaker than AWS IoT Core takes", func() {
+		weak := certPEMForKey(rsaKey(1024))
+		_, err := node.ValidateCAAndGetNodeId(weak, "")
+		Expect(err).To(HaveOccurred())
+
+		edPub, edKey, err := ed25519.GenerateKey(rand.Reader)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(edPub).NotTo(BeNil())
+		_, err = node.ValidateCAAndGetNodeId(certPEMForKey(edKey), "")
+		Expect(err).To(HaveOccurred())
+
+		strong := aws.ToString(describe(certWithNames()).CertificatePem)
+		_, err = node.ValidateCAAndGetNodeId(strong, weak)
+		Expect(err).To(HaveOccurred(), "a weak CA is refused before the chain is checked")
+	})
+
+	It("accepts an RSA-3072 certificate", func() {
+		Expect(node.ValidateCAAndGetNodeId(certPEMForKey(rsaKey(3072)), "")).To(Equal("node-1"))
 	})
 
 	It("reads back the transport a claim wrote", func() {

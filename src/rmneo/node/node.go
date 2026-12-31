@@ -43,6 +43,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/certutil"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/cryptopolicy"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
@@ -1459,6 +1460,9 @@ func ValidateCAAndGetNodeId(nodeCert string, caCert string) (string, error) {
 	if err != nil {
 		return "", rmerror.NewRMError(fmt.Errorf("failed to parse certificate"), "")
 	}
+	if err := cryptopolicy.CheckPublicKey(cert.PublicKey); err != nil {
+		return "", rmerror.NewRMError(err, "certificate key is not allowed").WithClientStatus(http.StatusBadRequest, "The certificate key type or size is not supported")
+	}
 
 	if transport, err := TransportFromCertificate(cert); err != nil {
 		return "", err
@@ -1475,6 +1479,9 @@ func ValidateCAAndGetNodeId(nodeCert string, caCert string) (string, error) {
 		caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
 		if err != nil {
 			return "", rmerror.NewRMError(err, "failed to parse CA certificate")
+		}
+		if err := cryptopolicy.CheckPublicKey(caCert.PublicKey); err != nil {
+			return "", rmerror.NewRMError(err, "CA certificate key is not allowed").WithClientStatus(http.StatusBadRequest, "The CA certificate key type or size is not supported")
 		}
 
 		if err := certutil.VerifyCertificateChain(cert, caCert); err != nil {
