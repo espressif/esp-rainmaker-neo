@@ -71,6 +71,18 @@ The established admin onboarding paths — single-node certificate upload on
 unaffected and remain admin-only in every deployment mode. Assisted
 claiming is an additional path, enabled per deployment.
 
+**Do not use assisted claiming for production Wi-Fi devices.** It suits
+development and prototyping, where making a certificate per device is not worth
+it. A claim does not prove that the hardware exists or that the caller has it
+(§2.3), and each user can claim only a limited number of nodes (§5.5). For
+production, generate each device's certificate at manufacture and register it
+through the admin paths above.
+
+This advice also applies to the [Sidewalk claim](sidewalk.md), which proves no
+more than a Wi-Fi claim. It creates the device's Sidewalk credentials, and admin
+registration does not support Sidewalk devices yet, so the claim is the only way
+to add one today.
+
 ### 2.2 Variants
 
 | Variant | Possession proof | Node ID keyed on | Quota |
@@ -202,6 +214,12 @@ with an identical subject but different keys.
 Binding reuses the shared node register/update helpers. On a first claim the
 Thing is created and the certificate attached; on a re-claim the new certificate
 is attached and every previously attached one deactivated and detached.
+
+Re-claim lets a Wi-Fi node recover from a flash erase. The erase destroys the private
+key, which has no backup because it never leaves the device, and the old
+certificate is useless without it. The device generates a new key pair and the
+same user claims it again: the node ID is unchanged, so the node reconnects to
+its existing data and group. A different user's claim creates a new node.
 
 Re-claim is the ordinary path after a factory erase, not a rare operator
 correction, so the replacement carries the claim's services and roles and fires the
