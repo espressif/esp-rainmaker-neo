@@ -149,9 +149,10 @@ type Issuer interface {
 // SigningIssuer signs with any crypto.Signer against a fixed CA certificate.
 // Production wires a KMS-backed signer; tests can supply a local key.
 type SigningIssuer struct {
-	caCert *x509.Certificate
-	caPEM  string
-	signer crypto.Signer
+	caCert             *x509.Certificate
+	caPEM              string
+	signer             crypto.Signer
+	signatureAlgorithm x509.SignatureAlgorithm
 }
 
 // NewSigningIssuer builds an issuer from a PEM-encoded CA certificate and the
@@ -191,11 +192,16 @@ func NewSigningIssuer(caCertPEM string, signer crypto.Signer) (*SigningIssuer, e
 	if !caPub.Equal(signerPub) {
 		return nil, rmerror.NewRMError(nil, "signer key does not match the issuing certificate")
 	}
+	signatureAlgorithm, err := signatureAlgorithmFor(caPub)
+	if err != nil {
+		return nil, err
+	}
 
 	return &SigningIssuer{
-		caCert: caCert,
-		caPEM:  caCertPEM,
-		signer: signer,
+		caCert:             caCert,
+		caPEM:              caCertPEM,
+		signer:             signer,
+		signatureAlgorithm: signatureAlgorithm,
 	}, nil
 }
 
@@ -263,7 +269,7 @@ func (i *SigningIssuer) Issue(ctx context.Context, pub crypto.PublicKey, p Profi
 		Subject:               subjectName,
 		NotBefore:             now.Add(-clockSkew),
 		NotAfter:              notAfter,
-		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		SignatureAlgorithm:    i.signatureAlgorithm,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  false,
@@ -298,6 +304,10 @@ func NewSelfSignedCA(commonName string, subject Subject, signer crypto.Signer, v
 		return "", rmerror.NewRMError(nil, "signer key is not ECDSA")
 	}
 
+	signatureAlgorithm, err := signatureAlgorithmFor(pub)
+	if err != nil {
+		return "", err
+	}
 	serial, err := randomSerial()
 	if err != nil {
 		return "", err
@@ -313,7 +323,7 @@ func NewSelfSignedCA(commonName string, subject Subject, signer crypto.Signer, v
 		Subject:               subject.pkixName(commonName),
 		NotBefore:             now.Add(-clockSkew),
 		NotAfter:              now.Add(validity),
-		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		SignatureAlgorithm:    signatureAlgorithm,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -326,6 +336,19 @@ func NewSelfSignedCA(commonName string, subject Subject, signer crypto.Signer, v
 		return "", rmerror.NewRMError(err, "failed to create CA certificate")
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), nil
+}
+
+// signatureAlgorithmFor pairs a CA key's curve with the hash of matching strength: P-256 signs with SHA-256, P-384 with SHA-384, P-521 with SHA-512.
+func signatureAlgorithmFor(caPub *ecdsa.PublicKey) (x509.SignatureAlgorithm, error) {
+	switch caPub.Curve {
+	case elliptic.P256():
+		return x509.ECDSAWithSHA256, nil
+	case elliptic.P384():
+		return x509.ECDSAWithSHA384, nil
+	case elliptic.P521():
+		return x509.ECDSAWithSHA512, nil
+	}
+	return x509.UnknownSignatureAlgorithm, rmerror.NewRMError(nil, "CA key is not on a NIST P-256, P-384 or P-521 curve")
 }
 
 // ParseCertificatePEM decodes a single PEM certificate block.

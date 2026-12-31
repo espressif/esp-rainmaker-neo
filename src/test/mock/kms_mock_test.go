@@ -137,12 +137,12 @@ var _ = Describe("MockKMS", func() {
 			Expect(err.Error()).To(ContainSubstring("unsupported signing algorithm"))
 		})
 
-		It("rejects a digest that is not 32 bytes", func() {
+		It("rejects a digest that is not the size of the algorithm's hash", func() {
 			in := validInput()
 			in.Message = []byte("too short")
 			_, err := m.Sign(ctx, in)
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("32 bytes"))
+			Expect(err.Error()).To(ContainSubstring("wrong digest size"))
 		})
 
 		It("returns a NotFoundException for an unknown key ID", func() {

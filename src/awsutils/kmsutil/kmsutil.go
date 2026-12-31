@@ -30,10 +30,42 @@ type Signer struct {
 	keyID     string
 	pub       crypto.PublicKey
 	algorithm kms_types.SigningAlgorithmSpec
+	hash      crypto.Hash
 }
 
+// kmsPublicKey is what the cache holds: the public half and the key spec KMS reported for it.
+type kmsPublicKey struct {
+	pub  crypto.PublicKey
+	spec kms_types.KeySpec
+}
+
+// signing is the one algorithm a Signer uses for a key spec, and the digest it takes.
+type signing struct {
+	algorithm kms_types.SigningAlgorithmSpec
+	hash      crypto.Hash
+}
+
+// ecdsaSigning pairs each NIST curve with the hash of matching strength, as crypto/x509 does when it picks a signature algorithm for an ECDSA key.
+var ecdsaSigning = map[kms_types.KeySpec]signing{
+	kms_types.KeySpecEccNistP256: {kms_types.SigningAlgorithmSpecEcdsaSha256, crypto.SHA256},
+	kms_types.KeySpecEccNistP384: {kms_types.SigningAlgorithmSpecEcdsaSha384, crypto.SHA384},
+	kms_types.KeySpecEccNistP521: {kms_types.SigningAlgorithmSpecEcdsaSha512, crypto.SHA512},
+}
+
+// NewSigner signs with an ECDSA KMS key on P-256, P-384 or P-521, taking the algorithm from the key's own spec.
 func NewSigner(ctx context.Context, keyID string) (*Signer, error) {
-	return newSigner(ctx, keyID, kms_types.KeySpecEccNistP256, kms_types.SigningAlgorithmSpecEcdsaSha256)
+	if keyID == "" {
+		return nil, rmerror.NewRMError(nil, "kms key id is empty")
+	}
+	key, err := cachedPublicKey(ctx, keyID)
+	if err != nil {
+		return nil, err
+	}
+	how, ok := ecdsaSigning[key.spec]
+	if !ok {
+		return nil, rmerror.NewRMError(nil, fmt.Sprintf("KMS key %s has spec %s, expected an ECC NIST curve", keyID, key.spec))
+	}
+	return &Signer{ctx: ctx, keyID: keyID, pub: key.pub, algorithm: how.algorithm, hash: how.hash}, nil
 }
 
 // NewRSASigner needs only kms:Sign: minting reads no public half (the JWKS is published
@@ -43,43 +75,35 @@ func NewRSASigner(ctx context.Context, keyID string) (*Signer, error) {
 	if keyID == "" {
 		return nil, rmerror.NewRMError(nil, "kms key id is empty")
 	}
-	return &Signer{ctx: ctx, keyID: keyID, algorithm: kms_types.SigningAlgorithmSpecRsassaPkcs1V15Sha256}, nil
+	return &Signer{ctx: ctx, keyID: keyID, algorithm: kms_types.SigningAlgorithmSpecRsassaPkcs1V15Sha256, hash: crypto.SHA256}, nil
 }
 
-func newSigner(ctx context.Context, keyID string, want kms_types.KeySpec, algorithm kms_types.SigningAlgorithmSpec) (*Signer, error) {
-	if keyID == "" {
-		return nil, rmerror.NewRMError(nil, "kms key id is empty")
-	}
-
+// cachedPublicKey fetches a key's public half and spec once per execution environment.
+func cachedPublicKey(ctx context.Context, keyID string) (kmsPublicKey, error) {
 	if cached, ok := publicKeyCache.Load(keyID); ok {
-		return &Signer{ctx: ctx, keyID: keyID, pub: cached, algorithm: algorithm}, nil
+		return cached.(kmsPublicKey), nil
 	}
-
-	pub, err := publicKey(ctx, keyID, want)
+	key, err := publicKey(ctx, keyID)
 	if err != nil {
-		return nil, err
+		return kmsPublicKey{}, err
 	}
-
-	publicKeyCache.Store(keyID, pub)
-	return &Signer{ctx: ctx, keyID: keyID, pub: pub, algorithm: algorithm}, nil
+	publicKeyCache.Store(keyID, key)
+	return key, nil
 }
 
-func publicKey(ctx context.Context, keyID string, want kms_types.KeySpec) (crypto.PublicKey, error) {
+func publicKey(ctx context.Context, keyID string) (kmsPublicKey, error) {
 	out, err := awscommon.GetKMSClient().GetPublicKey(ctx, &kms.GetPublicKeyInput{
 		KeyId: aws.String(keyID),
 	})
 	if err != nil {
-		return nil, rmerror.NewRMError(err, "failed to fetch KMS public key")
+		return kmsPublicKey{}, rmerror.NewRMError(err, "failed to fetch KMS public key")
 	}
-	if out.KeySpec != want {
-		return nil, rmerror.NewRMError(nil, fmt.Sprintf("KMS key %s has spec %s, expected %s", keyID, out.KeySpec, want))
-	}
-
 	parsed, err := x509.ParsePKIXPublicKey(out.PublicKey)
 	if err != nil {
-		return nil, rmerror.NewRMError(err, "failed to parse KMS public key")
+		return kmsPublicKey{}, rmerror.NewRMError(err, "failed to parse KMS public key")
 	}
-	return parsed, nil
+
+	return kmsPublicKey{pub: parsed, spec: out.KeySpec}, nil
 }
 
 func (s *Signer) Public() crypto.PublicKey {
@@ -91,11 +115,11 @@ func (s *Signer) KeyID() string {
 }
 
 func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if opts == nil || opts.HashFunc() != crypto.SHA256 {
-		return nil, rmerror.NewRMError(nil, "KMS signer supports SHA-256 only")
+	if opts == nil || opts.HashFunc() != s.hash {
+		return nil, rmerror.NewRMError(nil, fmt.Sprintf("this KMS key signs %s digests only", s.hash))
 	}
-	if len(digest) != crypto.SHA256.Size() {
-		return nil, rmerror.NewRMError(nil, fmt.Sprintf("expected a %d-byte digest, got %d", crypto.SHA256.Size(), len(digest)))
+	if len(digest) != s.hash.Size() {
+		return nil, rmerror.NewRMError(nil, fmt.Sprintf("expected a %d-byte digest, got %d", s.hash.Size(), len(digest)))
 	}
 
 	out, err := awscommon.GetKMSClient().Sign(s.ctx, &kms.SignInput{
@@ -112,11 +136,14 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 }
 
 func RSAPublicKey(ctx context.Context, keyID string) (*rsa.PublicKey, error) {
-	pub, err := publicKey(ctx, keyID, kms_types.KeySpecRsa2048)
+	key, err := publicKey(ctx, keyID)
 	if err != nil {
 		return nil, err
 	}
-	rsaPub, ok := pub.(*rsa.PublicKey)
+	if key.spec != kms_types.KeySpecRsa2048 {
+		return nil, rmerror.NewRMError(nil, fmt.Sprintf("KMS key %s has spec %s, expected %s", keyID, key.spec, kms_types.KeySpecRsa2048))
+	}
+	rsaPub, ok := key.pub.(*rsa.PublicKey)
 	if !ok {
 		return nil, rmerror.NewRMError(nil, "KMS public key is not RSA")
 	}
