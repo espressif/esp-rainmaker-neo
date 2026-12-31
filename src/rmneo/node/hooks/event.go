@@ -27,7 +27,7 @@ func (n Node) RolesAndPlugin() []string {
 
 // roles drops an empty or repeated role, so no hook is invoked twice or under no name.
 func (n Node) roles() []string {
-	return collections.Difference(collections.Union(n.Roles), []string{""})
+	return collections.Difference(collections.Unique(n.Roles), []string{""})
 }
 
 func (n Node) isPlugin() bool {

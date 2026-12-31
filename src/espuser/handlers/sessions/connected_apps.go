@@ -19,6 +19,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/refreshtoken"
 	"github.com/espressif/esp-rainmaker-neo/src/espuser/signout"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/oidc"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
@@ -46,7 +47,8 @@ func connectedApps(families []refresh_tokens_db.FamilyEntry) []ClientView {
 	}
 	apps := make([]ClientView, 0, len(byClient))
 	for _, app := range byClient {
-		app.Scopes = slices.Compact(slices.Sorted(slices.Values(app.Scopes)))
+		app.Scopes = collections.Unique(app.Scopes)
+		slices.Sort(app.Scopes)
 		apps = append(apps, *app)
 	}
 	slices.SortFunc(apps, func(a, b ClientView) int {

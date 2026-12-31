@@ -18,6 +18,18 @@ paths:
 | OAuth error response | `oidc.OAuthErrorResp(status, code, description)` | `src/utils/oidc` |
 | AWS clients and region | `awscommon.GetDynamoDBClient()` and siblings, `awscommon.GetRmngRegion()` | `src/utils/awscommon` |
 | RBAC actions | the constants in `src/utils/actions.go` | `src/utils/actions.go` |
+| Slice: contains, find, sort, copy | `slices.Contains`, `slices.ContainsFunc`, `slices.IndexFunc`, `slices.SortFunc`, `slices.Clone` | Go standard library |
+| Slice: remove by a condition, split into chunks | `slices.DeleteFunc`, `slices.Chunk` | Go standard library |
+| Slice: remove duplicates, union, difference | `collections.Unique(items)`, `collections.Union(lists...)`, `collections.Difference(a, b)` | `src/utils/collections/slice.go` |
+| Map: copy, merge, sorted keys | `maps.Clone`, `maps.Copy`, `slices.Sorted(maps.Keys(m))` | Go standard library |
+| Struct: convert to or from a map or another struct | `utils.ConvertAnyToAny(source, &target)` | `src/utils/type.go` |
+| Struct: compare | `==`, or `reflect.DeepEqual` when it holds slices or maps | Go standard library |
+| JSON: nested map from a dotted path, `"Light.Power"` -> `{"Light": {"Power": value}}` | `jsonutil.ToJson(path, value)` | `src/utils/jsonutil` |
+| JSON: what changed between two maps | `convert.ComputeJSONDelta(old, new)` | `src/utils/convert/json.go` |
+| Set | `map[T]bool`, checked with `set[item]` | Go built-in |
+| Pointer to a value | `utils.Ptr(value)` | `src/utils/type.go` |
+| Untyped value (`any`) to string, number or bool | `utils.ToString`, `utils.ToNumber`, `utils.ToBool` | `src/utils/type.go` |
+| Run a function over a list in parallel | `parallel.ProcessParallel` | `src/utils/parallel` |
 
 ## Layers
 
@@ -44,6 +56,7 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 - Product rules (roles, permissions, defaults) live in a service package, never in `src/utils`; a DB package that stores them keeps its own storage struct instead of importing the rule types.
 - An entity has two or three structs: the storage struct in its DB package (see DynamoDB Access below), the external API or MQTT struct with `json` tags, and, when the service package needs fields the other two do not carry, one used inside the service package with no `json` tags. The API struct lives in the handler, or in the service package when two handlers share it.
 - Two handlers that need the same logic get it from a service package or a utility function in `src/utils`.
+- Logic that is the same for different types, such as contains, sort or find, is one generic function, not a copy per type: use the standard `slices` or `maps` package, else add a function with type parameters to `src/utils/collections`, in `slice.go` for slices or `map.go` for maps.
 - When a handler needs a DB call, add or extend an operation in the service package and call that.
 
 ## Naming

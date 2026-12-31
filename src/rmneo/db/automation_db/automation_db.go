@@ -39,6 +39,7 @@ import (
 	ddbu "github.com/espressif/esp-rainmaker-neo/src/awsutils/dynamodbutil"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
@@ -133,15 +134,13 @@ func (adb *AutomationDB) CreateAutomation(groupID, automationID string, payload 
 // Conditions structure: {"and": ["trigger1", "trigger2"], "or": ["trigger3", "trigger4"]}
 func extractTriggerIDs(conditions map[string]interface{}) []string {
 	var triggerIDs []string
-	seen := make(map[string]bool)
 
 	// Process "and" conditions
 	if andConditions, exists := conditions["and"]; exists {
 		if andArray, ok := andConditions.([]interface{}); ok {
 			for _, item := range andArray {
-				if triggerID, ok := item.(string); ok && !seen[triggerID] {
+				if triggerID, ok := item.(string); ok {
 					triggerIDs = append(triggerIDs, triggerID)
-					seen[triggerID] = true
 				}
 			}
 		}
@@ -151,15 +150,14 @@ func extractTriggerIDs(conditions map[string]interface{}) []string {
 	if orConditions, exists := conditions["or"]; exists {
 		if orArray, ok := orConditions.([]interface{}); ok {
 			for _, item := range orArray {
-				if triggerID, ok := item.(string); ok && !seen[triggerID] {
+				if triggerID, ok := item.(string); ok {
 					triggerIDs = append(triggerIDs, triggerID)
-					seen[triggerID] = true
 				}
 			}
 		}
 	}
 
-	return triggerIDs
+	return collections.Unique(triggerIDs)
 }
 
 // createTriggerValueMap creates a map of trigger IDs to their initial values (false)

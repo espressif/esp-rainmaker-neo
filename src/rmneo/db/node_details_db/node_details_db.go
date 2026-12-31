@@ -91,7 +91,7 @@ func (nd *NodeDetails) UnmarshalDynamoDBAttributeValue(av types.AttributeValue) 
 		if nodeType := ddbu.StringAttr(attrs, legacyColNodeType); nodeType != "" {
 			legacyRoles = append([]string{nodeType}, legacyRoles...)
 		}
-		nd.roles = collections.Union(legacyRoles)
+		nd.roles = collections.Unique(legacyRoles)
 	}
 	nd.services = ddbu.StringListAttr(attrs, nodeDetailsColServices)
 	if _, ok := attrs[nodeDetailsColServices]; !ok {

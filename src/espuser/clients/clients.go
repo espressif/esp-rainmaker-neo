@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/espressif/esp-rainmaker-neo/src/utils/collections"
@@ -248,7 +247,7 @@ func (c *ClientResponse) Display() Display {
 func (s *Service) Displays(clientIDs []string) (map[string]Display, error) {
 	out := map[string]Display{}
 	var registered []string
-	for _, id := range slices.Compact(slices.Sorted(slices.Values(clientIDs))) {
+	for _, id := range collections.Unique(clientIDs) {
 		if !isMetadataDocumentClientID(id) {
 			registered = append(registered, id)
 			continue

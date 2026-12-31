@@ -4,6 +4,8 @@
 
 package collections
 
+import "slices"
+
 func Contains[T comparable](slice []T, item T) bool {
 	for _, s := range slice {
 		if s == item {
@@ -38,15 +40,7 @@ func SlicesEqual[T comparable](slice1, slice2 []T) bool {
 
 // Union is the entries of every list in order, each once: Union([a b], [b c]) -> [a b c].
 func Union[T comparable](lists ...[]T) []T {
-	var out []T
-	for _, list := range lists {
-		for _, item := range list {
-			if !Contains(out, item) {
-				out = append(out, item)
-			}
-		}
-	}
-	return out
+	return Unique(slices.Concat(lists...))
 }
 
 // Difference is the entries of a that b lacks: Difference([a b], [b]) -> [a].
@@ -58,4 +52,17 @@ func Difference[T comparable](a, b []T) []T {
 		}
 	}
 	return out
+}
+
+// Unique is items in their original order, each value once: Unique([b a b]) -> [b a].
+func Unique[T comparable](items []T) []T {
+	seen := make(map[T]bool, len(items))
+	var unique []T
+	for _, item := range items {
+		if !seen[item] {
+			seen[item] = true
+			unique = append(unique, item)
+		}
+	}
+	return unique
 }
