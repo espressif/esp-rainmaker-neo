@@ -317,7 +317,7 @@ ses setup-sender --mailpit                  # mint a test address and open the l
 test-data setup
 bot-user create
 sidewalk-sim light1 --init                 # an unprovisioned Sidewalk device; app-sim sidewalk-prov provisions it
-sidewalk-sim light1                        # its prompt: send {"Light":{"Power":true}}, status
+sidewalk-sim light1                        # its prompt: send {"Light":{"Power":true}}, locate 11.11 22.22 560, status
 ```
 
 ### `device` — a physical node

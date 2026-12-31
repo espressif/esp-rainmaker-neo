@@ -107,22 +107,21 @@ func (m *IoTDataPlaneMock) UpdateThingShadow(ctx context.Context, params *iotdat
 	}
 
 	// Merge the new shadow data into the existing shadow
-	if existingShadow.State == nil {
-		existingShadow.State = newShadow.State
-	} else if newShadow.State != nil {
+	if existingShadow.State == nil && newShadow.State != nil {
+		existingShadow.State = &AwsShadowState{}
+	}
+	if newShadow.State != nil {
 		if newShadow.State.Reported != nil {
 			if existingShadow.State.Reported == nil {
-				existingShadow.State.Reported = newShadow.State.Reported
-			} else {
-				mergeShadowParams(existingShadow.State.Reported, newShadow.State.Reported)
+				existingShadow.State.Reported = map[string]interface{}{}
 			}
+			mergeShadowParams(existingShadow.State.Reported, newShadow.State.Reported)
 		}
 		if newShadow.State.Desired != nil {
 			if existingShadow.State.Desired == nil {
-				existingShadow.State.Desired = newShadow.State.Desired
-			} else {
-				mergeShadowParams(existingShadow.State.Desired, newShadow.State.Desired)
+				existingShadow.State.Desired = map[string]interface{}{}
 			}
+			mergeShadowParams(existingShadow.State.Desired, newShadow.State.Desired)
 		}
 	}
 
@@ -145,13 +144,15 @@ func (m *IoTDataPlaneMock) UpdateThingShadow(ctx context.Context, params *iotdat
 	}, nil
 }
 
-// Helper function to merge shadow params
+// mergeShadowParams merges as AWS does, where a null deletes the key (https://docs.aws.amazon.com/iot/latest/developerguide/device-shadow-document.html).
 func mergeShadowParams(existing, new map[string]interface{}) {
 	if existing == nil || new == nil {
 		return
 	}
 	for k, v := range new {
 		switch v := v.(type) {
+		case nil:
+			delete(existing, k)
 		case map[string]interface{}:
 			if existing[k] == nil {
 				existing[k] = make(map[string]interface{})

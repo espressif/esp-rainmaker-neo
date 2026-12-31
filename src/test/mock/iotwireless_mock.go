@@ -45,6 +45,8 @@ type IoTWirelessMock struct {
 	Profiles map[string]*iotwireless.GetDeviceProfileOutput
 	// Created records every CreateWirelessDevice that minted a device, in order.
 	Created []iotwireless.CreateWirelessDeviceInput
+	// Updated records every UpdateWirelessDevice that changed a device, in order.
+	Updated []iotwireless.UpdateWirelessDeviceInput
 	// Sent records every to-node message in order.
 	Sent []SentToNode
 
@@ -286,14 +288,25 @@ func (m *IoTWirelessMock) validateCreate(input iotwireless.CreateWirelessDeviceI
 	if input.Sidewalk == nil || aws.ToString(input.Sidewalk.DeviceProfileId) == "" {
 		return &types.ValidationException{Message: aws.String("Sidewalk.DeviceProfileId is required")}
 	}
+	if err := validatePositioning(input.Positioning, input.Sidewalk.Positioning); err != nil {
+		return err
+	}
 	if _, ok := m.Profiles[aws.ToString(input.Sidewalk.DeviceProfileId)]; !ok {
 		return &types.ResourceNotFoundException{Message: aws.String("device profile not found")}
 	}
 	return nil
 }
 
+// validatePositioning refuses what AWS documents no meaning for: positioning enabled with nowhere to send a position.
+func validatePositioning(status types.PositioningConfigStatus, positioning *types.SidewalkPositioning) error {
+	if status == types.PositioningConfigStatusEnabled && (positioning == nil || aws.ToString(positioning.DestinationName) == "") {
+		return &types.ValidationException{Message: aws.String("mock requires Sidewalk.Positioning.DestinationName with Positioning Enabled")}
+	}
+	return nil
+}
+
 func sameCreate(a, b iotwireless.CreateWirelessDeviceInput) bool {
-	return aws.ToString(a.Name) == aws.ToString(b.Name) &&
+	return aws.ToString(a.Name) == aws.ToString(b.Name) && a.Positioning == b.Positioning &&
 		aws.ToString(a.DestinationName) == aws.ToString(b.DestinationName) &&
 		a.Sidewalk != nil && b.Sidewalk != nil &&
 		aws.ToString(a.Sidewalk.DeviceProfileId) == aws.ToString(b.Sidewalk.DeviceProfileId)
@@ -346,15 +359,55 @@ func (m *IoTWirelessMock) GetWirelessDevice(
 	meta := m.meta[id]
 	if meta.Sidewalk != nil {
 		sidewalk.DeviceProfileId = meta.Sidewalk.DeviceProfileId
+		sidewalk.Positioning = meta.Sidewalk.Positioning
 	}
 	return &iotwireless.GetWirelessDeviceOutput{
 		Id:              aws.String(id),
 		Arn:             createOutput(id).Arn,
 		Name:            meta.Name,
 		DestinationName: meta.DestinationName,
+		Positioning:     meta.Positioning,
 		Type:            types.WirelessDeviceTypeSidewalk,
 		Sidewalk:        &sidewalk,
 	}, nil
+}
+
+// UpdateWirelessDevice supports only what a caller changes, the positioning.
+func (m *IoTWirelessMock) UpdateWirelessDevice(
+	ctx context.Context, params *iotwireless.UpdateWirelessDeviceInput,
+	optFns ...func(*iotwireless.Options),
+) (*iotwireless.UpdateWirelessDeviceOutput, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.errFor("UpdateWirelessDevice"); err != nil {
+		return nil, err
+	}
+	id := aws.ToString(params.Id)
+	if _, ok := m.Devices[id]; !ok {
+		return nil, &types.ResourceNotFoundException{Message: aws.String("wireless device not found")}
+	}
+	if params.Name != nil || params.Description != nil || params.DestinationName != nil || params.LoRaWAN != nil {
+		return nil, &types.ValidationException{Message: aws.String("mock updates only the positioning")}
+	}
+	var positioning *types.SidewalkPositioning
+	if params.Sidewalk != nil {
+		positioning = params.Sidewalk.Positioning
+	}
+	if err := validatePositioning(params.Positioning, positioning); err != nil {
+		return nil, err
+	}
+	meta := m.meta[id]
+	meta.Positioning = params.Positioning
+	sidewalk := types.SidewalkCreateWirelessDevice{}
+	if meta.Sidewalk != nil {
+		sidewalk = *meta.Sidewalk
+	}
+	sidewalk.Positioning = positioning
+	meta.Sidewalk = &sidewalk
+	m.meta[id] = meta
+	m.Updated = append(m.Updated, *params)
+	return &iotwireless.UpdateWirelessDeviceOutput{}, nil
 }
 
 func (m *IoTWirelessMock) DeleteWirelessDevice(
@@ -401,6 +454,7 @@ func (m *IoTWirelessMock) Reset() {
 	m.Devices = make(map[string]*types.SidewalkDevice)
 	m.Profiles = make(map[string]*iotwireless.GetDeviceProfileOutput)
 	m.Created = nil
+	m.Updated = nil
 	m.Sent = nil
 	m.Errors = make(map[string]error)
 	m.NextDeviceID = ""

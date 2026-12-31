@@ -44,9 +44,7 @@ _ZERO = {'bool': False, 'int': 0, 'float': 0.0}
 
 
 def initial_params(config):
-    """What a freshly flashed device holds: a Name is its device's id, a bool, int or float its bounds' min or zero, and
-    any other param nothing until it is written. {"devices": [{"id": "Light", "params": [Power: bool]}]} ->
-    {"Light": {"Power": False}}."""
+    """What a freshly flashed device holds: a Name is its device's id, the location consent true, a bool, int or float its bounds' min or zero, and any other param nothing until it is written. {"devices": [{"id": "Light", "params": [Power: bool]}]} -> {"Light": {"Power": False}}."""
     out = {}
     for owner in config.get('devices', []) + config.get('services', []):
         values = {}
@@ -54,6 +52,8 @@ def initial_params(config):
             kind = str(p.get('data_type', '')).lower()
             if p.get('type') in sidewalk.METADATA_PARAM_TYPES:
                 values[p['id']] = owner['id']
+            elif p.get('type') == sidewalk.CONSENT_PARAM_TYPE:
+                values[p['id']] = True
             elif kind in _ZERO:
                 values[p['id']] = (p.get('bounds') or {}).get('min', _ZERO[kind])
         if values:
@@ -251,6 +251,16 @@ class SidewalkDeviceSim:
         state['params'] = held
         self._save(state)
         return event
+
+    def send_location(self, latitude, longitude, altitude=None, resolved_at=None):
+        """Have AWS report this device at a position; ValueError when its config has no location service, or while it holds the consent as withheld, when a device sends no location."""
+        config = self.read_config()
+        if not any(service.get('type') == sidewalk.LOCATION_SERVICE_TYPE for service in config.get('services', [])):
+            raise ValueError("the device's config has no location service")
+        found = sidewalk.consent_param(config)
+        if found and self.read_params().get(found[0], {}).get(found[1]) is False:
+            raise ValueError("the device's location consent is withheld")
+        return self.radio.publish_location(self.wireless_device_id, latitude, longitude, altitude, resolved_at)
 
     def status(self):
         """What the device would show on a debug console. Never the store's contents."""

@@ -85,6 +85,7 @@ var _ = Describe("Sidewalk Claim", func() {
 		// profileParameter is where the deployment names its device profile, read at claim time.
 		profileParameter = "/rmng/sidewalk/device-profile-id"
 		destination      = "test-sidewalk-destination"
+		locationDest     = "test-sidewalk-location"
 		testMac          = "AA:BB:CC:DD:EE:FF"
 		normMac          = "AABBCCDDEEFF"
 		seededNode       = "00000000-0000-4000-8000-0000000000aa"
@@ -260,12 +261,14 @@ var _ = Describe("Sidewalk Claim", func() {
 		os.Setenv(deviceProfileParameterEnv, profileParameter)
 		Expect(ssmutil.StoreParameterSecure(ctx, profileParameter, profileID)).To(Succeed())
 		Expect(ssmutil.ClearCachedParameter(profileParameter)).To(Succeed())
-		os.Setenv(destinationNameEnv, destination)
+		os.Setenv(fromNodeDestinationNameEnv, destination)
+		os.Setenv(locationDestinationNameEnv, locationDest)
 		os.Setenv(deploymentTagEnv, deployment)
 		DeferCleanup(func() {
 			Expect(ssmutil.ClearCachedParameter(profileParameter)).To(Succeed())
 			os.Unsetenv(deviceProfileParameterEnv)
-			os.Unsetenv(destinationNameEnv)
+			os.Unsetenv(fromNodeDestinationNameEnv)
+			os.Unsetenv(locationDestinationNameEnv)
 			os.Unsetenv(deploymentTagEnv)
 		})
 	})
@@ -312,7 +315,8 @@ var _ = Describe("Sidewalk Claim", func() {
 				Expect(wireless.Created).To(BeEmpty())
 			},
 			Entry("no device profile parameter", deviceProfileParameterEnv),
-			Entry("no destination", destinationNameEnv),
+			Entry("no destination", fromNodeDestinationNameEnv),
+			Entry("no location destination", locationDestinationNameEnv),
 			Entry("no deployment tag", deploymentTagEnv),
 		)
 
@@ -366,6 +370,8 @@ var _ = Describe("Sidewalk Claim", func() {
 			Expect(aws.ToString(created.Name)).To(Equal(out.NodeID))
 			Expect(aws.ToString(created.DestinationName)).To(Equal(destination))
 			Expect(aws.ToString(created.Sidewalk.DeviceProfileId)).To(Equal(profileID))
+			Expect(created.Positioning).To(Equal(iotwirelesstypes.PositioningConfigStatusEnabled))
+			Expect(aws.ToString(created.Sidewalk.Positioning.DestinationName)).To(Equal(locationDest))
 			Expect(aws.ToString(created.ClientRequestToken)).NotTo(BeEmpty())
 			Expect(created.Tags).To(ContainElement(iotwirelesstypes.Tag{Key: aws.String(nodeIDTag), Value: aws.String(out.NodeID)}))
 			Expect(created.Tags).To(ContainElement(iotwirelesstypes.Tag{Key: aws.String(managedByTag), Value: aws.String(managedByValue)}))
@@ -652,6 +658,50 @@ var _ = Describe("Sidewalk Claim", func() {
 			Expect(sameDevice(again)).To(Equal(sameDevice(first)))
 			Expect(wireless.Created).To(HaveLen(1))
 		})
+
+		It("should leave a reused device's positioning alone when it already goes to the location destination", func() {
+			first := decode(claimMac(testMac))
+			Expect(sameDevice(decode(claimMac(testMac)))).To(Equal(sameDevice(first)))
+			Expect(wireless.Updated).To(BeEmpty())
+		})
+
+		DescribeTable("should turn on positioning for a reused device without it, or pointing elsewhere",
+			func(update iotwireless.UpdateWirelessDeviceInput) {
+				first := decode(claimMac(testMac))
+				update.Id = aws.String(first.WirelessDeviceID)
+				_, err := wireless.UpdateWirelessDevice(ctx, &update)
+				Expect(err).To(BeNil())
+				wireless.Updated = nil
+
+				Expect(sameDevice(decode(claimMac(testMac)))).To(Equal(sameDevice(first)))
+				Expect(wireless.Updated).To(HaveLen(1))
+				device, err := wireless.GetWirelessDevice(ctx, &iotwireless.GetWirelessDeviceInput{Identifier: aws.String(first.WirelessDeviceID), IdentifierType: iotwirelesstypes.WirelessDeviceIdTypeWirelessDeviceId})
+				Expect(err).To(BeNil())
+				Expect(device.Positioning).To(Equal(iotwirelesstypes.PositioningConfigStatusEnabled))
+				Expect(aws.ToString(device.Sidewalk.Positioning.DestinationName)).To(Equal(locationDest))
+			},
+			Entry("minted before positioning", iotwireless.UpdateWirelessDeviceInput{Positioning: iotwirelesstypes.PositioningConfigStatusDisabled}),
+			Entry("another destination", iotwireless.UpdateWirelessDeviceInput{Positioning: iotwirelesstypes.PositioningConfigStatusEnabled,
+				Sidewalk: &iotwirelesstypes.SidewalkUpdateWirelessDevice{Positioning: &iotwirelesstypes.SidewalkPositioning{DestinationName: aws.String("elsewhere")}}}),
+		)
+
+		DescribeTable("should fail a reuse whose positioning update fails, so a retry finishes it",
+			func(refusal error, status int) {
+				first := decode(claimMac(testMac))
+				_, err := wireless.UpdateWirelessDevice(ctx, &iotwireless.UpdateWirelessDeviceInput{Id: aws.String(first.WirelessDeviceID), Positioning: iotwirelesstypes.PositioningConfigStatusDisabled})
+				Expect(err).To(BeNil())
+				wireless.Errors["UpdateWirelessDevice"] = refusal
+
+				Expect(claimMac(testMac).StatusCode).To(Equal(status))
+
+				delete(wireless.Errors, "UpdateWirelessDevice")
+				Expect(sameDevice(decode(claimMac(testMac)))).To(Equal(sameDevice(first)))
+				Expect(wireless.Created).To(HaveLen(1))
+			},
+			Entry("a throttle", &iotwirelesstypes.ThrottlingException{Message: aws.String("slow down")}, http.StatusTooManyRequests),
+			Entry("a location destination that does not exist", &iotwirelesstypes.ResourceNotFoundException{Message: aws.String("no destination")}, http.StatusServiceUnavailable),
+			Entry("a denied update", &iotwirelesstypes.AccessDeniedException{Message: aws.String("denied")}, http.StatusBadGateway),
+		)
 
 		It("should mint afresh when AWS no longer has the recorded device", func() {
 			first := decode(claimMac(testMac))

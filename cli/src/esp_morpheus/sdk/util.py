@@ -15,10 +15,15 @@ import boto3
 TZ_PARAM_TYPE = "esp.param.tz"
 
 
+def service_param(config, param_type):
+    """Where a config keeps the first service param of param_type: (service id, param id), or None when it has none."""
+    return next(((svc["id"], param["id"]) for svc in config.get("services", [])
+                 for param in svc.get("params", []) if param.get("type") == param_type), None)
+
+
 def timezone_param(config):
     """Where a config keeps the timezone: (service id, param id) of its esp.param.tz, or None when it has none."""
-    return next(((svc["id"], param["id"]) for svc in config.get("services", [])
-                 for param in svc.get("params", []) if param.get("type") == TZ_PARAM_TYPE), None)
+    return service_param(config, TZ_PARAM_TYPE)
 
 
 def write_timezone(user, node_id, shadow_name, config, timezone, transport=None):

@@ -49,8 +49,11 @@ const claimResource = "/v1/sidewalk/claim"
 // deviceProfileParameterEnv names the SSM parameter holding the device profile new devices are minted against. It is read at claim time, so an operator moving to a new profile changes SSM and redeploys nothing.
 const deviceProfileParameterEnv = "SIDEWALK_DEVICE_PROFILE_PARAMETER"
 
-// destinationNameEnv is the IoT Wireless destination the from-node stack creates for this deployment.
-const destinationNameEnv = "SIDEWALK_DESTINATION_NAME"
+// fromNodeDestinationNameEnv is the IoT Wireless destination this deployment's from-node messages arrive on.
+const fromNodeDestinationNameEnv = "SIDEWALK_FROM_NODE_DESTINATION_NAME"
+
+// locationDestinationNameEnv is the IoT Wireless destination the positions AWS resolves for this deployment's devices go to.
+const locationDestinationNameEnv = "SIDEWALK_LOCATION_DESTINATION_NAME"
 
 // deploymentTagEnv is this deployment's value for deploymentTagKey. The claim role reaches only wireless devices carrying it, because every deployment in an account shares us-east-1.
 const deploymentTagEnv = "SIDEWALK_DEPLOYMENT_TAG"
@@ -138,8 +141,9 @@ func claimDevice(rctx *rmngctx.RmngContext, callerID string, request events.APIG
 
 // newMinter reads the deployment's Sidewalk settings.
 func newMinter(rctx *rmngctx.RmngContext) (*minter, error) {
-	parameter, destination, deployment := os.Getenv(deviceProfileParameterEnv), os.Getenv(destinationNameEnv), os.Getenv(deploymentTagEnv)
-	if parameter == "" || destination == "" || deployment == "" {
+	parameter, fromNodeDestination, deployment := os.Getenv(deviceProfileParameterEnv), os.Getenv(fromNodeDestinationNameEnv), os.Getenv(deploymentTagEnv)
+	locationDestination := os.Getenv(locationDestinationNameEnv)
+	if parameter == "" || fromNodeDestination == "" || locationDestination == "" || deployment == "" {
 		return nil, rmerror.NewRMError(nil, "the function's Sidewalk settings are not set").WithClientStatus(http.StatusServiceUnavailable, msgNotConfigured)
 	}
 	profileID, err := ssmutil.GetParameterTTLCached(rctx.Context, parameter)
@@ -150,26 +154,28 @@ func newMinter(rctx *rmngctx.RmngContext) (*minter, error) {
 		return nil, rmerror.NewRMError(err, "failed to read parameter "+parameter).WithClientStatus(http.StatusServiceUnavailable, msgUnreadable)
 	}
 	return &minter{
-		rctx:        rctx,
-		profileID:   profileID,
-		destination: destination,
-		deployment:  deployment,
-		wireless:    awscommon.GetIoTWirelessClient(),
+		rctx:                rctx,
+		profileID:           profileID,
+		fromNodeDestination: fromNodeDestination,
+		locationDestination: locationDestination,
+		deployment:          deployment,
+		wireless:            awscommon.GetIoTWirelessClient(),
 	}, nil
 }
 
 // minter carries one claim's fixed inputs through the reservation, the device and its certificate.
 type minter struct {
-	rctx        *rmngctx.RmngContext
-	key         claim.ClaimKey
-	nodeID      string                       // the caller's reserved node; empty until reserved
-	details     *node_details_db.NodeDetails // the record retireOtherType judged; nil when there is none
-	profileID   string
-	destination string
-	deployment  string
-	wireless    awscommon.IoTWirelessClientInterface
-	profiles    map[string]*iotwireless.GetDeviceProfileOutput // read and checked, by id
-	ca          issuing
+	rctx                *rmngctx.RmngContext
+	key                 claim.ClaimKey
+	nodeID              string                       // the caller's reserved node; empty until reserved
+	details             *node_details_db.NodeDetails // the record retireOtherType judged; nil when there is none
+	profileID           string
+	fromNodeDestination string
+	locationDestination string
+	deployment          string
+	wireless            awscommon.IoTWirelessClientInterface
+	profiles            map[string]*iotwireless.GetDeviceProfileOutput // read and checked, by id
+	ca                  issuing
 }
 
 // claim checks the deployment, reserves and types the node, then reuses the device the record names or mints one.
@@ -274,6 +280,9 @@ func (m *minter) reuse(wirelessDeviceID string) (*ClaimResponse, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := m.enablePositioning(device); err != nil {
+		return nil, rmerror.NewRMError(err, "failed to turn on the reused device's positioning")
+	}
 	// The certificate goes on the thing, which may be gone since the mint.
 	if err := m.registerNode(); err != nil {
 		return nil, err
@@ -298,8 +307,9 @@ func (m *minter) mint(previous string) (*ClaimResponse, error) {
 	created, err := m.wireless.CreateWirelessDevice(m.rctx.Context, &iotwireless.CreateWirelessDeviceInput{
 		Type:               types.WirelessDeviceTypeSidewalk,
 		Name:               aws.String(m.nodeID),
-		DestinationName:    aws.String(m.destination),
-		Sidewalk:           &types.SidewalkCreateWirelessDevice{DeviceProfileId: aws.String(m.profileID)},
+		DestinationName:    aws.String(m.fromNodeDestination),
+		Positioning:        types.PositioningConfigStatusEnabled,
+		Sidewalk:           &types.SidewalkCreateWirelessDevice{DeviceProfileId: aws.String(m.profileID), Positioning: m.positioning()},
 		ClientRequestToken: aws.String(uuid.NewString()),
 		Tags: []types.Tag{
 			{Key: aws.String(managedByTag), Value: aws.String(managedByValue)},
@@ -309,7 +319,7 @@ func (m *minter) mint(previous string) (*ClaimResponse, error) {
 	})
 	if err != nil {
 		if isNotFound(err) {
-			return nil, rmerror.NewRMError(err, "sidewalk destination "+m.destination+" or device profile "+m.profileID+" not found").WithClientStatus(http.StatusServiceUnavailable, msgNotConfigured)
+			return nil, rmerror.NewRMError(err, "from-node destination "+m.fromNodeDestination+", location destination "+m.locationDestination+" or device profile "+m.profileID+" not found").WithClientStatus(http.StatusServiceUnavailable, msgNotConfigured)
 		}
 		return nil, wirelessError(err, "failed to create wireless device")
 	}
@@ -334,6 +344,31 @@ func (m *minter) mint(previous string) (*ClaimResponse, error) {
 		return nil, err
 	}
 	return m.respond(device)
+}
+
+// positioning sends the positions AWS resolves to the location destination, apart from the frames.
+func (m *minter) positioning() *types.SidewalkPositioning {
+	return &types.SidewalkPositioning{DestinationName: aws.String(m.locationDestination)}
+}
+
+// enablePositioning turns on AWS positioning for a reused device minted without it, or points it at the location destination; a failure fails the claim, so a retry finishes it.
+func (m *minter) enablePositioning(device *iotwireless.GetWirelessDeviceOutput) error {
+	if device.Positioning == types.PositioningConfigStatusEnabled && device.Sidewalk != nil && device.Sidewalk.Positioning != nil &&
+		aws.ToString(device.Sidewalk.Positioning.DestinationName) == m.locationDestination {
+		return nil
+	}
+	_, err := m.wireless.UpdateWirelessDevice(m.rctx.Context, &iotwireless.UpdateWirelessDeviceInput{
+		Id:          device.Id,
+		Positioning: types.PositioningConfigStatusEnabled,
+		Sidewalk:    &types.SidewalkUpdateWirelessDevice{Positioning: m.positioning()},
+	})
+	if isNotFound(err) {
+		return rmerror.NewRMError(err, "location destination "+m.locationDestination+" not found").WithClientStatus(http.StatusServiceUnavailable, msgNotConfigured)
+	}
+	if err != nil {
+		return wirelessError(err, "failed to turn on positioning")
+	}
+	return nil
 }
 
 // reuseWinner answers with the device another claim named first; one AWS no longer has is a retry.

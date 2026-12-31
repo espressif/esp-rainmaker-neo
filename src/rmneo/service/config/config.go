@@ -334,6 +334,55 @@ func (nc NodeCfg) GetTimezone(params map[string]interface{}) string {
 	return tz
 }
 
+// The Location service and its params, found by type since firmware chooses the ids. The cloud writes the position; the device reports only the consent.
+const (
+	LocationServiceType = "esp.service.location"
+	LatitudeParamType   = "esp.param.latitude"
+	LongitudeParamType  = "esp.param.longitude"
+	AltitudeParamType   = "esp.param.altitude"
+	ConsentParamType    = "esp.param.consent"
+)
+
+// LocationServiceID: {"services": [{"id": "Where", "type": "esp.service.location"}]} -> ("Where", true); ok is false when the config declares none.
+func (nc NodeCfg) LocationServiceID() (serviceID string, ok bool) {
+	for _, service := range nc.Services {
+		if service.Type == LocationServiceType {
+			return service.ID, true
+		}
+	}
+	return "", false
+}
+
+// HasLocationConsent reports whether the Location service declares the consent param, so a caller can skip reading a shadow that holds none.
+func (nc NodeCfg) HasLocationConsent() bool {
+	_, _, ok := nc.locationConsentParam()
+	return ok
+}
+
+// locationConsentParam: {"services": [{"id": "Where", "type": "esp.service.location", "params": [{"id": "Consent", "type": "esp.param.consent"}]}]} -> ("Where", "Consent", true).
+func (nc NodeCfg) locationConsentParam() (serviceID, paramID string, ok bool) {
+	serviceID, ok = nc.LocationServiceID()
+	if !ok {
+		return "", "", false
+	}
+	consent, ok := nc.FindParamByType(serviceID, ConsentParamType)
+	if !ok {
+		return "", "", false
+	}
+	return serviceID, consent.ID, true
+}
+
+// GetLocationConsent: {"Where": {"Consent": false}} -> (false, true); ok is false when params hold no bool for the declared consent param.
+func (nc NodeCfg) GetLocationConsent(params map[string]interface{}) (given, ok bool) {
+	serviceID, paramID, ok := nc.locationConsentParam()
+	if !ok {
+		return false, false
+	}
+	values, _ := params[serviceID].(map[string]interface{})
+	given, ok = values[paramID].(bool)
+	return given, ok
+}
+
 // GetTimeSeriesParams names every key a time_series param's points may be stored under: devices "Light1" and "Light2" each with "Power" -> ["Light1.Power", "Light2.Power", "Power"]; a service param gets only "<service>.<param>".
 func (nc NodeCfg) GetTimeSeriesParams() []timeseries_db.ParamKey {
 	var qualified, bare []timeseries_db.ParamKey

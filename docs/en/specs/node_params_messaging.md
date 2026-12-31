@@ -492,7 +492,7 @@ How each transport sends. "Not sent" is logged and is not an error. A user's own
 | `mqtt` | publish on `rainmaker/nodes/<id>/user/<shadow>/params` | publish on `rainmaker/nodes/<id>/from_cloud` | not sent: the node hears the group topic | the device evaluates its triggers and publishes its points |
 | `matter_bridge` | not sent (TODO: publish on `rainmaker_matter_bridge/groups/<group_id>/nodes/<id>/user/<shadow>/params`) | not sent | not sent (TODO: a `matter_bridge` device hears the group topic) | the device evaluates its triggers and publishes its points |
 | `bridge` | as `mqtt` | as `mqtt` | as `mqtt` | as `mqtt` |
-| `sidewalk` | publish on `rainmaker_sidewalk/...` | not sent | invoke `rmng-sidewalk-to-node` | core evaluates the triggers on the params the frame reports ([Automations §3.7](automations.md#37-trigger-evaluation-for-a-sidewalk-node)), and publishes the points, stamped with the frame's send time |
+| `sidewalk` | publish on `rainmaker_sidewalk/...` | not sent | invoke `rmng-sidewalk-to-node` | core evaluates the triggers on the params the frame reports or the position the cloud writes ([Automations §3.7](automations.md#37-trigger-evaluation-for-a-sidewalk-node)), and publishes the points, stamped with the frame's send time or the position's own |
 | `custom` | publish on `rainmaker_custom/...` | publish on `rainmaker_custom/nodes/<id>/from_cloud` | invoke `rmng-custom-to-node` | as the plugin decides in its from-node Lambda |
 
 Core never calls a plugin's code directly: it reads only what the plugin declares. A plugin a core Lambda does not know is still reached by name, with these defaults:
@@ -596,8 +596,8 @@ sequenceDiagram
 
 | Write | Does |
 |---|---|
-| Params | writes the reported params shadow; when some are indexed, writes those to the indexed shadow with `online` true, in parallel |
-| Timeseries points | for a node whose device publishes none, publishes the reported `time_series` points to the batch rule as firmware would ([Time Series §3.2](timeseries.md#32-batch-topic-queue-and-ingestion-lambda)), stamped with the device's send time, which a retry must repeat. It reads no table: the config is the one the plugin decoded |
+| Params | writes the reported params shadow; when some are indexed, writes those to the indexed shadow with the `online` flag the plugin passes, and none when it passes none, in parallel |
+| Timeseries points | for a node whose device publishes none, publishes the reported `time_series` points to the batch rule as firmware would ([Time Series §3.2](timeseries.md#32-batch-topic-queue-and-ingestion-lambda)), stamped with the send time the plugin passes, which a retry must repeat. It reads no table: the config is the one the plugin decoded |
 | Trigger results | for a node whose device cannot receive a trigger set, before the params write: evaluates the node's triggers on the reported params and publishes the results firmware would against the params before the message ([Automations §3.7](automations.md#37-trigger-evaluation-for-a-sidewalk-node)) |
 | Online | writes `online` to the reported and indexed shadows, with the device's tags when given, and tells `rmng-node-conn` the node connected |
 | Offline | tells `rmng-node-conn` the node disconnected; dropped when the node reported online again after it |

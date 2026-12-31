@@ -277,6 +277,10 @@ def _light(user, node_id, shadow):
     return _reported(user, node_id, shadow).get("params", {}).get("Light", {})
 
 
+def _location(user, node_id, shadow):
+    return _reported(user, node_id, shadow).get("params", {}).get("Location", {})
+
+
 def _link(user, node_id, shadow):
     """What the from-node function records beside the params: sent_at (ms) and link."""
     return _reported(user, node_id, shadow).get("sidewalk", {})
@@ -320,7 +324,7 @@ def _delete_empty_groups(groups, keep=None):
 
 
 def _resident_config(run):
-    """The sim's light plus two ints, a free-form string, which has a code and never travels, a float, an enum and a time_series float; the run is in fw_version.
+    """The sim's light plus two ints, a free-form string, which has a code and never travels, a float, an enum and a time_series float, with its latitude time_series too; the run is in fw_version.
 
     Codes are JSON strings, as firmware writes them, except Saturation's, an int the cloud reads the same. Hue and
     Saturation take ids above 23, two-byte keys, so a few big values overflow one long-range message.
@@ -331,7 +335,7 @@ def _resident_config(run):
         {"id": "Saturation", "type": "esp.param.saturation", "data_type": "int", "properties": ["read", "write"],
          CODE_FIELD: 25},
         {"id": "Effect", "type": "esp.param.mode", "data_type": "string", "properties": ["read", "write"],
-         CODE_FIELD: "5"},
+         CODE_FIELD: "9"},
         {"id": "Setpoint", "type": "esp.param.setpoint", "data_type": "float", "properties": ["read", "write"],
          CODE_FIELD: "6"},
         {"id": "Mode", "type": "esp.param.mode", "data_type": "string", "properties": ["read", "write"],
@@ -339,6 +343,8 @@ def _resident_config(run):
         {"id": "Temperature", "type": "esp.param.temperature", "data_type": "float",
          "properties": ["read", "time_series"], CODE_FIELD: "8"},
     ]
+    location = next(service for service in config["services"] if service["id"] == "Location")
+    next(param for param in location["params"] if param["id"] == "Latitude")["properties"].append("time_series")
     config["info"]["fw_version"] = f"1.0.0+{run}"
     return config
 
@@ -531,6 +537,33 @@ def test_resident_time_series_param_is_recorded_at_its_send_time_in_its_timezone
     assert (point["value"], point["tz"]) == (temperature, RESIDENT_TIMEZONE), point
     # The frame's points are one batch, so once Temperature's lands nothing more is coming.
     assert _points(resident, "Light.Brightness", "int", at) == []
+
+
+# Before the move, which starts a new shadow.
+def test_resident_location_follows_the_consent(resident):
+    """A position AWS resolves lands on the Location service and is recorded at its own time; the device reporting the consent withheld deletes it, and a position resolved before that is dropped."""
+    user, node_id, shadow = resident.user, resident.node_id, resident.shadow
+    # New each run, and nobody's place: a point in the Atlantic.
+    latitude = int(resident.run, 16) % 40 / 4 + 0.25
+    here = {"Latitude": latitude, "Longitude": -30.5, "Altitude": 12.25}
+
+    # The last run left the consent withheld, and the sim sends no location then.
+    if resident.sim.read_params().get("Location", {}).get("Consent") is False:
+        _send_until(lambda: resident.sim.send({"Location": {"Consent": True}}),
+                    lambda: _location(user, node_id, shadow).get("Consent") is True, "the consent given")
+    resolved_at = datetime.datetime.now(datetime.UTC)
+    resident.sim.send_location(*here.values(), resolved_at=resolved_at)
+    _wait_for(lambda: _has(_location(user, node_id, shadow), here), "the position in the shadow")
+    at = _ms(resolved_at)
+    _wait_for(lambda: _points(resident, "Location.Latitude", "float", at), "the Latitude point")
+    assert _points(resident, "Location.Latitude", "float", at)[0]["value"] == latitude
+
+    _send_until(lambda: resident.sim.send({"Location": {"Consent": False}}),
+                lambda: _location(user, node_id, shadow) == {"Consent": False}, "the position deleted")
+    # Past the sim, which sends no location now: one AWS resolved just before.
+    resident.radio.publish_location(resident.wireless_device_id, *here.values())
+    time.sleep(NEG_WINDOW)
+    assert _location(user, node_id, shadow) == {"Consent": False}, "a position landed after the consent was withheld"
 
 
 @pytest.fixture(scope="module")
@@ -837,7 +870,7 @@ def _delete_minted(radio, user, mac):
 @pytest.mark.sidewalk_mint
 @pytest.mark.flaky(reruns=0)
 def test_sidewalk_device_end_to_end(test_user1, sidewalk_radio, claiming_ca, tmp_path):
-    """Claim -> association -> config -> from-node message -> to-node message -> a move and a removal keep the device -> added back
+    """Claim with positioning on -> association -> config -> from-node message -> to-node message -> a move and a removal keep the device -> added back
     through a claim that reuses it: the node is minted once."""
     user = test_user1
     groups = Group(user)
@@ -845,8 +878,7 @@ def test_sidewalk_device_end_to_end(test_user1, sidewalk_radio, claiming_ca, tmp
     group_ids = [groups.create_group(f"Sidewalk E2E {run}")]
     group_id = group_ids[0]
     shadow = f"params-{group_id}"
-    device = SidewalkDeviceSim.create(tmp_path / "device", SidewalkDeviceSim.default_config(),
-                                      random_mac(), radio=sidewalk_radio)
+    device = SidewalkDeviceSim.create(tmp_path / "device", SidewalkDeviceSim.default_config(), random_mac(), radio=sidewalk_radio)
     mac = device.read_mac()
     try:
         resp = user.sidewalk_claim_request(mac)
@@ -859,7 +891,12 @@ def test_sidewalk_device_end_to_end(test_user1, sidewalk_radio, claiming_ca, tmp
         smsn = parse_mfg_store(base64.b64decode(minted["mfg_binary_b64"]))[MFG_TAG_SMSN]
         wireless_device_id = sidewalk_radio.wireless_device_id(smsn)
         _assert_node_certificate(minted["certificate"], minted["ca_certificate"], node_id)
-        assert sidewalk_radio.device_exists(wireless_device_id), "the claim named a device AWS does not have"
+        frames_to, positions_to = sidewalk_radio.positioning(wireless_device_id)
+        # Positions go to their own destination, apart from the frames.
+        assert positions_to == sidewalk_radio.location_destination_name, "minted without positioning"
+        assert positions_to != frames_to
+        # As for a device minted before positioning: the repeat claim below turns it back on.
+        sidewalk_radio.turn_off_positioning(wireless_device_id)
 
         # A repeat claim is idempotent per {MAC, caller}: provisioning reuses the device and issues a new certificate.
         record = provision_sidewalk(user, group_id, device)
@@ -869,6 +906,7 @@ def test_sidewalk_device_end_to_end(test_user1, sidewalk_radio, claiming_ca, tmp
         # The sim refuses a certificate for any key but its own.
         assert device.certificate == record["certificate"]
         _assert_node_certificate(record["certificate"], device.ca_certificate, node_id)
+        assert sidewalk_radio.positioning(wireless_device_id)[1] == sidewalk_radio.location_destination_name, "a reused device kept positioning off"
         _wait_for_only_certificate(node_id, record["certificate"])
         _wait_for(lambda: _api_rows(groups, node_id) == [(group_id, CLOUD_TRANSPORT)], "the node's group row")
         assert _listed(groups, group_id, node_id).get("transports") == TRANSPORTS

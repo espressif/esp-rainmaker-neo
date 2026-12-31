@@ -41,6 +41,37 @@
           "code": "4"
         }
       ]
+    },
+    {
+      "id": "Location",
+      "type": "esp.service.location",
+      "params": [
+        {
+          "id": "Latitude",
+          "type": "esp.param.latitude",
+          "data_type": "float",
+          "properties": ["read"]
+        },
+        {
+          "id": "Longitude",
+          "type": "esp.param.longitude",
+          "data_type": "float",
+          "properties": ["read"]
+        },
+        {
+          "id": "Altitude",
+          "type": "esp.param.altitude",
+          "data_type": "float",
+          "properties": ["read"]
+        },
+        {
+          "id": "Consent",
+          "type": "esp.param.consent",
+          "data_type": "bool",
+          "properties": ["read", "write"],
+          "code": "5"
+        }
+      ]
     }
   ],
   "info": {

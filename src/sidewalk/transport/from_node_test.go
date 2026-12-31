@@ -25,6 +25,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
@@ -63,6 +64,8 @@ var _ = Describe("Sidewalk from-node", func() {
 		shadowName = "params-" + groupID
 		// The destination topic the rule selects, which the stack sets on the function.
 		fromNodeTopic = "rmng/sidewalk/test-region/from_node"
+		// The location destination's topic, which the stack sets on the location function.
+		locationTopic = "rmng/sidewalk/test-region/location"
 	)
 
 	nodeConfig := config.NodeCfg{
@@ -207,6 +210,8 @@ var _ = Describe("Sidewalk from-node", func() {
 		shadows = awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
 		Expect(os.Setenv(sidewalk.FromNodeTopicEnv, fromNodeTopic)).To(Succeed())
 		DeferCleanup(os.Unsetenv, sidewalk.FromNodeTopicEnv)
+		Expect(os.Setenv(sidewalk.LocationTopicEnv, locationTopic)).To(Succeed())
+		DeferCleanup(os.Unsetenv, sidewalk.LocationTopicEnv)
 	})
 
 	It("should drop a message the shadow refuses for its content, which no retry changes", func() {
@@ -856,6 +861,259 @@ var _ = Describe("Sidewalk from-node", func() {
 		Expect(reported()["sidewalk"]).To(HaveKeyWithValue("sent_at", BeNumerically(">=", before)))
 	})
 
+	Describe("location message", func() {
+		// The ids are firmware's own, so the service and its params are found by type. Consent is {7: value} on the radio; the position has no code.
+		locationConfig := func(properties ...string) config.NodeCfg {
+			return config.NodeCfg{Devices: nodeConfig.Devices, Services: []config.NodeCfgService{{
+				ID: "Where", Type: "esp.service.location",
+				Params: []config.NodeCfgDeviceParam{
+					{ID: "Lat", Type: "esp.param.latitude", DataType: "float", Properties: append([]string{"read"}, properties...)},
+					{ID: "Lon", Type: "esp.param.longitude", DataType: "float", Properties: []string{"read"}},
+					{ID: "Alt", Type: "esp.param.altitude", DataType: "float", Properties: []string{"read"}},
+					{ID: "Consent", Type: "esp.param.consent", DataType: "bool", Properties: []string{"read", "write"}},
+				},
+			}}}
+		}
+		seedLocation := func(properties ...string) {
+			seedNode()
+			Expect(sidewalktest.StoreConfig(nodeID, sidewalktest.Doc(locationConfig(properties...),
+				map[string]any{"Light.Power": 5, "Light.Brightness": 6, "Where.Consent": 7}))).To(Succeed())
+		}
+		// position is the message AWS documents for a resolved position.
+		position := func(stamp string, coordinates ...float64) map[string]any {
+			return map[string]any{
+				"coordinates":      coordinates,
+				"WirelessDeviceId": wirelessDeviceID,
+				"type":             "Point",
+				"properties":       map[string]any{"measurementType": "Wi-Fi", "horizontalAccuracy": 16, "verticalAccuracy": 17.25, "timestamp": stamp},
+				"WirelessMetaData": map[string]any{"Sidewalk": map[string]any{"linkType": "LoRa", "seq": 42}},
+			}
+		}
+		onLocationTopic := func(body map[string]any) json.RawMessage {
+			raw, err := json.Marshal(map[string]any{"topic": locationTopic, "location": body})
+			Expect(err).To(BeNil())
+			return raw
+		}
+		// at is a position as the location rule passes it.
+		at := func(stamp string, coordinates ...float64) json.RawMessage {
+			return onLocationTopic(position(stamp, coordinates...))
+		}
+		// withProperty is a position whose properties carry value under key.
+		withProperty := func(key string, value any, coordinates ...float64) json.RawMessage {
+			body := position(now(), coordinates...)
+			body["properties"].(map[string]any)[key] = value
+			return onLocationTopic(body)
+		}
+		// locate runs raw through the location handler with the read profile cleared.
+		locate := func(raw json.RawMessage) error {
+			dynamo.ProfileReset()
+			return sidewalktransport.Transport{}.Location(ctx, raw)
+		}
+		consent := func(given bool) json.RawMessage {
+			value := byte(0xF4)
+			if given {
+				value = 0xF5
+			}
+			return fromNodeWith(wirelessDeviceID, now(), base64.StdEncoding.EncodeToString([]byte{0xA1, 0x07, value}))
+		}
+		place := func(lat, lon, alt float64) types.GomegaMatcher {
+			return And(HaveKeyWithValue("Lat", BeNumerically("==", lat)), HaveKeyWithValue("Lon", BeNumerically("==", lon)), HaveKeyWithValue("Alt", BeNumerically("==", alt)))
+		}
+		noPosition := And(Not(HaveKey("Lat")), Not(HaveKey("Lon")), Not(HaveKey("Alt")))
+		setTrigger := func(triggers ...any) {
+			_, err := node_details_db.NewNodeDetailsDB(rmngctx.NewRmngContext(utils.NewSystemActor())).
+				UpdateServiceDataWithVersion(nodeID, "trigger", map[string]any{"triggers": triggers})
+			Expect(err).To(BeNil())
+		}
+
+		It("should write the position to the location service, longitude first in the message, marking the node online", func() {
+			seedLocation()
+			Expect(locate(at(now(), 22.75, 11.5, 560.25))).To(Succeed())
+
+			Expect(reads()).To(ConsistOf(indexRead, recordRead))
+			raw, err := shadows.GetDirect(nodeID, shadowName)
+			Expect(err).To(BeNil())
+			Expect(raw).To(MatchJSON(`{"state":{"reported":{"online":true,"params":{"Where":{"Lat":11.5,"Lon":22.75,"Alt":560.25}}}}}`))
+		})
+
+		DescribeTable("should delete the altitude when AWS resolves none, keeping the rest of the position",
+			func(raw func() json.RawMessage) {
+				seedLocation()
+				Expect(locate(at(now(), 22.75, 11.5, 560.25))).To(Succeed())
+				Expect(locate(raw())).To(Succeed())
+				Expect(shadowParams()["Where"]).To(And(HaveKeyWithValue("Lat", 20.5), HaveKeyWithValue("Lon", 10.25), Not(HaveKey("Alt"))))
+			},
+			Entry("no third coordinate", func() json.RawMessage { return at(now(), 10.25, 20.5) }),
+			Entry("a measured position's vertical accuracy of 0", func() json.RawMessage { return withProperty("verticalAccuracy", 0, 10.25, 20.5, 0) }),
+		)
+
+		It("should keep the altitude of a position set through the API, whose vertical accuracy is 0", func() {
+			seedLocation()
+			// The message AWS documents after UpdateResourcePosition.
+			Expect(locate(onLocationTopic(map[string]any{
+				"coordinates":      []float64{33.33, -22.22, 11.11},
+				"WirelessDeviceId": wirelessDeviceID,
+				"type":             "Point",
+				"properties":       map[string]any{"measurementType": "UserInput", "horizontalAccuracy": 0, "verticalAccuracy": 0, "timestamp": now()},
+			}))).To(Succeed())
+			Expect(reported()).NotTo(HaveKey("online"))
+			Expect(shadowParams()["Where"]).To(place(-22.22, 33.33, 11.11))
+		})
+
+		It("should write a position set through the API without marking the node online", func() {
+			seedLocation()
+			Expect(locate(withProperty("measurementType", "UserInput", 22.75, 11.5))).To(Succeed())
+			Expect(reported()).NotTo(HaveKey("online"))
+			Expect(shadowParams()["Where"]).To(And(HaveKeyWithValue("Lat", 11.5), HaveKeyWithValue("Lon", 22.75)))
+		})
+
+		It("should write an indexed position set through the API without marking the node online in the indexed shadow either", func() {
+			seedLocation("indexed")
+			Expect(locate(withProperty("measurementType", "UserInput", 22.75, 11.5))).To(Succeed())
+			Expect(string(shadows.Shadows[nodeID]["iparams"])).To(And(ContainSubstring(`"Where":{"Lat":11.5}`), Not(ContainSubstring(`"online"`))))
+		})
+
+		It("should take a position with no usable time as current", func() {
+			seedLocation()
+			Expect(locate(withProperty("timestamp", "yesterday", 22.75, 11.5))).To(Succeed())
+			Expect(shadowParams()["Where"]).To(HaveKeyWithValue("Lat", 11.5))
+		})
+
+		It("should drop a position the shadow refuses for its content, which no retry changes", func() {
+			seedLocation()
+			awscommon.SetIoTDataPlaneClient(shadowFailure{IoTDataPlaneClientInterface: shadows, shadow: shadowName, err: &iotdatatypes.RequestEntityTooLargeException{}})
+			Expect(locate(at(now(), 22.75, 11.5))).To(Succeed())
+		})
+
+		DescribeTable("should drop a message with no usable position before reading anything",
+			func(raw func() json.RawMessage) {
+				seedLocation()
+				Expect(locate(raw())).To(Succeed())
+				Expect(reads()).To(BeEmpty())
+				Expect(shadows.Shadows).NotTo(HaveKey(nodeID))
+			},
+			Entry("no coordinate", func() json.RawMessage { return at(now(), []float64{}...) }),
+			Entry("one coordinate", func() json.RawMessage { return at(now(), 22.75) }),
+			Entry("a latitude past the pole", func() json.RawMessage { return at(now(), 11.5, 90.5) }),
+			Entry("a longitude past the antimeridian", func() json.RawMessage { return at(now(), -180.5, 11.5) }),
+			Entry("a time implausibly far in the future", func() json.RawMessage { return at(future(), 22.75, 11.5) }),
+			Entry("another topic", func() json.RawMessage {
+				raw, err := json.Marshal(map[string]any{"topic": fromNodeTopic, "location": position(now(), 22.75, 11.5)})
+				Expect(err).To(BeNil())
+				return raw
+			}),
+			Entry("no wireless device id", func() json.RawMessage {
+				body := position(now(), 22.75, 11.5)
+				delete(body, "WirelessDeviceId")
+				raw, err := json.Marshal(map[string]any{"topic": locationTopic, "location": body})
+				Expect(err).To(BeNil())
+				return raw
+			}),
+		)
+
+		DescribeTable("should drop a position the stored config has no place for",
+			func(seed func()) {
+				seedNode()
+				seed()
+				Expect(locate(at(now(), 22.75, 11.5))).To(Succeed())
+				Expect(reads()).To(ConsistOf(indexRead, recordRead))
+				Expect(shadows.Shadows).NotTo(HaveKey(nodeID))
+			},
+			Entry("no config yet", func() {}),
+			Entry("invalid ids", seedInvalidConfig),
+			Entry("no location service", seedConfig),
+		)
+
+		It("should delete the position when the device reports the consent withheld, drop a late position, and take the next one once it is given", func() {
+			seedLocation()
+			Expect(locate(at(now(), 22.75, 11.5, 560.25))).To(Succeed())
+
+			Expect(handle(consent(false))).To(Succeed())
+			Expect(shadowParams()["Where"]).To(And(noPosition, HaveKeyWithValue("Consent", false)))
+
+			Expect(locate(at(now(), 22.75, 11.5, 560.25))).To(Succeed())
+			Expect(shadowParams()["Where"]).To(noPosition)
+
+			Expect(handle(consent(true))).To(Succeed())
+			Expect(shadowParams()["Where"]).To(And(noPosition, HaveKeyWithValue("Consent", true)))
+			Expect(locate(at(now(), 10.25, 20.5, 12.5))).To(Succeed())
+			Expect(shadowParams()["Where"]).To(place(20.5, 10.25, 12.5))
+		})
+
+		It("should delete an indexed position from the indexed shadow too", func() {
+			seedLocation("indexed")
+			Expect(locate(at(now(), 22.75, 11.5))).To(Succeed())
+			Expect(string(shadows.Shadows[nodeID]["iparams"])).To(ContainSubstring(`"Where":{"Lat":11.5}`))
+			Expect(handle(consent(false))).To(Succeed())
+			Expect(string(shadows.Shadows[nodeID]["iparams"])).To(ContainSubstring(`"Where":{}`))
+		})
+
+		It("should read no shadow for a service that declares no consent", func() {
+			seedNode()
+			cfg := locationConfig()
+			cfg.Services[0].Params = cfg.Services[0].Params[:3]
+			Expect(sidewalktest.StoreConfig(nodeID, sidewalktest.Doc(cfg, map[string]any{"Light.Power": 5}))).To(Succeed())
+			Expect(locate(at(now(), 22.75, 11.5))).To(Succeed())
+			Expect(shadows.GetThingShadowCalls).To(BeEmpty())
+			Expect(shadowParams()["Where"]).To(And(HaveKeyWithValue("Lat", 11.5), HaveKeyWithValue("Lon", 22.75)))
+		})
+
+		It("should read only the shadow for a recorded position's consent and timezone, besides the two table reads", func() {
+			seedNode()
+			cfg := locationConfig("time_series")
+			cfg.Services = append(cfg.Services, config.NodeCfgService{ID: "Time", Type: "esp.service.time",
+				Params: []config.NodeCfgDeviceParam{{ID: "TZ", Type: "esp.param.tz", DataType: "string", Properties: []string{"read", "write"}}}})
+			Expect(sidewalktest.StoreConfig(nodeID, sidewalktest.Doc(cfg,
+				map[string]any{"Light.Power": 5, "Light.Brightness": 6, "Where.Consent": 7}))).To(Succeed())
+			shadows.Shadows[nodeID] = map[string][]byte{shadowName: []byte(`{"state":{"reported":{"params":{"Time":{"TZ":"Asia/Kolkata"}}}}}`)}
+
+			Expect(locate(at(now(), 22.75, 11.5))).To(Succeed())
+
+			Expect(reads()).To(ConsistOf(indexRead, recordRead))
+			Expect(shadows.GetThingShadowCalls).To(HaveLen(2))
+			Expect(shadows.PublishCalls).To(ContainElement(WithTransform(func(publish iotdataplane.PublishInput) string { return string(publish.Payload) },
+				ContainSubstring(`"tz":"Asia/Kolkata"`))))
+		})
+
+		It("should return a failed read of the consent, so the position is retried and nothing is written", func() {
+			seedLocation()
+			awscommon.SetIoTDataPlaneClient(shadowReadFailure{shadows})
+			Expect(locate(at(now(), 22.75, 11.5))).NotTo(Succeed())
+			Expect(shadows.Shadows).NotTo(HaveKey(nodeID))
+		})
+
+		It("should record a position at the time AWS gives it and evaluate its triggers, and do neither for a missing altitude or a withheld consent", func() {
+			seedNode()
+			cfg := locationConfig("time_series")
+			cfg.Services[0].Params[2].Properties = []string{"read", "time_series"}
+			Expect(sidewalktest.StoreConfig(nodeID, sidewalktest.Doc(cfg,
+				map[string]any{"Light.Power": 5, "Light.Brightness": 6, "Where.Consent": 7}))).To(Succeed())
+			setTrigger(map[string]any{"id": "north", "path": "Where.Lat", "operator": "gt", "value": 10},
+				map[string]any{"id": "low", "path": "Where.Alt", "operator": "lt", "value": 10},
+				map[string]any{"id": "consent", "path": "Where.Consent", "operator": "eq", "value": false})
+			notifyTopic := "$aws/rules/node_notify_rule/rainmaker/nodes/" + nodeID + "/notify/" + groupID
+			published := func() map[string]string {
+				out := map[string]string{}
+				for _, call := range shadows.PublishCalls {
+					out[*call.Topic] = string(call.Payload)
+				}
+				shadows.PublishCalls = nil
+				return out
+			}
+			resolvedAt := time.Now().Add(-time.Minute).Truncate(time.Second)
+
+			Expect(locate(at(resolvedAt.Format(time.RFC3339), 22.75, 11.5))).To(Succeed())
+			Expect(published()).To(And(HaveLen(2),
+				HaveKeyWithValue(notifyTopic, MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"north","value":true}]}}}`)),
+				HaveKeyWithValue("$aws/rules/node_ts_batch_rule/rainmaker/nodes/"+nodeID+"/ts/"+groupID+"/batch",
+					MatchJSON(fmt.Sprintf(`{"data":[{"k":"Where.Lat","dt":"float","t":%d,"v":11.5}]}`, resolvedAt.UnixMilli())))))
+
+			Expect(handle(consent(false))).To(Succeed())
+			Expect(published()).To(And(HaveLen(1),
+				HaveKeyWithValue(notifyTopic, MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"consent","value":true}]}}}`))))
+		})
+	})
+
 	Describe("result", func() {
 		DescribeTable("should return an error only for a failure a retry could fix, and write the shadow only for a message it decodes",
 			func(setup func() json.RawMessage, wantErr, wantWritten bool) {
@@ -962,6 +1220,7 @@ var _ = Describe("Sidewalk from-node", func() {
 			}, true, false),
 		)
 	})
+
 })
 
 // countingShadows records the shadow every UpdateThingShadow names.
@@ -1019,6 +1278,15 @@ func refuseShadow(client awscommon.IoTDataPlaneClientInterface, err error) awsco
 // httpError is how the AWS SDK reports a status its API declares no error type for.
 func httpError(status int) error {
 	return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: errors.New(http.StatusText(status))}}
+}
+
+// shadowReadFailure fails every shadow read.
+type shadowReadFailure struct {
+	awscommon.IoTDataPlaneClientInterface
+}
+
+func (shadowReadFailure) GetThingShadow(context.Context, *iotdataplane.GetThingShadowInput, ...func(*iotdataplane.Options)) (*iotdataplane.GetThingShadowOutput, error) {
+	return nil, errors.New("shadow read failed")
 }
 
 type shadowFailure struct {

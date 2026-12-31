@@ -235,12 +235,12 @@ func compare(paramConfig config.NodeCfgDeviceParam, op operator, reported, want 
 	return op.matches(1), true
 }
 
-// ReceiveParams writes what a node sent: fullParamsState embeds ReportedOrDesiredShadow, so a plugin can add its own fields beside "params"; indexed goes to iparams with online=true. Set the node's groups first, or naming the shadow costs a read.
-func (n *Node) ReceiveParams(rmngCtx *rmngctx.RmngContext, fullParamsState any, indexed map[string]interface{}) error {
+// ReceiveParams writes what a node sent: fullParamsState embeds ReportedOrDesiredShadow, so a plugin can add its own fields beside "params"; indexed goes to iparams with online, which nil leaves as it is. Set the node's groups first, or naming the shadow costs a read.
+func (n *Node) ReceiveParams(rmngCtx *rmngctx.RmngContext, fullParamsState any, indexed map[string]interface{}, online *bool) error {
 	writes := []func() error{func() error { return n.WriteReportedState(rmngCtx, fullParamsState) }}
 	if len(indexed) > 0 {
 		writes = append(writes, func() error {
-			return n.WriteToIndexedReportedShadow(rmngCtx, ReportedOrDesiredShadow{Params: indexed, Online: utils.Ptr(true)})
+			return n.WriteToIndexedReportedShadow(rmngCtx, ReportedOrDesiredShadow{Params: indexed, Online: online})
 		})
 	}
 	_, _, _, err := parallel.ProcessParallel(rmngCtx.Context, writes, func(_ context.Context, write func() error) (struct{}, error) { return struct{}{}, write() })
@@ -288,6 +288,9 @@ func timeseriesPoints(nodeCfg config.NodeCfg, params map[string]interface{}, sen
 			continue
 		}
 		for param, value := range values {
+			if value == nil {
+				continue // A null deletes the param, so it is no measurement.
+			}
 			paramConfig, ok := nodeCfg.FindParam(device, param)
 			if !ok || !paramConfig.IsTimeSeries() || !aggregatedDataTypes[paramConfig.DataType] {
 				continue

@@ -813,6 +813,22 @@ var _ = Describe("NodeCfg.GetTimezone", func() {
 	)
 })
 
+var _ = Describe("NodeCfg.GetLocationConsent", func() {
+	location := config.NodeCfg{Services: []config.NodeCfgService{{ID: "Where", Type: config.LocationServiceType, Params: []config.NodeCfgDeviceParam{{ID: "Consent", Type: config.ConsentParamType}}}}}
+
+	DescribeTable("reads the consent params hold",
+		func(nodeCfg config.NodeCfg, params map[string]interface{}, wantGiven, wantOK bool) {
+			given, ok := nodeCfg.GetLocationConsent(params)
+			Expect([]bool{given, ok}).To(Equal([]bool{wantGiven, wantOK}))
+		},
+		Entry("given", location, map[string]interface{}{"Where": map[string]interface{}{"Consent": true}}, true, true),
+		Entry("withheld", location, map[string]interface{}{"Where": map[string]interface{}{"Consent": false}}, false, true),
+		Entry("not a bool", location, map[string]interface{}{"Where": map[string]interface{}{"Consent": 1.0}}, false, false),
+		Entry("no params", location, nil, false, false),
+		Entry("a config without the consent param", config.NodeCfg{}, map[string]interface{}{"Where": map[string]interface{}{"Consent": true}}, false, false),
+	)
+})
+
 var _ = Describe("NodeCfgDeviceParam bounds", func() {
 	It("should decode the float bounds firmware writes, whole or not", func() {
 		var raw map[string]interface{}

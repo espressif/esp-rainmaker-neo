@@ -88,15 +88,21 @@ var _ = Describe("what a plugin receives for its node", func() {
 	})
 
 	Describe("ReceiveParams", func() {
-		It("writes the params shadow and, for indexed params, iparams with online=true", func() {
-			reported := node.ReportedOrDesiredShadow{Params: map[string]interface{}{"Light": map[string]interface{}{"Power": true}}}
-			Expect(target.ReceiveParams(rctx, reported, map[string]interface{}{"Light": map[string]interface{}{"Power": true}})).To(Succeed())
+		It("writes the params shadow and, for indexed params, iparams with the reported online flag", func() {
+			reported := node.ReportedOrDesiredShadow{Params: map[string]interface{}{"Light": map[string]interface{}{"Power": true}}, Online: utils.Ptr(true)}
+			Expect(target.ReceiveParams(rctx, reported, map[string]interface{}{"Light": map[string]interface{}{"Power": true}}, reported.Online)).To(Succeed())
 			Expect(string(shadows.Shadows["plugin-1"]["params-g1"])).To(ContainSubstring(`"Power":true`))
 			Expect(string(shadows.Shadows["plugin-1"]["iparams"])).To(And(ContainSubstring(`"online":true`), ContainSubstring(`"Power":true`)))
 		})
 
+		It("leaves iparams' online alone when the reported state says nothing of it", func() {
+			reported := node.ReportedOrDesiredShadow{Params: map[string]interface{}{"Light": map[string]interface{}{"Power": true}}}
+			Expect(target.ReceiveParams(rctx, reported, map[string]interface{}{"Light": map[string]interface{}{"Power": true}}, nil)).To(Succeed())
+			Expect(string(shadows.Shadows["plugin-1"]["iparams"])).To(And(Not(ContainSubstring(`"online"`)), ContainSubstring(`"Power":true`)))
+		})
+
 		It("leaves iparams alone when nothing is indexed", func() {
-			Expect(target.ReceiveParams(rctx, node.ReportedOrDesiredShadow{Params: map[string]interface{}{"k": 1}}, nil)).To(Succeed())
+			Expect(target.ReceiveParams(rctx, node.ReportedOrDesiredShadow{Params: map[string]interface{}{"k": 1}}, nil, nil)).To(Succeed())
 			Expect(shadows.Shadows["plugin-1"]).To(HaveKey("params-g1"))
 			Expect(shadows.Shadows["plugin-1"]).NotTo(HaveKey("iparams"))
 		})
@@ -210,6 +216,7 @@ var _ = Describe("what a plugin receives for its node", func() {
 			Entry("an object param", sensor(map[string]interface{}{"Extra": map[string]interface{}{"a": 1.0}})),
 			Entry("a param the config lacks", sensor(map[string]interface{}{"Dew": 3.0})),
 			Entry("a device that is not an object", map[string]interface{}{"Sensor": 5.0}),
+			Entry("a null, which deletes the param", sensor(map[string]interface{}{"Temperature": nil})),
 		)
 
 		DescribeTable("skips a value the ingest would refuse, keeping the rest of the message",
@@ -219,7 +226,6 @@ var _ = Describe("what a plugin receives for its node", func() {
 			},
 			Entry("an int that is a fraction", map[string]interface{}{"Count": 40.5}),
 			Entry("a bool sent as a number", map[string]interface{}{"Alarm": 1.0}),
-			Entry("a null", map[string]interface{}{"Temperature": nil}),
 		)
 
 		It("splits more points than one message carries into messages of at most 100, as the batch topic allows", func() {

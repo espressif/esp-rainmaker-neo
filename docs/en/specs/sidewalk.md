@@ -33,6 +33,7 @@ A Sidewalk device has no network of its own. It transmits to any Amazon Echo or 
 | Parameters travel in RainMaker CBOR Codec v1 | Any one or two parameters fit 19 bytes | §4 |
 | The cloud writes the parameters the device never acts on | The device only echoes a friendly name, and the codec carries no free-form strings | §9 |
 | One function on the from-node path, no queue | Rule SQL cannot resolve a wireless device id to a node. A Sidewalk fleet cannot surge the way a Wi-Fi fleet does after an outage | §8 |
+| AWS resolves the position of every device, and the user's consent gates it | The device sends radio data only. The claim turns positioning on for every device, so location needs nothing set up per device. Positions come to a location destination of their own, so they are routed, retried and observed apart from frames and stamped with the time AWS gives them | §8.6 |
 | One client change: publish on `rainmaker_sidewalk/...` when `cloud_transport` is `sidewalk` | The payload and shadow name stay the same. Only the first topic level changes | §9 |
 
 ## 2. Pre-requisites
@@ -43,7 +44,7 @@ A Sidewalk device has no network of its own. It transmits to any Amazon Echo or 
 | Device profile | One prototype profile per deployment. The wireless stack keeps the profile SSM names, else uses the highest-numbered `<prefix>sidewalk-profile-<region>-N`, else creates `<prefix>sidewalk-profile-<region>-1`, then writes its id to SSM |
 | Why a custom resource | CloudFormation's `AWS::IoTWireless::DeviceProfile` models LoRaWAN only. CloudFormation runs the custom resource only when its properties change, so a deleted parameter stays deleted until set by hand |
 | Profile allowance | A created profile is a prototype: its key signs at most 1,000 devices. A stack delete never deletes it. A production deployment sets its own profile id in SSM, which is kept |
-| IoT Wireless destination | Created by the wireless stack in `us-east-1`. It publishes through Basic Ingest straight to the from-node rule, with a role IoT Wireless assumes |
+| IoT Wireless destinations | Created by the wireless stack in `us-east-1`, one for frames and one for positions. Each publishes through Basic Ingest straight to its rule, with a role IoT Wireless assumes |
 | Claim group, deployed first | The claim reserves node ids in `rmng-claim-base` and signs with the CA key that stack creates. Run `make deploy-claim` before `make deploy-sidewalk`. Without it `rmng-sidewalk-core` fails to deploy |
 | Claiming CA, set up once | Minted through `POST /v1/admin/claiming/ca` ([Assisted Claiming](assisted-claiming.md)). Until then every claim answers 500 before it changes anything. The CA's leaf subject and validity apply here too |
 | No pre-existing node | Claiming creates the node and assigns its id. Group membership follows from association |
@@ -82,7 +83,7 @@ flowchart LR
 | Fact | Why |
 |---|---|
 | Setup is local, over Bluetooth | After setup the radio belongs to the network |
-| Only the from-node half is cross-region | A destination and its rule are region-local. The from-node function runs in `us-east-1` and writes the shadow in the deployment's region |
+| Only the from-node half is cross-region | A destination and its rule are region-local. The from-node and location functions run in `us-east-1` and write the shadow in the deployment's region |
 | Claim and send run in the deployment's region | They are ordinary IoT Wireless API calls with the region set |
 | The wireless device is not bound to the IoT thing | The two are in different regions. The node id travels as a tag on the wireless device instead |
 
@@ -116,6 +117,9 @@ flowchart LR
         Dest["destination rmng-sidewalk-wireless-{region}"]
         FRule["IoT rule: sidewalk_from_node_{region}"]
         From["rmng-sidewalk-from-node-{region}"]
+        LDest["destination rmng-sidewalk-location-{region}"]
+        LRule["IoT rule: sidewalk_location_{region}"]
+        Loc["rmng-sidewalk-location-{region}"]
     end
     AppS -->|"POST /v1/sidewalk/claim"| API --> Claim
     Claim --> Resv
@@ -146,12 +150,16 @@ flowchart LR
     From -->|"by alias_sidewalk"| Rows
     From -->|"config"| Nodes
     From -->|"params, sidewalk.sent_at, online"| Sh
+    IW --> LDest -->|"Basic Ingest"| LRule --> Loc
+    Loc -->|"by alias_sidewalk"| Rows
+    Loc -->|"config"| Nodes
+    Loc -->|"consent read; position, online"| Sh
 ```
 
 | Stack | Region | Holds |
 |---|---|---|
 | `rmng-sidewalk-core` | Deployment's | `POST /v1/sidewalk/claim` and `rmng-sidewalk-claim` on the shared API. Core's shared plugin resources: `rmng-sidewalk-node-config-uploaded-hook`, `sidewalk_params_rule` with `rmng-sidewalk-to-node`, the two control rules, and the index `rmng-group-node-assoc-by-alias-sidewalk`. No from_cloud rule |
-| `rmng-sidewalk-wireless-<region>` | `us-east-1` | The destination and its role, the from-node rule and its error log group, `rmng-sidewalk-from-node-<region>`, the device profile custom resource. Takes the deployment's region as the `RmngRegion` stack parameter, as `rmng-alexa-core` and `rmng-st-core` do |
+| `rmng-sidewalk-wireless-<region>` | `us-east-1` | The from-node and location destinations and their roles, the rule and error log group behind each, `rmng-sidewalk-from-node-<region>` and `rmng-sidewalk-location-<region>`, the device profile custom resource. Takes the deployment's region as the `RmngRegion` stack parameter, as `rmng-alexa-core` and `rmng-st-core` do |
 
 A deployment without the group creates no Sidewalk resources.
 
@@ -212,6 +220,7 @@ sequenceDiagram
 | Certificate write | Certificate and CA certificate from the claim. Not needed for signing |
 | Signing | SHA-256 of the challenge, signed with the Sidewalk P-256 key from the manufacturing store. ECDSA, ASN.1 DER, passed hex-encoded as a Wi-Fi node does |
 | Timezone write, params read | The app writes the timezone, then reads `{ device: { param: value } }`. A timezone never travels on the radio, so the app also writes it to the node's params after the config upload, as any user write of the param. The cloud keeps it in the shadow, where recording timeseries points reads it |
+| Location | Optional. Every device has AWS positioning on from its claim (§8.6); a node whose config declares the Location service gets the positions. It keeps the user's consent, true from the factory, and sends no location without it. It reports the consent each time it changes (§8.6) |
 | Setup complete | The device commits and restarts into Sidewalk |
 | Manufacturing store version | The cloud packs version 8. Firmware must accept it |
 | Parameter codes | Append-only across firmware revisions where possible (§4) |
@@ -288,12 +297,15 @@ sequenceDiagram
     end
     C->>N: conditional write cloud_transport sidewalk (another plugin or a role: 403, changed since read: 503)
     alt alias_sidewalk names a device AWS still has, with its profile
-        C->>IoT: CreateThing (an existing thing is fine)
         C->>IW: GetWirelessDevice
+        opt positioning off, or not to the location destination
+            C->>IW: UpdateWirelessDevice, positioning on (fails: 429, 502 or 503)
+        end
+        C->>IoT: CreateThing (an existing thing is fine)
     else no device, or AWS lost it or its profile
         C->>IoT: CreateThing first, so a failure spends nothing
         C->>N: consistent re-read. Another claim named a device: reuse it
-        C->>IW: CreateWirelessDevice, tags ManagedBy, node_id, rmng_deployment
+        C->>IW: CreateWirelessDevice, positioning on, tags ManagedBy, node_id, rmng_deployment
         C->>N: set alias_sidewalk if still empty or still the lost one
         Note over C,N: First recorded wins. A loser deletes its own device and reuses the winner's
         C->>IW: GetWirelessDevice
@@ -319,6 +331,7 @@ sequenceDiagram
 | Thing before mint | A failure there spends nothing |
 | Re-read just before mint | A device another claim named meanwhile is reused, not minted again |
 | Name the device right after the create | A retry reuses it. From here on a failure keeps the device |
+| Positioning at every claim | A device is minted with it, and a reused one without it, or positioning elsewhere, is updated, so a device minted earlier gets it at its next claim. A failed update fails the claim, and a retry finishes it (§8.6) |
 | The alias is copied to the group row on every successful claim | A re-mint updates the row. A node in no group, or whose row is not on `sidewalk`, has nothing to copy to |
 | Snapshot certificates before attach, retire only those | Overlapping claims never retire each other's certificate both ways, so one stays active |
 
@@ -378,10 +391,10 @@ A wasted signature logs an error, the level deployments keep by default, with no
 | Piece | Detail |
 |---|---|
 | Route | `POST /v1/sidewalk/claim` on the shared API Gateway |
-| Lambda | `rmng-sidewalk-claim`, deployment region |
+| Lambda | `rmng-sidewalk-claim`, deployment region, env `SIDEWALK_FROM_NODE_DESTINATION_NAME`, `SIDEWALK_LOCATION_DESTINATION_NAME` |
 | DynamoDB | Claim reservations (`rmng-claim-base`). Claimant quota overrides: `GetItem`. `rmng-nodes`: `GetItem`, `UpdateItem`, consistent reads. `rmng-group-node-assoc`: node-id index `Query`, `UpdateItem` of `alias_sidewalk`. User details: `GetItem` |
 | IoT | `CreateThing`, `ListThingPrincipals` on `thing/*`. `RegisterCertificateWithoutCA` on `*`. `AttachThingPrincipal`, `DetachThingPrincipal`, `DescribeCertificate`, `UpdateCertificate` on `cert/*` |
-| IoT Wireless (`us-east-1`) | `CreateWirelessDevice` on `WirelessDevice/*` with request tag `rmng_deployment`, and on the exact destination and `DeviceProfile/*` without. `GetDeviceProfile`. `TagResource` with request and resource tag. `GetWirelessDevice`, `DeleteWirelessDevice` with resource tag |
+| IoT Wireless (`us-east-1`) | `CreateWirelessDevice` on `WirelessDevice/*` with request tag `rmng_deployment`, and on the exact from-node and location destinations and `DeviceProfile/*` without. `GetDeviceProfile`. `TagResource` with request and resource tag. `GetWirelessDevice`, `DeleteWirelessDevice`, `UpdateWirelessDevice` with resource tag, and `UpdateWirelessDevice` on the exact location destination |
 | SSM | `/rmng/sidewalk/device-profile-id`. The CA key parameter from `rmng-claim-base` |
 
 | Fact | Consequence |
@@ -438,6 +451,7 @@ sequenceDiagram
     participant Row as rmng-group-node-assoc
     participant Sh as params and iparams shadows
     participant Conn as core: rmng-node-conn
+    participant IW as IoT Wireless (us-east-1)
 
     App->>Svc: PUT /v1/groups/{groupId}/nodes/{nodeId}/config
     Svc->>Svc: gate: row's transport takes a user config write,<br/>caller is the group's primary user
@@ -542,7 +556,7 @@ sequenceDiagram
 
 ## 8. From node
 
-Device to cloud: decode the frame, publish the node's trigger results, write the shadow, mark the node online, record its timeseries points.
+Device to cloud: decode the frame, publish the node's trigger results, write the shadow, mark the node online, record its timeseries points. A position AWS resolves for the device comes through its own destination, rule and function (§8.6).
 
 | Why | Detail |
 |---|---|
@@ -653,7 +667,8 @@ flowchart TD
 |---|---|---|
 | Written | Sidewalk | Debug |
 | Written in part | Sidewalk | Debug with skipped ids. A build that reuses an id for another parameter of the same type decodes without error |
-| Dropped: implausible send time, not an IoT Wireless message, undecodable, no usable configuration | Sidewalk | Error |
+| Dropped: undecodable, no usable configuration | Sidewalk | Error |
+| Dropped: implausible send time, not an IoT Wireless message, a shadow write or publish IoT Core refuses for its content or permissions | Sidewalk | Warning |
 | Dropped: no row, two rows | Core's alias lookup | Warning |
 | Error returned | — | Failed read or write; retried |
 
@@ -665,7 +680,74 @@ flowchart TD
 | Destination | `rmng-sidewalk-wireless-<region>`. Its role may `iot:Publish` the Basic Ingest topic and needs `iot:DescribeEndpoint`; without that every message is dropped before the rule, silently |
 | Rule | `SELECT topic() AS topic, * AS from_node FROM 'rmng/sidewalk/<region>/from_node'`. Error action: a CloudWatch log group, used only when the rule cannot invoke the function |
 | Lambda | `rmng-sidewalk-from-node-<region>`, env `RMNG_REGION` and `SIDEWALK_FROM_NODE_TOPIC`. One retry, 5-minute maximum event age |
-| Role | `Query` on `rmng-group-node-assoc-by-alias-sidewalk`. `GetItem` on `rmng-nodes`. `iot:UpdateThingShadow`. `iot:Publish` on `$aws/rules/node_notify_rule/rainmaker/nodes/*/notify/*` and `$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch`. `iot:GetThingShadow`, for the params before a frame that gives a trigger a result and for the timezone. All in the deployment's region |
+| Location | The same three pieces for positions (§8.6): destination `rmng-sidewalk-location-<region>`, rule `SELECT topic() AS topic, * AS location FROM 'rmng/sidewalk/<region>/location'`, Lambda `rmng-sidewalk-location-<region>` with the role below |
+| Role, each Lambda | `Query` on `rmng-group-node-assoc-by-alias-sidewalk`. `GetItem` on `rmng-nodes`. `iot:UpdateThingShadow`. `iot:Publish` on `$aws/rules/node_notify_rule/rainmaker/nodes/*/notify/*` and `$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch`. `iot:GetThingShadow`, for the params before a frame that gives a trigger a result for the timezone and, in the location function, for the consent. All in the deployment's region |
+
+### 8.6 Location
+
+A device sends radio data (Wi-Fi access points, GNSS, or the gateways that hear it) and AWS IoT Wireless resolves it to a position ([Device Location for Sidewalk](https://docs.aws.amazon.com/iot-wireless/latest/developerguide/sidewalk-location-devices.html)). The claim turns positioning on for every device, sending positions to the deployment's location destination (§5.1). AWS charges for each location it resolves ([AWS IoT Core pricing](https://aws.amazon.com/iot-core/pricing/)). When the device sends is the firmware's choice.
+
+A node takes part when its configuration has a service of type `esp.service.location`. Params are found by type, so their ids are the firmware's.
+
+| Param type | Data type | Code | Written by |
+|---|---|---|---|
+| `esp.param.latitude`, `esp.param.longitude` | float, read only | None | The cloud, in decimal degrees |
+| `esp.param.altitude` | float, read only | None | The cloud, in metres. Absent when AWS gives none: no third coordinate, or a measured position's `verticalAccuracy` of 0. A `UserInput` position keeps the altitude it gives, with a `verticalAccuracy` of 0 |
+| `esp.param.consent` | bool, read and write | Yes | The device, like any bool. False means the user withholds the location |
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Phone app
+    participant Dev as Device
+    participant AWS as IoT Wireless and its resolver
+    participant Loc as rmng-sidewalk-location-{region}
+    participant Fn as rmng-sidewalk-from-node-{region}
+    participant Sh as params shadow
+
+    Dev->>AWS: location radio data, only with consent
+    AWS->>Loc: GeoJSON Point through the location destination and rule
+    Loc->>Loc: checks that need no read, then row and record (§8.1)
+    Loc->>Sh: reads the consent, when the configuration declares one
+    Loc->>Sh: Latitude, Longitude, Altitude (null when AWS gives none), online=true
+    App->>Dev: Consent = false, an ordinary to-node write (§9)
+    Dev->>Fn: reports Consent = false
+    Fn->>Sh: Consent = false, and the position null in the same write
+```
+
+The message carries `coordinates` as `[longitude, latitude, altitude]` and no `PayloadData` or device send time:
+
+```json
+{"coordinates": [22.75, 11.5, 560.25], "type": "Point", "WirelessDeviceId": "<wireless_device_id>", "properties": {"measurementType": "Wi-Fi", "horizontalAccuracy": 16, "verticalAccuracy": 17.2, "timestamp": "2026-01-01T00:00:00Z"}}
+```
+
+| Rule | Why |
+|---|---|
+| A value AWS does not give is written as null, which deletes it from the shadow, and from `iparams` when indexed | 0 is a real place and a real altitude, so it cannot stand for none |
+| Withheld consent deletes the position, altitude included | The app must not keep showing the last place. The device's report does it, as it is the only proof the write arrived |
+| A position that arrives while the reported consent is false is dropped | AWS may finish resolving one after the device stopped sending. The consent is read from the params shadow for each position, so it cannot be out of date; a move to another group starts a new shadow without it |
+| A position handled while the consent turns off may still be written | It read the consent before the frame that withheld it wrote it; the device sends no location after that, so at most one position is left until the next one is cleared |
+| A consent never reported, or not in the shadow, counts as given | It is on by default, and the device itself sends nothing without it |
+| A null is not recorded and no trigger sees it | It is not a measurement. A trigger on the consent still runs |
+| A real position is recorded and evaluated like a reported param | A `time_series` position is stamped with the time AWS gives it, and a trigger on one runs though it has no code |
+| A to-node write that carries a position is refused | The three are read only (§9.3) |
+| `sidewalk.sent_at` and `link` are left as they are | They describe the last frame the device sent |
+| A position whose `measurementType` is `UserInput` is written but does not mark the node online | An account principal set it with `UpdateResourcePosition`; it says nothing of the device |
+| The configuration upload carries no values, so the cloud does not seed the consent | The app gives the choice made at setup to the device over Bluetooth, and may write it to the shadow with the node's `params` credentials (§11) |
+
+| Dropped, never retried | Log |
+|---|---|
+| Fewer than two coordinates, or one out of range; no usable configuration | Error |
+| A time more than 5 minutes ahead; no location service in the configuration; a shadow write or publish IoT Core refuses for its content or permissions | Warning |
+| Consent withheld | Debug |
+
+No log line carries a coordinate.
+
+| Cost of one position | |
+|---|---|
+| AWS | The Device Location price of the method used, on top of the message ([AWS IoT Core pricing](https://aws.amazon.com/iot-core/pricing/)). Nothing for a device that sends no location |
+| Neo | What a frame costs: one rule action and invoke, an index query and a record read, one shadow write (two when a position param is indexed), a publish each for points and trigger results when declared. Plus one shadow read each: for the consent, when the configuration declares one; for the params before it, when a trigger watches a position param; for the timezone, when a position param is recorded |
+| Other nodes, Wi-Fi included | None |
 
 ## 9. To node
 
@@ -982,6 +1064,7 @@ Every core Lambda knows the `sidewalk` transport and reads what it declares: wha
 | No per-node mint count is needed | No path mints twice for one node: every claim reuses the device, and removal or a Wi-Fi claim keeps it. Otherwise a loop of Wi-Fi and Sidewalk claims could drain a profile. The surplus and leak errors (§5.5) are the alarm signals |
 | Deployments are isolated | The `rmng_deployment` tag and role conditions |
 | A to-node message reaches the device only from its group | Shadow-name check, row and record on `sidewalk` |
+| A position follows the user's consent | The device gates sending, the cloud drops what arrives late and deletes what it holds (§8.6). The position sits in the node's shadow, so whoever can read the node's params reads it |
 | Only the owner's claim changes the transport | Old certificates are deactivated before anything else changes. An admin certificate update refuses a plugin node |
 
 ## 15. Limits
@@ -995,10 +1078,10 @@ Every core Lambda knows the `sidewalk` transport and reads what it declares: wha
 | Signing allowance | Per profile, set by Amazon, not reclaimed on delete. One per node, another only if AWS loses the device or its profile |
 | Concurrent claims of one node | Not serialised. Only claims inside one create call both mint |
 | Devices per node | One, kept across removals and transport changes |
-| Retries | From-node and to-node: one. Config hook: two. Event age: 5 min from-node, 2 min to-node, 15 min hook |
+| Retries | From-node, location and to-node: one. Config hook: two. Event age: 5 min from-node and location, 2 min to-node, 15 min hook |
 | Bridge owner's data | At most 500 MB a month and 80 kbps per gateway. Caps what a gateway contributes, not what one device sends |
 | From-node rate | Set by the Sidewalk network, not AWS. Long-range: stationary one per 15 min (96 a day), mobile one per 6 min (250 a day). FSK 700 a minute, Bluetooth 600 a minute (docs.sidewalk.amazon, *How Amazon Sidewalk Works*) |
-| Cost | Per message, both ways |
+| Cost | Per message, both ways, and per position resolved (§8.6) |
 | Cost without Sidewalk | None. No resources, the by-alias index included |
 | Cost to other devices | None for unicast. Every group or room command also hits Sidewalk's two control rules: one rule action, one invoke and one row query each, even for a group with no Sidewalk member |
 | Configuration transfer | About 17 Bluetooth frames |
@@ -1021,7 +1104,10 @@ Every core Lambda knows the `sidewalk` transport and reads what it declares: wha
 | Encoding | Free-form strings, objects and arrays never travel | The codec does not carry them |
 | Floats | About three significant digits | `22.5` exact, `21.7` arrives as `21.703125` |
 | Configuration | Cannot be refreshed after setup | Read once over Bluetooth. With append-only codes only new ids are skipped. A build that moves codes writes the wrong parameter silently |
-| Ordering | A late message overwrites a newer value | `sidewalk.sent_at` shows the age |
+| Ordering | A late message overwrites a newer value | `sidewalk.sent_at` shows a frame's age. A position's age is not kept, so the last to arrive wins |
+| Positioning | On for every device from its claim. Over Bluetooth a positioned device's every frame reaches the from-node destination and each position the location destination; over LoRa and FSK this is unverified | AWS's guide says a device with location enabled has its location sent instead of its raw payload ([Configuring location](https://docs.aws.amazon.com/iot-wireless/latest/developerguide/sidewalk-configure-location.html)). Amazon's device library says a frame that also asks for a location still arrives ([usage guide](https://docs.sidewalk.amazon/app-notes/location-library/usage-guide.html)) |
+| Withheld consent | Clears the shadow only | Points already recorded stay, and so does the last position AWS keeps for the device |
+| A position while the consent is withdrawn | Can be written after the withdrawal, and stays until the next position or consent change | The location function reads the consent, then writes. A from-node message withdrawing it in between is overwritten by the position. The device reports the consent only when it changes, so no later report clears it |
 | Before association | From-node messages are dropped | No group row, so no shadow name |
 | After a move | About a second of dropped or misrouted messages | The index is eventually consistent; a move deletes the old row before adding the new one |
 | Lost app cache after the device write | Setup cannot finish | The device joins but no configuration can be recorded |

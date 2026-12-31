@@ -179,6 +179,12 @@ channels:
         sent the message (Unix ms), and `sidewalk.link`, the radio link that
         brought it. From-node messages are written as they arrive, so `sent_at` is how to
         tell a late one.
+      - For a node with a service of type `esp.service.location`, the cloud writes
+        `esp.param.latitude`, `esp.param.longitude` and `esp.param.altitude` each time the
+        device's location is resolved; altitude is absent when the fix has none. They are
+        read-only: a parameter write that carries one is refused. Writing `esp.param.consent`
+        false stops the device sending its location; the three are deleted from the reported
+        params, so they are absent, once the device reports the change.
       - A group or subgroup control message reaches such a device through the cloud, as one write per member, so not at the same moment as the direct nodes.
     parameters:
       nodeId:
