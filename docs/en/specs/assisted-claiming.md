@@ -5,7 +5,7 @@
 Assisted claiming adds a cloud-signed node onboarding path alongside the
 existing ones. Instead of an operator generating a CA, signing a device
 certificate offline and uploading the finished PEM, the device generates its own
-P-256 key pair, sends a Certificate Signing Request, and receives a certificate
+key pair, sends a Certificate Signing Request, and receives a certificate
 signed by a CA whose private key lives in AWS KMS. The private key never leaves
 the device, and no per-device certificate has to be produced or flashed at
 manufacture.
@@ -126,8 +126,9 @@ Request:  { "mac_addr": "...", "csr": "-----BEGIN CERTIFICATE REQUEST-----...",
 201:      { "node_id": "...", "certificate": "...", "ca_certificate": "..." }
 ```
 
-The CSR must be PEM, ECDSA P-256, at most 8 KB, and its self-signature is
-verified. `services` (`s3`, `kvs`) and `roles` (`bridge`, `controller`) must be
+The CSR must be PEM, at most 8 KB, and its self-signature is verified. Its key
+must be ECDSA P-256, P-384 or P-521, or RSA of at least 2048 bits; P-521 or
+RSA-3072 is recommended, and P-256 remains for firmware already in the field. `services` (`s3`, `kvs`) and `roles` (`bridge`, `controller`) must be
 re-supplied on a re-claim, since they are applied to the new certificate
 ([node_reg.md §3.10](node_reg.md#310-roles-and-their-policies)). Firmware
 that predates them sends one `capabilities` list instead, which stays accepted
@@ -165,7 +166,7 @@ from the initiate response before installing the certificate.
 
 | Field | Value |
 |---|---|
-| Version / key / signature | v3, ECDSA P-256, `ecdsa-with-SHA256` |
+| Version / key / signature | v3; the key from the CSR; signed by the CA with the hash that matches the CA key's curve (`ecdsa-with-SHA256` for a P-256 CA, `ecdsa-with-SHA512` for P-521) |
 | Subject | `CN = node_id`, plus operator-configured subject attributes (§3.9) and Matter VID/PID when enabled |
 | BasicConstraints | critical, `CA=false` |
 | KeyUsage | critical, `digitalSignature` |

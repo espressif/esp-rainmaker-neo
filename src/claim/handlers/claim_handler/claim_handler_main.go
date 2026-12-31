@@ -23,8 +23,7 @@ import (
 	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
 
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -38,6 +37,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/certissuer"
+	"github.com/espressif/esp-rainmaker-neo/src/utils/cryptopolicy"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rlog"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngrequest"
@@ -250,7 +250,7 @@ func handleClaimVerify(ctx context.Context, request events.APIGatewayProxyReques
 }
 
 // parseCSRPublicKey validates the CSR and returns only its public key; the subject is discarded so the caller cannot influence the certificate's identity.
-func parseCSRPublicKey(csrPEM string) (*ecdsa.PublicKey, error) {
+func parseCSRPublicKey(csrPEM string) (crypto.PublicKey, error) {
 	if len(csrPEM) > maxCSRPEMBytes {
 		return nil, errInvalidCSR
 	}
@@ -267,11 +267,10 @@ func parseCSRPublicKey(csrPEM string) (*ecdsa.PublicKey, error) {
 	if err := csr.CheckSignature(); err != nil {
 		return nil, errInvalidCSR
 	}
-	pub, ok := csr.PublicKey.(*ecdsa.PublicKey)
-	if !ok || pub.Curve != elliptic.P256() {
-		return nil, rmerror.NewRMError(nil, "csr public key must be ECDSA P-256")
+	if err := cryptopolicy.CheckPublicKey(csr.PublicKey); err != nil {
+		return nil, rmerror.NewRMError(err, "csr public key must be ECDSA P-256, P-384 or P-521, or RSA of at least 2048 bits")
 	}
-	return pub, nil
+	return csr.PublicKey, nil
 }
 
 // bindCertificate attaches the certificate to the node's Thing, creating it on a first claim and replacing the old certificate on a re-claim. A re-claim, the usual path after a factory erase, keeps the claim's services, roles and provenance tags rather than reverting to the base policy.

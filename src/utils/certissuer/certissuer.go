@@ -39,6 +39,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/espressif/esp-rainmaker-neo/src/utils/cryptopolicy"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmerror"
 )
 
@@ -221,19 +222,15 @@ func (i *SigningIssuer) Issue(ctx context.Context, pub crypto.PublicKey, p Profi
 	if p.CommonName == "" {
 		return nil, rmerror.NewRMError(nil, "profile common name is empty")
 	}
-	ecPub, ok := pub.(*ecdsa.PublicKey)
-	if !ok {
-		return nil, rmerror.NewRMError(nil, "subject key is not ECDSA")
-	}
-	if ecPub.Curve != elliptic.P256() {
-		return nil, rmerror.NewRMError(nil, "subject key is not on the P-256 curve")
+	if err := cryptopolicy.CheckPublicKey(pub); err != nil {
+		return nil, rmerror.NewRMError(err, "subject key is not allowed")
 	}
 
 	serial, err := randomSerial()
 	if err != nil {
 		return nil, err
 	}
-	skid, err := subjectKeyID(ecPub)
+	skid, err := subjectKeyID(pub)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +274,7 @@ func (i *SigningIssuer) Issue(ctx context.Context, pub crypto.PublicKey, p Profi
 		// ExtKeyUsage intentionally unset — see the doc comment above.
 	}
 
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, i.caCert, ecPub, i.signer)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, i.caCert, pub, i.signer)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to create certificate")
 	}
@@ -367,7 +364,7 @@ func ParseCertificatePEM(certPEM string) (*x509.Certificate, error) {
 // subjectKeyID computes the RFC 5280 method-1 key identifier: the SHA-1 of the
 // subject public key BIT STRING. SHA-1 here is an identifier derivation, not a
 // signature hash, so its collision weakness is not in play.
-func subjectKeyID(pub *ecdsa.PublicKey) ([]byte, error) {
+func subjectKeyID(pub crypto.PublicKey) ([]byte, error) {
 	spki, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to marshal public key")
