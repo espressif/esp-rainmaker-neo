@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography.x509.oid import NameOID
 
+from . import keys
 from .errors import block, requires
 from .util import shadow_to_unstructured
 
@@ -202,23 +203,21 @@ class Device:
                 password=None,
             )
 
-            # Determine the key type and choose the appropriate signing algorithm
+            challenge_hash = keys.signing_hash(private_key)
             if isinstance(private_key, rsa.RSAPrivateKey):
-                # For RSA keys
                 signature = private_key.sign(
                     challenge.encode(),
                     padding.PSS(
-                        mgf=padding.MGF1(hashes.SHA256()),
+                        mgf=padding.MGF1(challenge_hash),
                         salt_length=padding.PSS.MAX_LENGTH
                     ),
-                    hashes.SHA256()
+                    challenge_hash
                 )
 
             elif isinstance(private_key, ec.EllipticCurvePrivateKey):
-                # For EC keys
                 signature = private_key.sign(
                     challenge.encode(),
-                    ec.ECDSA(hashes.SHA256())
+                    ec.ECDSA(challenge_hash)
                 )
                 # Convert signature to DER format
                 der_signature = crypto_utils.encode_dss_signature(
@@ -1475,16 +1474,8 @@ class Device:
 
 def _generate_key_and_cert(thing_name, key_type='ec', node_key=None, node_validity_days=365, description=None):
     """Internal implementation that supports passing an existing node_key, a custom validity and a subject description."""
-    # Generate CA key
-    if key_type == 'ec':
-        ca_key = ec.generate_private_key(ec.SECP256R1())
-    elif key_type == 'rsa':
-        ca_key = rsa.generate_private_key(
-            public_exponent=65537,
-            key_size=2048
-        )
-    else:
-        raise ValueError("Invalid key type. Use 'ec' or 'rsa'.")
+    ca_key = keys.generate_private_key(key_type)
+    ca_hash = keys.signing_hash(ca_key)
 
     # Create self-signed CA certificate
     ca_subject = issuer = x509.Name([
@@ -1508,17 +1499,10 @@ def _generate_key_and_cert(thing_name, key_type='ec', node_key=None, node_validi
         datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=3650)  # 10 years
     ).add_extension(
         x509.BasicConstraints(ca=True, path_length=None), critical=True
-    ).sign(ca_key, hashes.SHA256())
+    ).sign(ca_key, ca_hash)
 
-    # Generate node key (or use provided one)
     if node_key is None:
-        if key_type == 'ec':
-            node_key = ec.generate_private_key(ec.SECP256R1())
-        elif key_type == 'rsa':
-            node_key = rsa.generate_private_key(
-                public_exponent=65537,
-                key_size=2048
-            )
+        node_key = keys.generate_private_key(key_type)
 
     # Create node certificate signed by CA
     node_subject = x509.Name([
@@ -1543,15 +1527,9 @@ def _generate_key_and_cert(thing_name, key_type='ec', node_key=None, node_validi
     ).add_extension(
         x509.SubjectAlternativeName([x509.DNSName(thing_name)]),
         critical=False,
-    ).sign(ca_key, hashes.SHA256())
+    ).sign(ca_key, ca_hash)
 
-    # Serialize private key and certificates to PEM format
-    node_key_pem = node_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        # For some reason, the mqtt_connection_builder requires only the EC keys in this format
-        format=serialization.PrivateFormat.TraditionalOpenSSL if key_type == 'ec' else serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption()
-    ).decode('utf-8')
+    node_key_pem = keys.private_key_pem(node_key)
 
     node_cert_pem = node_cert.public_bytes(serialization.Encoding.PEM).decode('utf-8')
     ca_cert_pem = ca_cert.public_bytes(serialization.Encoding.PEM).decode('utf-8')

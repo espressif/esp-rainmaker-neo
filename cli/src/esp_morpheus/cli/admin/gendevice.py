@@ -11,13 +11,14 @@ test_config.json, and the node it writes there does nothing until `test-data set
 import click
 
 from ...sdk.device import generate_key_and_cert
+from ...sdk.keys import KEY_TYPES
 from .. import output
 from ..context import pass_session
 
 
 @click.command('gen-device')
 @click.argument('node_name')
-@click.argument('key_type', type=click.Choice(['rsa', 'ec']))
+@click.argument('key_type', type=click.Choice(KEY_TYPES))
 @click.option('--stdout', 'to_stdout', is_flag=True,
               help='Print the certificate and key instead of writing test_config.json.')
 @click.option('--force', is_flag=True,

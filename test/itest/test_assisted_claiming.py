@@ -24,7 +24,8 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 from cryptography import x509
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from py_sdk.test_device import Device
 from py_sdk.test_group import Group
@@ -104,9 +105,9 @@ def _make_csr(common_name="ignored-by-the-server"):
     return User.generate_claim_csr(common_name)
 
 
-def _claim(user, mac_addr=None):
+def _claim(user, mac_addr=None, key_type='ec'):
     """Run a full claim and return (node_id, cert_pem, ca_pem, key_pem)."""
-    c = user.claim(mac_addr)
+    c = user.claim(mac_addr, key_type=key_type)
     return c["node_id"], c["certificate"], c["ca_certificate"], c["private_key"]
 
 
@@ -480,6 +481,46 @@ def test_claimed_certificate_authenticates_the_user_node_mapping(test_user1, cla
     assert device.wait_for_group_info(), "device never received group info"
     assert device.group_id == group_id
     device.disconnect()
+
+
+@pytest.mark.parametrize("key_type", ["ec521", "rsa3072"])
+def test_a_node_with_a_stronger_key_claims_connects_and_associates(test_user1, claimed_nodes, key_type):
+    """A P-521 or RSA-3072 device key works end to end: the certificate carries it, AWS IoT accepts it for TLS, and the association challenge verifies over the hash that matches the key."""
+    node_id, cert_pem, _ca_pem, key_pem = _claim(test_user1, key_type=key_type)
+    claimed_nodes.append(node_id)
+
+    public_key = x509.load_pem_x509_certificate(cert_pem.encode()).public_key()
+    if key_type == "ec521":
+        assert public_key.curve.name == "secp521r1"
+    else:
+        assert isinstance(public_key, rsa.RSAPublicKey) and public_key.key_size == 3072
+
+    device = Device(node_id, key_pem, cert_pem, CA_CERT, IOT_ENDPOINT, REGION, DEBUG)
+    assert connect_device_with_retry(device, max_retries=3, base_delay=2), \
+        f"a {key_type} device could not connect"
+    device.clear_queues()
+    device.clear_callbacks()
+
+    group_id = Group(test_user1).create_group(f"claimed-{uuid.uuid4().hex[:8]}")
+    err = test_user1.do_user_node_assoc(device, group_id)
+    assert err is None, f"challenge-response association failed for a {key_type} key: {err}"
+    device.disconnect()
+
+
+def test_a_claim_with_a_weak_key_is_refused(test_user1, claimed_nodes):
+    """An RSA-1024 CSR is refused with 400 and binds no certificate."""
+    mac = _random_mac()
+    node_id = _initiate(test_user1, mac).json()["node_id"]
+    claimed_nodes.append(node_id)
+
+    weak_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    csr = x509.CertificateSigningRequestBuilder().subject_name(
+        x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "x")])
+    ).sign(weak_key, hashes.SHA256())
+    resp = _verify(test_user1, mac, csr.public_bytes(serialization.Encoding.PEM).decode())
+    assert resp.status_code == 400, resp.text
+    with pytest.raises(ClientError):
+        boto3.client("iot", region_name=REGION).describe_thing(thingName=node_id)
 
 
 def test_certificate_names_the_reserved_node_not_the_csr_subject(test_user1, claimed_nodes):
@@ -908,6 +949,7 @@ def test_admin_config_round_trips_and_mint_is_idempotent(admin_user, test_user1)
     ca = admin_user.claim_admin_get_ca()
     assert ca.status_code == 200, ca.text
     assert "BEGIN CERTIFICATE" in ca.json()["ca_certificate"]
+
 
 
 def test_leaf_carries_the_configured_subject_and_validity(test_user1, claimed_nodes):
