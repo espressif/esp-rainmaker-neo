@@ -56,6 +56,8 @@ all projected from that one declaration.
 
 **Status filter dropdown:** All / Online / Offline — appends to SearchIndex query.
 
+**Freshness:** the list is asked from AWS IoT again on every visit, filter change and search, also when the same Node ID is searched again; a cached page is shown only until the new answer arrives.
+
 **Detail page tabs:**
 - **Overview** — Node ID, ARN, Online Status, Last Status Update, Groups (linked)
 - **Tags** — Admin/Device/User tags in tables with Key, Value, Last Updated columns. Collapsible raw JSON.
