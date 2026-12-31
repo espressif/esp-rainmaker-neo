@@ -16,12 +16,14 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/timeseries_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/service/config"
 	"github.com/espressif/esp-rainmaker-neo/src/test/mock"
 	test_utils "github.com/espressif/esp-rainmaker-neo/src/test/testutil"
+	"github.com/espressif/esp-rainmaker-neo/src/utils"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/awscommon"
 	"github.com/espressif/esp-rainmaker-neo/src/utils/rmngctx"
 )
@@ -251,5 +253,270 @@ var _ = Describe("what a plugin receives for its node", func() {
 			Expect(target.ReceiveTimeseries(rctx, withTimeService, temperature, sentAt)).To(MatchError(ContainSubstring("ThrottlingException")))
 			Expect(shadows.PublishCalls).To(BeEmpty())
 		})
+	})
+})
+
+// params is a from-node message's params as a plugin decoded them.
+type params = map[string]interface{}
+
+var _ = Describe("ReceiveTriggers", func() {
+	const (
+		nodeID  = "n1"
+		groupID = "g1"
+	)
+	var iot *mock.IoTDataPlaneMock
+
+	systemCtx := func() *rmngctx.RmngContext { return rmngctx.NewRmngContext(utils.NewSystemActor()) }
+	lightConfig := map[string]interface{}{"devices": []interface{}{
+		map[string]interface{}{"id": "Light", "params": []interface{}{
+			map[string]interface{}{"id": "Power", "data_type": "bool"},
+			map[string]interface{}{"id": "Brightness", "data_type": "int"},
+			map[string]interface{}{"id": "Hue", "data_type": "int"},
+		}},
+	}}
+	msg := params{"Light": map[string]interface{}{"Power": true, "Brightness": int32(40)}}
+	powerTrigger := map[string]interface{}{"id": "t1", "path": "Light.Power", "operator": "eq", "value": true}
+	powerOn := params{"Light": map[string]interface{}{"Power": true}}
+	powerOff := params{"Light": map[string]interface{}{"Power": false}}
+
+	store := func(service string, data interface{}) {
+		_, err := node_details_db.NewNodeDetailsDB(systemCtx()).UpdateServiceDataWithVersion(nodeID, service, data)
+		Expect(err).NotTo(HaveOccurred())
+	}
+	triggers := func(items ...interface{}) map[string]interface{} {
+		return map[string]interface{}{"triggers": items}
+	}
+
+	// deliver hands over what a plugin holds after its record read, in subgroups so the topic and shadow show their order; before is the reported shadow, nil for none. Record reads then fail, so a passing spec read nothing more.
+	deliver := func(reported, before params) error {
+		if before != nil {
+			body, err := json.Marshal(map[string]interface{}{"state": map[string]interface{}{"reported": map[string]interface{}{"params": before}}})
+			Expect(err).NotTo(HaveOccurred())
+			iot.AddDirect(nodeID, "params-"+groupID+"-s1-s2", body)
+		}
+		details, err := node_details_db.NewNodeDetailsDB(systemCtx()).GetNodeDetails(nodeID)
+		Expect(err).NotTo(HaveOccurred())
+		table := awscommon.GetDynamoDBClient().(*mock.DynamoDBMock)
+		awscommon.SetDynamoDBClient(&mock.FailingGetItem{DynamoDBMock: table, TableName: node_details_db.NodeDetailsTable})
+		defer awscommon.SetDynamoDBClient(table)
+		target := node.NewNode(nodeID)
+		target.SetNodesGroups(group_node_db.NodesGroups{Group: groupID, SubGroups: []string{"s2", "s1"}})
+		cfg, err := config.ToNodeCfg(lightConfig)
+		Expect(err).NotTo(HaveOccurred())
+		return target.ReceiveTriggers(rmngctx.NewRmngContextWithCtx(context.Background(), target), cfg, reported, details)
+	}
+	lastPayload := func() string {
+		return string(iot.PublishCalls[len(iot.PublishCalls)-1].Payload)
+	}
+
+	BeforeEach(func() {
+		test_utils.TestSetup()
+		iot = awscommon.GetIoTDataPlaneClient().(*mock.IoTDataPlaneMock)
+		Expect(node_details_db.NewNodeDetailsDB(systemCtx()).ClaimForCloudTransportAsRead(nodeID, test_utils.FakeTransportName, nil)).To(Succeed())
+		store("config", lightConfig)
+	})
+
+	It("publishes every reported trigger's first result, on the node's notify topic through Basic Ingest", func() {
+		store("trigger", triggers(
+			powerTrigger,
+			map[string]interface{}{"id": "t2", "path": "Light.Brightness", "operator": "gt", "value": 50},
+			map[string]interface{}{"id": "t3", "path": "Light.Hue", "operator": "eq", "value": 0},
+		))
+
+		Expect(deliver(msg, params{})).To(Succeed())
+
+		Expect(iot.PublishCalls).To(HaveLen(1))
+		Expect(*iot.PublishCalls[0].Topic).To(Equal("$aws/rules/node_notify_rule/rainmaker/nodes/" + nodeID + "/notify/" + groupID + "-s1-s2"))
+		Expect(lastPayload()).To(MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true},{"id":"t2","value":false}]}}}`))
+	})
+
+	It("returns a failed publish, so the retry publishes again", func() {
+		store("trigger", triggers(powerTrigger))
+		awscommon.SetIoTDataPlaneClient(mock.PublishFailure{IoTDataPlaneClientInterface: iot, Err: errors.New("ThrottlingException")})
+		Expect(deliver(powerOn, powerOff)).To(MatchError(ContainSubstring("ThrottlingException")))
+	})
+
+	It("evaluates the enabled triggers beside a disabled one", func() {
+		store("trigger", triggers(map[string]interface{}{"id": "t0", "enabled": false, "path": "Light.Power", "operator": "eq", "value": true}, powerTrigger))
+		Expect(deliver(powerOn, nil)).To(Succeed())
+		Expect(lastPayload()).To(MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`))
+	})
+
+	Describe("what is published, told from the reported params before the message, as firmware reports", func() {
+		BeforeEach(func() {
+			store("trigger", triggers(powerTrigger))
+		})
+
+		It("publishes a flip", func() {
+			Expect(deliver(powerOff, powerOn)).To(Succeed())
+			Expect(lastPayload()).To(MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":false}]}}}`))
+		})
+
+		It("publishes nothing for a result that did not flip", func() {
+			Expect(deliver(powerOn, powerOn)).To(Succeed())
+			Expect(iot.PublishCalls).To(BeEmpty())
+		})
+
+		It("publishes a flip without the unchanged result beside it", func() {
+			store("trigger", triggers(powerTrigger, map[string]interface{}{"id": "t2", "path": "Light.Brightness", "operator": "gt", "value": 50}))
+			before := params{"Light": map[string]interface{}{"Power": false, "Brightness": int32(10)}}
+			Expect(deliver(msg, before)).To(Succeed())
+			Expect(lastPayload()).To(MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`))
+		})
+
+		It("with retrigger, publishes every result that holds true", func() {
+			store("trigger", triggers(map[string]interface{}{"id": "t1", "path": "Light.Power", "operator": "eq", "value": true, "retrigger": true}))
+			Expect(deliver(powerOn, powerOn)).To(Succeed())
+			Expect(lastPayload()).To(MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`))
+		})
+
+		It("publishes nothing for a retrigger result that holds false", func() {
+			store("trigger", triggers(map[string]interface{}{"id": "t1", "path": "Light.Power", "operator": "eq", "value": true, "retrigger": true}))
+			Expect(deliver(powerOff, powerOff)).To(Succeed())
+			Expect(iot.PublishCalls).To(BeEmpty())
+		})
+
+		It("publishes a param's first value", func() {
+			Expect(deliver(powerOn, params{"Light": map[string]interface{}{"Hue": int32(1)}})).To(Succeed())
+			Expect(lastPayload()).To(MatchJSON(`{"notify":{"automation":{"trigger":[{"id":"t1","value":true}]}}}`))
+		})
+	})
+
+	It("publishes nothing for a node with no triggers", func() {
+		Expect(deliver(msg, nil)).To(Succeed())
+		Expect(iot.PublishCalls).To(BeEmpty())
+	})
+
+	It("publishes nothing when the from-node message reports none of the triggers' params", func() {
+		store("trigger", triggers(map[string]interface{}{"id": "t3", "path": "Light.Hue", "operator": "eq", "value": 0}))
+		Expect(deliver(msg, nil)).To(Succeed())
+		Expect(iot.PublishCalls).To(BeEmpty())
+	})
+
+	It("publishes nothing when the from-node message reports no trigger's device", func() {
+		store("trigger", triggers(map[string]interface{}{"id": "t1", "path": "Fan.Speed", "operator": "eq", "value": 1}))
+		Expect(deliver(msg, nil)).To(Succeed())
+		Expect(iot.PublishCalls).To(BeEmpty())
+	})
+
+	It("reads the shadow once, only when the message gives a trigger a result", func() {
+		store("trigger", triggers(map[string]interface{}{"id": "t3", "path": "Light.Hue", "operator": "eq", "value": 0}))
+		Expect(deliver(msg, powerOff)).To(Succeed())
+		Expect(iot.GetThingShadowCalls).To(BeEmpty())
+
+		store("trigger", triggers(powerTrigger, map[string]interface{}{"id": "t2", "enabled": false, "path": "Light.Brightness", "operator": "eq", "value": 1}))
+		Expect(deliver(msg, powerOff)).To(Succeed())
+		Expect(iot.GetThingShadowCalls).To(HaveLen(1))
+	})
+
+	DescribeTable("skips a stored set that does not decode, since no retry fixes it",
+		func(bad map[string]interface{}) {
+			store("trigger", triggers(bad, powerTrigger))
+			Expect(deliver(powerOn, nil)).To(Succeed())
+			Expect(iot.PublishCalls).To(BeEmpty())
+		},
+		Entry("operator not a string", map[string]interface{}{"id": "t0", "path": "Light.Power", "operator": 1, "value": true}),
+		Entry("enabled not a boolean", map[string]interface{}{"id": "t0", "enabled": "false", "path": "Light.Power", "operator": "eq", "value": true}),
+		Entry("retrigger not a boolean", map[string]interface{}{"id": "t0", "path": "Light.Power", "operator": "eq", "value": true, "retrigger": "yes"}),
+		Entry("a disabled trigger whose path is not a string", map[string]interface{}{"id": "t0", "enabled": false, "path": 5}),
+	)
+})
+
+var _ = Describe("EvaluateTriggers", func() {
+	// One param of each data type a trigger may compare, plus ones it may not.
+	cfg, err := config.ToNodeCfg(map[string]interface{}{
+		"devices": []interface{}{
+			map[string]interface{}{"id": "Light", "type": "esp.device.lightbulb", "params": []interface{}{
+				map[string]interface{}{"id": "Name", "type": "esp.param.name", "data_type": "string"},
+				map[string]interface{}{"id": "Power", "type": "esp.param.power", "data_type": "bool", "code": "1"},
+				map[string]interface{}{"id": "Brightness", "type": "esp.param.brightness", "data_type": "int", "code": "2"},
+				map[string]interface{}{"id": "Temperature", "data_type": "float", "code": "3"},
+				map[string]interface{}{"id": "Mode", "data_type": "string", "valid_strs": []interface{}{"off", "heat"}, "code": "4"},
+				map[string]interface{}{"id": "Schedules", "data_type": "array", "code": "5"},
+			}},
+		},
+		"services": []interface{}{
+			map[string]interface{}{"id": "System", "type": "esp.service.system", "params": []interface{}{
+				map[string]interface{}{"id": "Reboot", "type": "esp.param.reboot", "data_type": "bool", "code": "6"},
+			}},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	// skipped is an expectation of no result.
+	const skipped = "skipped"
+
+	DescribeTable("matches firmware's evaluation of one reported value",
+		func(path string, op node.Operator, want, reported interface{}, expected interface{}) {
+			device, param, _ := strings.Cut(path, ".")
+			params := map[string]interface{}{device: map[string]interface{}{param: reported}}
+			results := node.EvaluateTriggers([]node.Trigger{{ID: "t1", Path: path, Operator: op, TriggerParamValue: want}}, cfg, params)
+			if expected == skipped {
+				Expect(results).To(BeEmpty())
+				return
+			}
+			Expect(results).To(Equal([]node.TriggerResult{{ID: "t1", Value: expected.(bool)}}))
+		},
+		Entry("bool eq", "Light.Power", node.OpEq, true, true, true),
+		Entry("bool eq, not met", "Light.Power", node.OpEq, true, false, false),
+		Entry("bool ne", "Light.Power", node.OpNe, true, false, true),
+		Entry("bool from 1", "Light.Power", node.OpEq, float64(1), true, true),
+		Entry("bool reported as 0", "Light.Power", node.OpEq, false, int32(0), true),
+		Entry("bool from 2", "Light.Power", node.OpEq, float64(2), true, skipped),
+		Entry("bool from a word", "Light.Power", node.OpEq, "on", true, skipped),
+		Entry("bool ordered", "Light.Power", node.OpGt, false, true, skipped),
+		Entry("int eq", "Light.Brightness", node.OpEq, float64(5), int32(5), true),
+		Entry("int ne", "Light.Brightness", node.OpNe, float64(5), int32(6), true),
+		Entry("int gt", "Light.Brightness", node.OpGt, float64(5), int32(6), true),
+		Entry("int gt, equal", "Light.Brightness", node.OpGt, float64(5), int32(5), false),
+		Entry("int lt", "Light.Brightness", node.OpLt, float64(5), int32(4), true),
+		Entry("int ge, equal", "Light.Brightness", node.OpGe, float64(5), int32(5), true),
+		Entry("int le", "Light.Brightness", node.OpLe, float64(5), int32(6), false),
+		Entry("int negative", "Light.Brightness", node.OpLt, float64(0), int32(-3), true),
+		Entry("int32 max", "Light.Brightness", node.OpEq, float64(2147483647), int32(2147483647), true),
+		Entry("int from a fraction", "Light.Brightness", node.OpEq, 5.5, int32(5), skipped),
+		Entry("int from a string", "Light.Brightness", node.OpEq, "5", int32(5), skipped),
+		Entry("float eq at float32", "Light.Temperature", node.OpEq, 0.1, float64(float32(0.1)), true),
+		Entry("float past float32 precision", "Light.Temperature", node.OpEq, float64(16777217), float64(16777216), true),
+		Entry("float gt", "Light.Temperature", node.OpGt, 25.5, 25.6, true),
+		Entry("float le", "Light.Temperature", node.OpLe, 25.5, 25.6, false),
+		Entry("float from an int", "Light.Temperature", node.OpGe, float64(25), 25.0, true),
+		Entry("string eq", "Light.Mode", node.OpEq, "heat", "heat", true),
+		Entry("string ne", "Light.Mode", node.OpNe, "heat", "off", true),
+		Entry("string compares case", "Light.Mode", node.OpEq, "Heat", "heat", false),
+		Entry("string ordered", "Light.Mode", node.OpGt, "heat", "off", skipped),
+		Entry("string from a number", "Light.Mode", node.OpEq, float64(1), "heat", skipped),
+		Entry("service param", "System.Reboot", node.OpEq, true, true, true),
+		Entry("array param", "Light.Schedules", node.OpEq, "[]", "[]", skipped),
+		Entry("device case", "light.Power", node.OpEq, true, true, skipped),
+		Entry("param case", "Light.power", node.OpEq, true, true, skipped),
+		Entry("path with no param", "Light.", node.OpEq, true, true, skipped),
+		Entry("param not in config", "Light.Hue", node.OpEq, float64(5), float64(5), skipped),
+		Entry("unknown operator", "Light.Power", node.Operator("=="), true, true, skipped),
+	)
+
+	It("takes a null for a param the message does not report", func() {
+		results := node.EvaluateTriggers([]node.Trigger{{ID: "t1", Path: "Light.Power", Operator: node.OpEq, TriggerParamValue: true}}, cfg,
+			map[string]interface{}{"Light": map[string]interface{}{"Power": nil}})
+		Expect(results).To(BeEmpty())
+	})
+
+	It("splits the path at the first dot only", func() {
+		results := node.EvaluateTriggers([]node.Trigger{{ID: "t1", Path: "Light.Power.x", Operator: node.OpEq, TriggerParamValue: true}}, cfg,
+			map[string]interface{}{"Light": map[string]interface{}{"Power.x": true}})
+		Expect(results).To(BeEmpty())
+	})
+
+	It("evaluates every trigger the from-node message reports, met or not, in set order", func() {
+		triggers := []node.Trigger{
+			{ID: "t1", Path: "Light.Brightness", Operator: node.OpGt, TriggerParamValue: float64(50)},
+			{ID: "t2", Path: "Light.Power", Operator: node.OpEq, TriggerParamValue: true},
+			{ID: "t3", Path: "Light.Temperature", Operator: node.OpGt, TriggerParamValue: float64(0)},
+		}
+		params := map[string]interface{}{"Light": map[string]interface{}{"Power": true, "Brightness": int32(40)}}
+		results := node.EvaluateTriggers(triggers, cfg, params)
+		Expect(results).To(Equal([]node.TriggerResult{{ID: "t1", Value: false}, {ID: "t2", Value: true}}))
 	})
 })

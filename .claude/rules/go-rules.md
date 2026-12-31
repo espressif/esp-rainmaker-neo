@@ -62,6 +62,7 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 ## Naming
 - **Files**: snake_case (`main_exec.go`)
 - **Functions/Variables**: camelCase
+- One value keeps one name across the functions it passes through: name a variable after the type it holds.
 - **AWS SDK**: Named imports (`acmpcatypes "github.com/aws/aws-sdk-go-v2/service/acmpca/types"`)
 
 ## Dependencies

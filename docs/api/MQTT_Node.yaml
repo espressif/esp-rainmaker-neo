@@ -1242,7 +1242,7 @@ components:
         - `node_reset` — Node announces a self factory-reset; backend notifies group members and disassociates the node
         - `webhook_<platform>` — Configured webhook service, keyed by platform name
 
-        For `push`, `automation`, and `node_reset`, the value under the key is a flag — the payload content is ignored by the backend; the service derives its message from notification metadata (node ID, shadow delta, trigger state). For `webhook_<platform>`, the value is forwarded to the configured webhook.
+        For `push` and `node_reset`, the value under the key is a flag — the payload content is ignored by the backend; the service derives its message from notification metadata (node ID, shadow delta). `automation` carries the trigger states in `trigger`. For `webhook_<platform>`, the value is forwarded to the configured webhook.
 
         The same `notify` object structure is reused inside `state.reported.params.notify` on the named shadow update — dispatch logic is identical for both paths.
       payload:

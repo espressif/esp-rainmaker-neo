@@ -487,12 +487,12 @@ flowchart TB
 
 How each transport sends. "Not sent" is logged and is not an error. A user's own MQTT publish reaches the node's rule directly.
 
-| Cloud transport | Params | `from_cloud` | Group control member | Time series |
+| Cloud transport | Params | `from_cloud` | Group control member | Triggers and time series |
 |---|---|---|---|---|
-| `mqtt` | publish on `rainmaker/nodes/<id>/user/<shadow>/params` | publish on `rainmaker/nodes/<id>/from_cloud` | not sent: the node hears the group topic | the device publishes its points |
-| `matter_bridge` | not sent (TODO: publish on `rainmaker_matter_bridge/groups/<group_id>/nodes/<id>/user/<shadow>/params`) | not sent | not sent (TODO: a `matter_bridge` device hears the group topic) | the device publishes its points |
+| `mqtt` | publish on `rainmaker/nodes/<id>/user/<shadow>/params` | publish on `rainmaker/nodes/<id>/from_cloud` | not sent: the node hears the group topic | the device evaluates its triggers and publishes its points |
+| `matter_bridge` | not sent (TODO: publish on `rainmaker_matter_bridge/groups/<group_id>/nodes/<id>/user/<shadow>/params`) | not sent | not sent (TODO: a `matter_bridge` device hears the group topic) | the device evaluates its triggers and publishes its points |
 | `bridge` | as `mqtt` | as `mqtt` | as `mqtt` | as `mqtt` |
-| `sidewalk` | publish on `rainmaker_sidewalk/...` | not sent | invoke `rmng-sidewalk-to-node` | core publishes the points the radio cannot, stamped with the frame's send time |
+| `sidewalk` | publish on `rainmaker_sidewalk/...` | not sent | invoke `rmng-sidewalk-to-node` | core evaluates the triggers on the params the frame reports ([Automations §3.7](automations.md#37-trigger-evaluation-for-a-sidewalk-node)), and publishes the points, stamped with the frame's send time |
 | `custom` | publish on `rainmaker_custom/...` | publish on `rainmaker_custom/nodes/<id>/from_cloud` | invoke `rmng-custom-to-node` | as the plugin decides in its from-node Lambda |
 
 Core never calls a plugin's code directly: it reads only what the plugin declares. A plugin a core Lambda does not know is still reached by name, with these defaults:
@@ -598,6 +598,7 @@ sequenceDiagram
 |---|---|
 | Params | writes the reported params shadow; when some are indexed, writes those to the indexed shadow with `online` true, in parallel |
 | Timeseries points | for a node whose device publishes none, publishes the reported `time_series` points to the batch rule as firmware would ([Time Series §3.2](timeseries.md#32-batch-topic-queue-and-ingestion-lambda)), stamped with the device's send time, which a retry must repeat. It reads no table: the config is the one the plugin decoded |
+| Trigger results | for a node whose device cannot receive a trigger set, before the params write: evaluates the node's triggers on the reported params and publishes the results firmware would against the params before the message ([Automations §3.7](automations.md#37-trigger-evaluation-for-a-sidewalk-node)) |
 | Online | writes `online` to the reported and indexed shadows, with the device's tags when given, and tells `rmng-node-conn` the node connected |
 | Offline | tells `rmng-node-conn` the node disconnected; dropped when the node reported online again after it |
 
@@ -704,7 +705,7 @@ stateDiagram-v2
 |---|---|---|---|---|
 | `rmng-<name>-to-node` | at least once: rule or invoke to an async Lambda, one retry, maximum age the plugin's to-node max age or 5 minutes | `(node_id, shadow, sent_at)`; `(node_id, sent_at)` for `from_cloud` | transient: retried | sent, or not sent and logged with why |
 | the plugin's from-node Lambda | at least once (rule or queue) | the transport's own sequence | transient: retried | written, or dropped and logged with why |
-| the from-node write: shadows, then points | as its Lambda | none: a retry writes the shadow and publishes the points again, each stored once as it keeps its key | a failed write, shadow read or publish: retried | written, and the points published or none to publish |
+| the from-node write: trigger results, then shadows, then points | as its Lambda | none: a retry publishes the trigger results, writes the shadow and publishes the points again; the points are each stored once as they keep their key, and a repeated flip runs its automation again | a failed write, shadow read or publish: retried; a results publish refused for its content or denied drops only the results | written, and the results and points published or none to publish |
 | `rmng-<name>-node-config-uploaded-hook` | at least once | the config on the record | transient: retried | done |
 | `rmng-<name>-node-associated-hook` | at least once | `(node_id, group_id)` | transient: retried | done |
 | `rmng-<name>-node-left-group-hook` | at least once | `(node_id, old_group_id)` | transient: retried | done |
@@ -737,6 +738,7 @@ stateDiagram-v2
 | App → device params | none | none | |
 | Core to-node message | one `Query` through the node-id index unless the caller holds the row | none | the topic comes from the row |
 | `from_cloud` | none when the sender holds the row; else one `Query` | none | once per user action, never per device message |
+| Device notify and automation | none added | none | |
 | Device timeseries points | none added | none | |
 | `GET /v1/groups` | none: the roles come from the row; one batch read of `rmng-nodes` for rows written before roles were copied, which are then filled in | none | `transports` and `cloud_transport` come from the row |
 | Config PUT | one consistent `GetItem` on the node's row in the caller's group; a plugin node adds one consistent `GetItem` on the record | `node-config-uploaded` only for a node on a plugin transport that deploys that hook | |
@@ -783,6 +785,7 @@ A plugin grants its own Lambdas what they read and write:
 | wherever the alias is copied to the row | `dynamodb:Query` on the node-id index, `dynamodb:UpdateItem` on `rmng-group-node-assoc` |
 | a write to the node's reported shadow | `iot:UpdateThingShadow` |
 | reporting connectivity | `lambda:InvokeFunction` on `rmng-node-conn` |
+| publishing trigger results for a node whose device cannot receive a trigger set | `iot:Publish` on `$aws/rules/node_notify_rule/rainmaker/nodes/*/notify/*`, `iot:GetThingShadow` for the params before the message |
 | recording timeseries points for a node whose device publishes none | `iot:Publish` on `$aws/rules/node_ts_batch_rule/rainmaker/nodes/*/ts/*/batch`, `iot:GetThingShadow` for the timezone |
 
 ### Known limitations of the transport layer

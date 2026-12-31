@@ -115,11 +115,11 @@ func (Transport) FromNode(ctx context.Context, raw json.RawMessage) error {
 		return nil
 	}
 	nodeCtx := rmngctx.NewRmngContextWithCtx(rctx.Context, sidewalkNode)
-	details, err := node_details_db.NewNodeDetailsDB(nodeCtx).GetNodeDetails(sidewalkNode.ThingName)
+	nodeDetails, err := node_details_db.NewNodeDetailsDB(nodeCtx).GetNodeDetails(sidewalkNode.ThingName)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to read the node's record")
 	}
-	decoded, err := decode(details, frame)
+	decoded, err := decode(nodeDetails, frame)
 	if errors.Is(err, sidewalk.ErrInvalidConfig) {
 		rlog.Error(rctx).Err(err).Msg("Discarded a Sidewalk from-node message for a node whose config builds no key table")
 		return nil
@@ -131,11 +131,20 @@ func (Transport) FromNode(ctx context.Context, raw json.RawMessage) error {
 	}
 
 	// A Sidewalk node raises no presence event, so each from-node message marks it online; this also covers a node the config hook never marked.
-	reported := fromNode{
+	fullParamsState := fromNode{
 		ReportedOrDesiredShadow: node.ReportedOrDesiredShadow{Params: decoded.params, Online: utils.Ptr(true)},
 		Sidewalk:                linkFromNode{SentAt: sentAt.UnixMilli(), Link: msg.WirelessMetadata.Sidewalk.LinkType},
 	}
-	err = sidewalkNode.ReceiveParams(nodeCtx, reported, decoded.indexed)
+	// A radio cannot receive its trigger set, so core evaluates it, before the write changes the shadow its flips are told from.
+	err = sidewalkNode.ReceiveTriggers(nodeCtx, decoded.cfg, decoded.params, nodeDetails)
+	if refusedForContent(err) || denied(err) {
+		// No retry changes it, so only the results are dropped and the params are still written.
+		rlog.Warn(rctx).Err(err).Msg("Dropped trigger results IoT Core refuses")
+		err = nil
+	}
+	if err == nil {
+		err = sidewalkNode.ReceiveParams(nodeCtx, fullParamsState, decoded.indexed)
+	}
 	if err == nil {
 		// A radio has no ts topic, so core publishes the points its firmware would.
 		err = sidewalkNode.ReceiveTimeseries(nodeCtx, decoded.cfg, decoded.params, sentAt)
@@ -152,7 +161,7 @@ func (Transport) FromNode(ctx context.Context, raw json.RawMessage) error {
 		rlog.Debug(rctx).Uints8("skipped_ids", decoded.skipped).Int("params", len(decoded.params)).Msg("Wrote a Sidewalk from-node message, skipping ids the stored config does not give")
 		return nil
 	}
-	rlog.Debug(rctx).Str("link_type", reported.Sidewalk.Link).Int("params", len(decoded.params)).Msg("Wrote a Sidewalk from-node message to the node shadow")
+	rlog.Debug(rctx).Str("link_type", fullParamsState.Sidewalk.Link).Int("params", len(decoded.params)).Msg("Wrote a Sidewalk from-node message to the node shadow")
 	return nil
 }
 
@@ -177,8 +186,8 @@ type decodedFrame struct {
 }
 
 // decode skips ids the stored config does not give rather than failing the frame, since real firmware sends more than its stored config declares.
-func decode(details *node_details_db.NodeDetails, frame []byte) (decodedFrame, error) {
-	nodeCfg, keys, err := sidewalk.NodeConfig(details)
+func decode(nodeDetails *node_details_db.NodeDetails, frame []byte) (decodedFrame, error) {
+	nodeCfg, keys, err := sidewalk.NodeConfig(nodeDetails)
 	if err != nil {
 		return decodedFrame{}, rmerror.NewRMError(err, "failed to read the node's stored config")
 	}

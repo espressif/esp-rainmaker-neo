@@ -21,7 +21,7 @@ The Term column lists the canonical form first, with accepted variants and ident
 | Assisted Claim (`claim`, claiming) | Optional onboarding in which the Cloud assigns a Node ID and signs the Node's CSR with a CA whose private key is in AWS KMS, so no certificate is made at manufacture. A claim gives no permission over the Node. |
 | Assumed Role (`assumed-roles`) | Temporary AWS credentials a User gets for one Group, Subgroup or Node, limited to that scope. Not a Node Role. |
 | Attribute (`Attributes`) | Metadata property on Nodes, Devices, or Services. |
-| Automation (`Automations`, `automation`) | A user-defined rule that sets Parameters on Nodes in its Group when its Conditions are met. Comprises Triggers, Conditions, and Actions. Group-scoped and Cloud-evaluated. Stored in the `rmng-automations` table. |
+| Automation (`Automations`, `automation`) | A user-defined rule that sets Parameters on Nodes in its Group when its Conditions are met. Comprises Triggers, Conditions, and Actions. Group-scoped and run by the Cloud. Stored in the `rmng-automations` table. |
 | Bridge (`bridge` role) | A Node that also connects Child Nodes, which cannot reach AWS IoT themselves (e.g. Zigbee, BLE-mesh), to the Cloud over its own MQTT session. |
 | CA (Certification Authority) | Signs certificates. First mention: `CA (Certification Authority)`. |
 | Child Node (child, child device; `<parent>--<suffix>`) | A Node behind a Bridge, with its own Thing, shadows and Group membership but no certificate. It never connects; its Cloud Transport is `bridge`. |
@@ -77,7 +77,7 @@ The Term column lists the canonical form first, with accepted variants and ident
 | Registration Job (`Registration Jobs`) | Bulk Node-registration task. |
 | Reported State (`state.reported`) | The values a Node has confirmed via its Shadow. Counterpart to Desired State. Maps to AWS IoT Shadow `state.reported`. |
 | Role Alias | AWS IoT role alias a Node presents with its X.509 Certificate to get temporary AWS credentials for a Node Service, e.g. `rmng-node-file-role-v1` for `s3`. |
-| Schedule (`Schedules`) | A time-based rule stored against one Node and run by the Node's firmware on its own clock; the Cloud stores the set and pushes it to the Node. Distinct from Automation: Schedules are Node-resident; Automations are Cloud-evaluated. |
+| Schedule (`Schedules`) | A time-based rule stored against one Node and run by the Node's firmware on its own clock; the Cloud stores the set and pushes it to the Node. Distinct from Automation: Schedules are Node-resident; Automations are run by the Cloud. |
 | Service (`Services`) | Entity similar to a Device in structure but for ops not necessarily user-visible (e.g., Time, Local Control). |
 | Session (`sessions`, `sessionId`) | One browser a User is signed in on at ESP User, with the applications signed in on it. |
 | Shadow (`shadow`, AWS IoT Device Shadow) | The JSON document the Cloud maintains per Node holding `reported` (Node-asserted) and `desired` (Cloud-requested) state. A Node's Parameters live in a group-scoped named shadow, `params-<groupID>[-<subgroupID>...]`. Capitalize when used as a named concept; lowercase in code paths (`shadow_db`, MQTT topic `$aws/things/+/shadow/...`). |
@@ -89,7 +89,7 @@ The Term column lists the canonical form first, with accepted variants and ident
 | Timeseries (`timeseries`; Time-Series Data; `ts` in table, rule and topic names) | Timestamped numeric Parameter readings a Node publishes over MQTT, stored raw and rolled up into hourly, daily, weekly and monthly aggregates. The Cloud records them on each message from the Node when its Cloud Transport has no ts topic (Sidewalk). |
 | TLS (`tls`, Transport Layer Security) | Uppercase always. |
 | Transports (`transports`; formerly `capabilities`) | Every way a Node can be reached: its Cloud Transport first, then `matter` for a Node on the group's Matter fabric, e.g. `["mqtt","matter"]`. See `docs/en/specs/node_reg.md` §3.9. |
-| Trigger (`Triggers`) | A per-Node named condition that the Node's firmware evaluates. When it fires the Node reports its composite ID `<nodeID>~<automationID>~<triggerIndex>`, which an Automation's Conditions reference. |
+| Trigger (`Triggers`) | A per-Node named condition evaluated by the Node's firmware, or by the Cloud on each message from the Node when its Cloud Transport cannot deliver the set to it (Sidewalk). When it fires the Node reports its composite ID `<nodeID>~<automationID>~<triggerIndex>`, which an Automation's Conditions reference. |
 | Update (`Updates`) | A Node-emitted message reporting its own Parameter values to the Cloud. Counterpart to a Control. Maps to the Shadow `reported` state in AWS IoT terms. |
 | Update Job (`Update Jobs`) | Bulk job that changes tags and Admin Groups on registered Nodes or replaces mistakenly registered certificates. |
 | User (`Users`, `user_id`; `End user` only when contrasting with Admin) | End-user account. |
