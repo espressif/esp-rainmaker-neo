@@ -53,6 +53,7 @@ Write the least code that does what was asked.
 
 ## Commenting
 Comment sparingly and only where it earns its place: a non-obvious *why*, a short reason wherever the code departs from a rule or a standard convention, a `TODO:` for a decision deferred to later saying what it waits for, a constraint or gotcha a reader would otherwise trip over, or a reference (doc, spec, ticket, upstream bug). Everything else — what the code does, how it does it, section banners, restated names — gets no comment. Most functions and most lines need none; a file where comments appear every few lines is over-commented, and deleting the surplus is part of the change.
+Wherever the code branches (`if`/`else`, `switch` case, early return), put a one-line comment on the branch saying when it runs and why, except a plain `if err != nil` return.
 Be crisp: two lines of wrapped text is the ceiling, one sentence the norm. Say the non-obvious point in as few words as it takes and stop; no restating the code, no hedging, no filler. If the *why* genuinely needs a paragraph, it belongs in the commit message or a doc, not the source.
 Exception: a file may start with a longer header comment (a Go package comment, a Python module docstring) saying what the file does, how it fits with the rest (its spec, data model, callers), and any rule that holds for the whole file.
 Existing long comments in this repo are not the standard to match. Do not lengthen a comment to fit its surroundings.

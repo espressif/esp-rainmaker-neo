@@ -50,6 +50,7 @@ specs/node_connection
 
 specs/node_assoc
 specs/group
+specs/custom-data
 ```
 
 ```{toctree}
@@ -214,6 +215,8 @@ behind that overview:
   claimed, what makes the claim secure, and how ownership is torn down.
 - [Groups](specs/group.md) — the group model, group permissions and access
   control, naming rules, capacity limits, and the group APIs.
+- [Custom Data](specs/custom-data.md) — key-value data on a group, a subgroup or a user
+  with a per-key rule naming which roles may read and write it.
 
 ## Node Control
 

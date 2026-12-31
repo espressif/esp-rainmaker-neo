@@ -250,6 +250,8 @@ the rotation, the act that revokes. See [Unshare Fabric](#unshare-fabric).
 
 `capabilities` is optional. Include `["matter"]` to create the group as a Matter fabric; omit it for a plain group.
 
+`custom_data` is optional: keys written right after the group, in the shape described in [custom-data.md](custom-data.md). If it is refused, no group is created. If the write fails, the group stays and the error names it, so the client sends the data with PATCH.
+
 **Process**:
 1. Generate unique `group_id` (retries up to 3 times if duplicate)
 2. Create group entry in database
@@ -376,7 +378,7 @@ sequenceDiagram
 
 **API**: `GET /v1/groups`
 
-**Request**: No request body
+**Request**: No request body. `?include=custom_data` also returns each group's and subgroup's readable `custom_data` (see [custom-data.md](custom-data.md)); `GET /v1/groups/{groupId}` takes the same parameter.
 
 **Process**:
 1. Query user's accessible groups
@@ -405,7 +407,7 @@ sequenceDiagram
        - `group_cat_id_operate`: CAT ID for operate access
 3. Filter subgroups based on user's access permissions
 4. Populate `node_details` with an entry for every node in the group
-5. Return groups with their subgroups, nodes, node details, and matter details (if matter fabric)
+5. Return groups with their subgroups, nodes, node details, and matter details (if matter fabric), plus `custom_data` when `include=custom_data`
 
 **Response**:
 ```json
@@ -690,6 +692,9 @@ fabric data, since that data lives on the main group entry.
    - TableName: `rmng-user-group-assoc`
    - IndexName: `rmng-user-group-assoc-by-group-id`
    - Query by `group_id` using secondary index and batch delete
+5. Delete the group's custom data
+   - TableName: `rmng-custom-data`
+   - Batch delete the group's item of each role (`prim#NONE`, `sec#NONE`, `node#NONE`, `ad#NONE`); see [custom-data.md](custom-data.md)
 
 **Response**:
 ```json
@@ -761,6 +766,8 @@ sequenceDiagram
   "subgroup_name": "Corner Lights"
 }
 ```
+
+`custom_data` is optional, as on group create; see [custom-data.md](custom-data.md).
 
 **Process**:
 1. Verify user has access to parent group
@@ -868,6 +875,9 @@ delete it. Nodes are not deleted and stay in the parent group.
      Applied unconditionally, so a subgroup that was shared but had no nodes is also
      cleaned up.
    - If a user's `sub_entity_ids` becomes empty, delete the entire mapping entry.
+5. Delete the subgroup's custom data
+   - TableName: `rmng-custom-data`
+   - Batch delete the subgroup's item of each role (`prim#<subGroupId>`, `sec#`, `sub#`, `node#`, `ad#`); see [custom-data.md](custom-data.md)
 
 > No node data is deleted. See the [Data Cleanup Reference](node_assoc.md#data-cleanup-reference) for the full comparison.
 

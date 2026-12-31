@@ -34,6 +34,7 @@ The Term column lists the canonical form first, with accepted variants and ident
 | Control (`Controls`) | A user-issued command directed at a Node or Device to change a Parameter (e.g., turn on, set brightness). Distinguished from Node-emitted Updates. |
 | Controller (`controller` role; RainMaker Neo Controller) | A Node that reads and controls the other Nodes in its one Group, like the phone app but with only its certificate and no user credentials. |
 | CSR (Certificate Signing Request) | Submitted to CA for signing. First mention: `CSR (Certificate Signing Request)`. |
+| Custom Data (`custom_data`) | Key-value data an app stores on a Group, a Subgroup or its own User, each key with a value (`v`) and the roles that may read (`r`) and read and write (`rw`) it. Keys starting with `_` belong to the product. See `docs/en/specs/custom-data.md`. |
 | Desired State (`state.desired`) | The values the Cloud asks a Node to take, via its Shadow. Counterpart to Reported State. Maps to AWS IoT Shadow `state.desired`. |
 | Device (`Devices`, `device_id`) | Logical user-controllable entity (switch, lightbulb, thermostat). One Node has one or more Devices. |
 | Endpoint (`endpoint_id`) | One User's delivery target on an Integration, such as one phone's app install or one linked Alexa account. |
