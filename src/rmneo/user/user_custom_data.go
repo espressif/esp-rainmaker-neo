@@ -48,5 +48,5 @@ func resolveOwnCustomDataAccess(ctx *rmngctx.RmngContext) (customdata.Entity, er
 		return customdata.Entity{}, rmerror.NewRMError(nil, "user custom data caller is not a user").WithClientStatus(http.StatusForbidden, message)
 	}
 	key := custom_data_db.CustomDataEntityKey{EntityType: custom_data_db.EntityTypeUser, EntityID: signedInUser.GetID()}
-	return customdata.NewEntity(key, customdata.RoleUser, nil), nil
+	return customdata.NewEntity(key, customdata.RoleUser, []string{customdata.RoleAdmin}), nil
 }

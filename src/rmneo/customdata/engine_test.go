@@ -44,14 +44,14 @@ const (
 )
 
 var (
-	groupEntity    = cd.NewEntity(groupKey, cd.RolePrimary, []string{cd.RoleSecondary})
+	groupEntity    = cd.NewEntity(groupKey, cd.RolePrimary, []string{cd.RoleSecondary, cd.RoleNode, cd.RoleAdmin})
 	subgroupEntity = newSubgroupEntity(subGroupID)
-	userEntity     = cd.NewEntity(userKey, cd.RoleUser, nil)
+	userEntity     = cd.NewEntity(userKey, cd.RoleUser, []string{cd.RoleAdmin})
 )
 
 func newSubgroupEntity(id string) cd.Entity {
 	key := custom_data_db.CustomDataEntityKey{EntityType: custom_data_db.EntityTypeGroup, EntityID: groupID, SubEntityID: id}
-	return cd.NewEntity(key, cd.RolePrimary, []string{cd.RoleSecondary, cd.RoleSubgroup})
+	return cd.NewEntity(key, cd.RolePrimary, []string{cd.RoleSecondary, cd.RoleSubgroup, cd.RoleNode, cd.RoleAdmin})
 }
 
 func deleteAsPrimary(entity cd.Entity) error {
@@ -112,11 +112,14 @@ func storedItem(key custom_data_db.CustomDataEntityKey) map[string]custom_data_d
 	return test_utils.CustomDataItemsByRole(custom_data_db.NewCustomDataDB(dbCtx(key)), key)[impliedRole(key)]
 }
 
-// store replaces an entity's map as stored, bypassing the request checks: the whole map goes to the implied role's item, and each key to the item of every role it names.
+// store replaces an entity's map as stored, bypassing the request checks: the whole map goes to the implied role's item, and each key to the item of every role it names, a product key also to ad's.
 func store(key custom_data_db.CustomDataEntityKey, data map[string]custom_data_db.ValueWithPerms) {
 	byRole := custom_data_db.CustomDataByRole{impliedRole(key): {}}
 	for name, value := range data {
 		roles := slices.Concat([]string{impliedRole(key)}, value.Perms.ReadRoles, value.Perms.ReadWriteRoles)
+		if strings.HasPrefix(name, "_") {
+			roles = append(roles, cd.RoleAdmin)
+		}
 		for _, role := range roles {
 			if byRole[role] == nil {
 				byRole[role] = custom_data_db.EntityCustomData{}
@@ -256,6 +259,11 @@ var _ = Describe("customdata", func() {
 			expectStatus(err, http.StatusBadRequest, `"sec"`)
 		})
 
+		It("refuses node on user data", func() {
+			_, err := patchUser(`{"k": {"v": 1, "p": {"r": ["node"]}}}`)
+			expectStatus(err, http.StatusBadRequest, `"node"`)
+		})
+
 		DescribeTable("refuses a role the entity's lists cannot name, and writes nothing",
 			func(write func(string) (cd.EntityCustomData, error), key custom_data_db.CustomDataEntityKey, body, role string) {
 				mockDB.ProfileReset()
@@ -268,6 +276,7 @@ var _ = Describe("customdata", func() {
 			Entry("prim on user data", patchUser, userKey, `{"k": {"v": 1, "p": {"r": ["prim"]}}}`, "prim"),
 			Entry("usr on the group", primaryPatch(groupEntity), groupKey, `{"k": {"v": 1, "p": {"r": ["usr"]}}}`, "usr"),
 			Entry("usr on a subgroup", primaryPatch(subgroupEntity), subgroupKey, `{"k": {"v": 1, "p": {"rw": ["usr"]}}}`, "usr"),
+			Entry("node in rw on the group with an unknown role beside it", primaryPatch(groupEntity), groupKey, `{"k": {"v": 1, "p": {"rw": ["node", "owner"]}}}`, "owner"),
 		)
 
 		It("drops prim when the primary names it on the group", func() {
@@ -275,6 +284,22 @@ var _ = Describe("customdata", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(storedItem(groupKey)["k"].Perms).To(Equal(custom_data_db.Perms{ReadRoles: []string{"sec"}, ReadWriteRoles: []string{}}))
 		})
+
+		DescribeTable("stores node and ad when a writer names them, in a fixed order",
+			func(entity cd.Entity, key custom_data_db.CustomDataEntityKey, body string, expected custom_data_db.Perms) {
+				var err error
+				if key.EntityType == custom_data_db.EntityTypeUser {
+					_, err = patchUser(body)
+				} else {
+					_, err = patchAs(utils.GroupPrimaryAccess, entity, body)
+				}
+				Expect(err).NotTo(HaveOccurred())
+				Expect(storedItem(key)["k"].Perms).To(Equal(expected))
+			},
+			Entry("on the group", groupEntity, groupKey, `{"k": {"v": 1, "p": {"r": ["ad", "node", "sec"], "rw": ["ad"]}}}`, custom_data_db.Perms{ReadRoles: []string{"sec", "node", "ad"}, ReadWriteRoles: []string{"ad"}}),
+			Entry("on a subgroup", subgroupEntity, subgroupKey, `{"k": {"v": 1, "p": {"r": ["node", "sub"], "rw": ["node"]}}}`, custom_data_db.Perms{ReadRoles: []string{"sub", "node"}, ReadWriteRoles: []string{"node"}}),
+			Entry("ad on user data", userEntity, userKey, `{"k": {"v": 1, "p": {"r": ["ad"], "rw": ["ad"]}}}`, custom_data_db.Perms{ReadRoles: []string{"ad"}, ReadWriteRoles: []string{"ad"}}),
+		)
 
 		It("accepts a key of exactly 64 characters", func() {
 			_, err := patchAs(utils.GroupPrimaryAccess, groupEntity, `{"`+strings.Repeat("k", 64)+`": {"v": 1}}`)
@@ -605,22 +630,37 @@ var _ = Describe("customdata", func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(itemsByRole(key)).To(Equal(want))
 			},
-			Entry("on the group: prim and sec", primaryPatch(groupEntity), groupKey, `{
+			Entry("on the group: prim, sec, node and ad", primaryPatch(groupEntity), groupKey, `{
 				"sec_r":   {"v": 1, "p": {"r": ["sec"]}},
+				"node_rw": {"v": 1, "p": {"r": [], "rw": ["node"]}},
+				"ad_r":    {"v": 1, "p": {"r": ["ad"]}},
 				"hidden":  {"v": 1, "p": {"r": [], "rw": []}}
 			}`, map[string][]string{
-				"prim": {"hidden", "sec_r"},
+				"prim": {"ad_r", "hidden", "node_rw", "sec_r"},
 				"sec":  {"sec_r"},
+				"node": {"node_rw"},
+				"ad":   {"ad_r"},
 			}),
-			Entry("on a subgroup: prim, sec and sub", primaryPatch(subgroupEntity), subgroupKey, `{
+			Entry("on a subgroup: prim, sec, sub, node and ad", primaryPatch(subgroupEntity), subgroupKey, `{
 				"sec_r":   {"v": 1, "p": {"r": ["sec"]}},
 				"sec_rw":  {"v": 1, "p": {"r": [], "rw": ["sec"]}},
 				"sub_r":   {"v": 1, "p": {"r": ["sub"]}},
+				"node_rw": {"v": 1, "p": {"r": [], "rw": ["node"]}},
+				"ad_r":    {"v": 1, "p": {"r": ["ad"]}},
 				"hidden":  {"v": 1, "p": {"r": [], "rw": []}}
 			}`, map[string][]string{
-				"prim": {"hidden", "sec_r", "sec_rw", "sub_r"},
+				"prim": {"ad_r", "hidden", "node_rw", "sec_r", "sec_rw", "sub_r"},
 				"sec":  {"sec_r", "sec_rw"},
 				"sub":  {"sub_r"},
+				"node": {"node_rw"},
+				"ad":   {"ad_r"},
+			}),
+			Entry("on user data: usr and ad", patchUser, userKey, `{
+				"ad_r": {"v": 1, "p": {"r": ["ad"]}},
+				"own":  {"v": 1}
+			}`, map[string][]string{
+				"usr": {"ad_r", "own"},
+				"ad":  {"ad_r"},
 			}),
 		)
 
@@ -628,7 +668,7 @@ var _ = Describe("customdata", func() {
 			seed(subgroupEntity, `{"k": {"v": 1, "p": {"r": ["sec"]}}}`)
 			_, err := patchAs(utils.GroupPrimaryAccess, subgroupEntity, `{"k": {"v": 1, "p": {"r": ["sub"]}}}`)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(itemsByRole(subgroupKey)).To(Equal(map[string][]string{"prim": {"k"}, "sec": nil, "sub": {"k"}}))
+			Expect(itemsByRole(subgroupKey)).To(Equal(map[string][]string{"prim": {"k"}, "sec": nil, "sub": {"k"}, "node": nil, "ad": nil}))
 		})
 
 		DescribeTable("answers 500 when a copy write fails, and repairs the copy when the same request is sent again",
@@ -676,10 +716,30 @@ var _ = Describe("customdata", func() {
 		})
 
 		It("removes a deleted key from every item that held it", func() {
-			seed(groupEntity, `{"k": {"v": 1, "p": {"r": ["sec"]}}, "other": {"v": 1}}`)
+			seed(groupEntity, `{"k": {"v": 1, "p": {"r": ["sec", "node", "ad"]}}, "other": {"v": 1}}`)
 			_, err := patchAs(utils.GroupPrimaryAccess, groupEntity, `{"k": null}`)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(itemsByRole(groupKey)).To(Equal(map[string][]string{"prim": {"other"}, "sec": {"other"}}))
+			Expect(itemsByRole(groupKey)).To(Equal(map[string][]string{"prim": {"other"}, "sec": {"other"}, "node": nil, "ad": nil}))
+		})
+
+		It("keeps a product key in the implied role's and ad's items, and in no member's, after a clear rewrites them", func() {
+			store(groupKey, map[string]custom_data_db.ValueWithPerms{
+				"_ver": {Val: float64(1), Perms: custom_data_db.Perms{ReadRoles: []string{}, ReadWriteRoles: []string{}}},
+				"k":    {Val: float64(1), Perms: custom_data_db.Perms{ReadRoles: []string{"sec"}, ReadWriteRoles: []string{}}},
+			})
+			ctx, caller := member(utils.GroupPrimaryAccess)
+			Expect(cd.ClearCustomData(ctx, groupEntity, caller)).To(Succeed())
+			Expect(itemsByRole(groupKey)).To(Equal(map[string][]string{"prim": {"_ver"}, "sec": nil, "ad": {"_ver"}}))
+		})
+
+		It("keeps a product key in usr's and ad's items on user data after the user's write rebuilds them", func() {
+			store(userKey, map[string]custom_data_db.ValueWithPerms{
+				"_plan": {Val: "pro", Perms: custom_data_db.Perms{ReadRoles: []string{}, ReadWriteRoles: []string{}}},
+				"own":   {Val: float64(1), Perms: custom_data_db.Perms{ReadRoles: []string{}, ReadWriteRoles: []string{}}},
+			})
+			_, err := patchUser(`{"own": {"v": 2}}`)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(itemsByRole(userKey)).To(Equal(map[string][]string{"usr": {"_plan", "own"}, "ad": {"_plan"}}))
 		})
 
 		It("gives a secondary's read only its role's item, never a key only the primary may read", func() {

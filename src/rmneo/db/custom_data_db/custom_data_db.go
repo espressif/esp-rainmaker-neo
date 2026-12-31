@@ -8,7 +8,7 @@ Package custom_data_db holds the small key-value data that members store on a gr
 Table Name: rmng-custom-data
 Primary Key: entity_id (Partition Key), sub_entity_id (Sort Key)
 
-Each entity keeps one item per role, holding the keys that role may read, so a reader gets its keys in one small read with no filtering. The implied role's item ("prim", or "usr" for a user) holds the whole map and is the source of truth: a write updates it locked on its map as read, then replaces each other role's copy, which holds the keys whose lists name that role. Every item carries the rev of the write that produced it, and a copy is written only over an older rev, so a late write never overwrites a newer copy; a write whose copy fails answers an error, and the same write sent again repairs the copy. A group and its subgroups share one partition.
+Each entity keeps one item per role, holding the keys that role may read, so a reader gets its keys in one small read with no filtering. The implied role's item ("prim", or "usr" for a user) holds the whole map and is the source of truth: a write updates it locked on its map as read, then replaces each other role's copy, which holds the keys whose lists name that role ("_" keys also in "ad"'s). Every item carries the rev of the write that produced it, and a copy is written only over an older rev, so a late write never overwrites a newer copy; a write whose copy fails answers an error, and the same write sent again repairs the copy. A group and its subgroups share one partition.
 
 Schema:
 - entity_id (String): Partition key, "group#<groupId>" or "user#<userId>".

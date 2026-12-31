@@ -150,7 +150,7 @@ func ValidateInitialCustomData(entity Entity, creator Caller, patch CustomDataPa
 }
 
 // CreateInitialCustomData writes every role's item, {} for a role that reads no key, so a subgroup on a reused id keeps nothing a failed delete left.
-// Example: (g1, prim, {"theme": {"v": "dark"}}) -> prim#NONE and sec#NONE hold theme
+// Example: (g1, prim, {"theme": {"v": "dark"}}) -> prim#NONE and sec#NONE hold theme, node#NONE and ad#NONE hold {}
 func CreateInitialCustomData(ctx *rmngctx.RmngContext, entity Entity, creator Caller, patch CustomDataPatch) error {
 	newCustomDataByRole, err := entity.splitByRole(applyPatch(entity, creator, nil, patch))
 	if err != nil {
@@ -287,13 +287,13 @@ func (en Entity) checkExists() error {
 }
 
 // roles is every role that can hold an item of the entity.
-// Example: a group -> ["prim", "sec"]
+// Example: a group -> ["prim", "sec", "node", "ad"]
 func (en Entity) roles() []string {
 	return append([]string{en.impliedRole}, en.allowedRoles...)
 }
 
-// splitByRole gives the implied role the whole map, every other role the keys whose lists name it.
-// Example: {"a": r [sec], "_b": r []} on a group -> {"prim": {"a", "_b"}, "sec": {"a"}}
+// splitByRole gives the implied role the whole map, every other role the keys whose lists name it, and ad also the _ keys.
+// Example: {"a": r [sec], "_b": r []} on a group -> {"prim": {"a", "_b"}, "sec": {"a"}, "node": {}, "ad": {"_b"}}
 func (en Entity) splitByRole(customData EntityCustomData) (custom_data_db.CustomDataByRole, error) {
 	stored, err := toDBEntityCustomData(customData)
 	if err != nil {
@@ -304,7 +304,7 @@ func (en Entity) splitByRole(customData EntityCustomData) (custom_data_db.Custom
 		roleCustomData := custom_data_db.EntityCustomData{}
 		for key, valueWithPerms := range customData {
 			named := slices.Contains(valueWithPerms.Perms.ReadRoles, role) || slices.Contains(valueWithPerms.Perms.ReadWriteRoles, role)
-			if role == en.impliedRole || named {
+			if role == en.impliedRole || named || (role == RoleAdmin && isReservedKey(key)) {
 				roleCustomData[key] = stored[key]
 			}
 		}
@@ -427,8 +427,9 @@ func applyPatch(entity Entity, caller Caller, oldCustomData EntityCustomData, pa
 		case patchKey == nil:
 			delete(newCustomData, key)
 		case !found:
-			// A new key: an omitted r is every allowed role; an omitted rw is the writer's role.
-			defaults := Perms{ReadRoles: entity.normalizeRoleList(entity.allowedRoles), ReadWriteRoles: entity.normalizeRoleList([]string{caller.Role})}
+			// A new key: an omitted r is every allowed role but node and ad, which a writer must name; an omitted rw is the writer's role.
+			memberRoles := slices.DeleteFunc(slices.Clone(entity.allowedRoles), func(role string) bool { return role == RoleNode || role == RoleAdmin })
+			defaults := Perms{ReadRoles: entity.normalizeRoleList(memberRoles), ReadWriteRoles: entity.normalizeRoleList([]string{caller.Role})}
 			newCustomData[key] = ValueWithPerms{Val: patchKey.Val, Perms: entity.mergePatchPerms(defaults, patchKey.Perms)}
 		case patchKey.Op == opReplace:
 			newCustomData[key] = ValueWithPerms{Val: patchKey.Val, Perms: entity.mergePatchPerms(oldValue.Perms, patchKey.Perms)}

@@ -76,12 +76,12 @@ func LoadCustomData(ctx *rmngctx.RmngContext, groups []Group) error {
 
 func newGroupCustomDataEntity(groupID string) customdata.Entity {
 	key := custom_data_db.CustomDataEntityKey{EntityType: custom_data_db.EntityTypeGroup, EntityID: groupID}
-	return customdata.NewEntity(key, customdata.RolePrimary, []string{customdata.RoleSecondary})
+	return customdata.NewEntity(key, customdata.RolePrimary, []string{customdata.RoleSecondary, customdata.RoleNode, customdata.RoleAdmin})
 }
 
 func newSubgroupCustomDataEntity(groupID, subGroupID string) customdata.Entity {
 	key := custom_data_db.CustomDataEntityKey{EntityType: custom_data_db.EntityTypeGroup, EntityID: groupID, SubEntityID: subGroupID}
-	return customdata.NewEntity(key, customdata.RolePrimary, []string{customdata.RoleSecondary, customdata.RoleSubgroup})
+	return customdata.NewEntity(key, customdata.RolePrimary, []string{customdata.RoleSecondary, customdata.RoleSubgroup, customdata.RoleNode, customdata.RoleAdmin})
 }
 
 // resolveCustomDataAccess answers one 404 for a device, a non-member, a subgroup-only member on the group and "NONE", so a group's existence never leaks.
