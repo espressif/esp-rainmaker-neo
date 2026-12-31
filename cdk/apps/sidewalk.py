@@ -15,9 +15,9 @@ DEPLOY_SKIP_GROUPS and deployed only when named explicitly
 (`make deploy-sidewalk`). `make publish` still ships its templates.
 
 Two regions are in play. AWS IoT Core for Amazon Sidewalk operates only in
-us-east-1, so the destination, the wireless devices and the from-node rule -- and
-therefore the function that rule invokes, since a rule's Lambda action is
-same-region -- are pinned there. Everything else lives in the deployment's own
+us-east-1, so the destinations, the wireless devices and the from-node and
+location rules -- and therefore the functions those rules invoke, since a rule's
+Lambda action is same-region -- are pinned there. Everything else lives in the deployment's own
 region and is reached across the boundary with RMNG_REGION, the way the Alexa
 and SmartThings skill stacks already work.
 
@@ -81,7 +81,7 @@ if is_publish or not deploy_region or deploy_region == SIDEWALK_REGION:
         # Blank when publishing, following alexa, so a published template carries no one deployment's region.
         rmng_region_default="" if is_publish else rmng_region,
         synthesizer=custom_synthesizer(),
-        description="RMNG Sidewalk Wireless Stack - IoT Wireless destination + from-node rule and function",
+        description="RMNG Sidewalk Wireless Stack - IoT Wireless from-node and location destinations, rules and functions",
     )
 
 app.synth()

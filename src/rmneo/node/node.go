@@ -988,6 +988,19 @@ func (n *Node) ReadTimezone(rmngCtx *rmngctx.RmngContext, nodeCfg config.NodeCfg
 	return tz, nil
 }
 
+// ReadLocationConsent is true when the shadow holds no consent, as it is on by default and the device sends no location without it.
+func (n *Node) ReadLocationConsent(rmngCtx *rmngctx.RmngContext, nodeCfg config.NodeCfg) (bool, error) {
+	if !nodeCfg.HasLocationConsent() {
+		return true, nil
+	}
+	reported, err := n.ReadFromReportedShadow(rmngCtx)
+	if err != nil {
+		return false, rmerror.NewRMError(err, "failed to read the node's reported shadow")
+	}
+	given, ok := nodeCfg.GetLocationConsent(reported.Params)
+	return !ok || given, nil
+}
+
 // ReadFromReportedShadow reads the data from the 'reported' shadow of the node
 func (n *Node) ReadFromReportedShadow(rmngCtx *rmngctx.RmngContext) (ReportedOrDesiredShadow, error) {
 	return n.ReadFromShadow(rmngCtx, "reported")

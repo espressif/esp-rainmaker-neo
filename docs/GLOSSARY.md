@@ -53,6 +53,7 @@ The Term column lists the canonical form first, with accepted variants and ident
 | Integration Type (`integration_type`) | A delivery channel family: `apns`, `apns_sandbox`, `gcm`, `alexa`, `gva`, `webhook`. |
 | IoT Event Mode (`iot-event-mode`) | The Admin setting for how high-volume IoT events reach their Lambdas: `direct` from the IoT rule, or `sqs` through a queue in batches. See `docs/en/specs/iot_event_mode.md`. |
 | Local Control | A Service that lets a Client on the same network talk to a Node directly over HTTP, without going through the Cloud. |
+| Location Service (`esp.service.location`) | A Service whose latitude, longitude and altitude the Cloud writes from positions AWS resolves for a Sidewalk Node, gated by its consent param. See `docs/en/specs/sidewalk.md`. |
 | Matter Fabric (`matter` capability, `cap_matter`) | A Group created or converted with the `matter` Group Capability. The Cloud holds the fabric's root CA, IPK and CAT ids and issues NOCs from it. |
 | MCP (`mcp`, Model Context Protocol) | Protocol for AI-agent access to ESP RainMaker Neo. Lambda surface: `mcp-server`; MCP clients sign in at ESP User directly. Uppercase in prose. |
 | MQTT (`mqtt`) | Transport protocol for Node–Cloud communication. Uppercase in prose; `mqtt` is the built-in Cloud Transport value. |

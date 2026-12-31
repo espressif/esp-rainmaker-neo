@@ -329,8 +329,9 @@ aggregation and queries are unchanged.
   cannot read as a number (§3.5), and so is a value that does not fit its
   `data_type`.
 - `t` is the time the device sent the message, in milliseconds, which the
-  plugin supplies (Sidewalk's frame send time). A message with a recorded param
-  and no send time fails.
+  plugin supplies (Sidewalk's frame send time, or the time AWS gives a
+  position it resolved). A message with a recorded param and no send time
+  fails.
 - `tz` is the node's `esp.param.tz` param, read from the reported shadow once
   per message, and only when the message carries a recorded param and the config
   declares that param. A Sidewalk node never sends it, so the app writes it to

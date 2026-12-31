@@ -1546,19 +1546,22 @@ def test_key_table_refuses_a_string_code_that_is_not_1_to_3_ascii_digits_up_to_2
 
 
 def test_sim_config_codes_its_params_as_firmware_does():
-    """The sim's config carries string codes, and builds the table its int-coded copy builds."""
+    """The sim's config carries string codes, on all but the position the cloud writes, and builds the table its int-coded copy builds."""
     from esp_morpheus.sdk.sidewalk import CODE_FIELD, KeyTable
     from esp_morpheus.sims.sidewalk_device import SidewalkDeviceSim
 
     config = SidewalkDeviceSim.default_config()
     params = [p for owner in config['devices'] + config['services'] for p in owner['params']]
-    assert all(isinstance(p[CODE_FIELD], str) for p in params)
+    assert [param['id'] for param in params if CODE_FIELD not in param] == ['Latitude', 'Longitude', 'Altitude']
+    assert all(isinstance(param[CODE_FIELD], str) for param in params if CODE_FIELD in param)
     int_coded = json.loads(json.dumps(config))
     for owner in int_coded['devices'] + int_coded['services']:
         for p in owner['params']:
-            p[CODE_FIELD] = int(p[CODE_FIELD])
+            if CODE_FIELD in p:
+                p[CODE_FIELD] = int(p[CODE_FIELD])
     assert KeyTable(config).by_id == KeyTable(int_coded).by_id == {2: ('Light', 'Power', 'bool'),
-                                                                   3: ('Light', 'Brightness', 'int')}
+                                                                   3: ('Light', 'Brightness', 'int'),
+                                                                   5: ('Location', 'Consent', 'bool')}
 
 
 def test_key_table_refuses_an_id_shared_by_a_device_and_a_service():
@@ -1714,6 +1717,7 @@ def _radio():
 
     radio = SidewalkRadio.__new__(SidewalkRadio)
     radio.topic, radio.data, radio._seq = 'rmng/sidewalk/example-region/from_node', FakeIotData(), 0
+    radio._location_topic = 'rmng/sidewalk/example-region/location'
     return radio
 
 
@@ -1736,6 +1740,27 @@ def test_from_node_event_is_what_the_from_node_handler_parses():
                                           'LinkType': 'LoRa'}},
     }
     assert radio.publish_from_node('x', b'\xa0')['WirelessMetadata']['Sidewalk']['Seq'] == 2
+
+
+def test_location_event_is_what_the_location_handler_parses_on_its_own_topic():
+    import datetime
+
+    radio = _radio()
+    resolved_at = datetime.datetime(2026, 1, 2, 3, 4, 5, 6000, tzinfo=datetime.UTC)
+    event = radio.publish_location('00000000-0000-0000-0000-000000000000', 11.5, 22.75, resolved_at=resolved_at)
+
+    assert radio.data.published[0]['topic'] == 'rmng/sidewalk/example-region/location'
+    assert json.loads(radio.data.published[0]['payload']) == event
+    assert event == {
+        'coordinates': [22.75, 11.5],
+        'WirelessDeviceId': '00000000-0000-0000-0000-000000000000',
+        'type': 'Point',
+        'properties': {'measurementType': 'Wi-Fi', 'horizontalAccuracy': 16, 'timestamp': '2026-01-02T03:04:05.006000Z'},
+        'WirelessMetaData': {'Sidewalk': {'linkType': 'LoRa', 'seq': 1}},
+    }
+    with_altitude = radio.publish_location('x', 11.5, 22.75, 560.25)
+    assert with_altitude['coordinates'] == [22.75, 11.5, 560.25]
+    assert with_altitude['properties']['verticalAccuracy'] == 17.2
 
 
 class FakeWireless:
@@ -1771,14 +1796,17 @@ def test_radio_reads_only_this_homes_wireless_stack(monkeypatch):
     from esp_morpheus.sdk import sidewalk
 
     seen = []
-    monkeypatch.setattr(sidewalk.SidewalkRadio, '__init__', lambda self, region, name: seen.append((region, name)))
+    monkeypatch.setattr(sidewalk.SidewalkRadio, '__init__',
+                        lambda self, region, name, location: seen.append((region, name, location)))
     radio = {'SidewalkRadioRegion': 'us-east-1'}
     sidewalk.SidewalkRadio.from_outputs({
         'rmng-base': {'StackRegion': 'home-b'},
-        'rmng-sidewalk-wireless-home-a': {'regions': {'us-east-1': {**radio, 'SidewalkDestinationName': 'dest-a'}}},
-        'rmng-sidewalk-wireless-home-b': {'regions': {'us-east-1': {**radio, 'SidewalkDestinationName': 'dest-b'}}},
+        'rmng-sidewalk-wireless-home-a': {'regions': {'us-east-1': {
+            **radio, 'SidewalkDestinationName': 'dest-a', 'SidewalkLocationDestinationName': 'loc-a'}}},
+        'rmng-sidewalk-wireless-home-b': {'regions': {'us-east-1': {
+            **radio, 'SidewalkDestinationName': 'dest-b', 'SidewalkLocationDestinationName': 'loc-b'}}},
     })
-    assert seen == [('us-east-1', 'dest-b')]
+    assert seen == [('us-east-1', 'dest-b', 'loc-b')]
 
 
 @pytest.mark.parametrize('mac, normalized', [
@@ -1901,7 +1929,8 @@ def test_sidewalk_sim_status_never_carries_the_store(sidewalk_device, p256):
     status = json.dumps(sidewalk_device.status())
     scalar = p256.private_numbers().private_value.to_bytes(32, 'big')
     assert scalar.hex() not in status.lower() and 'mfg' not in status
-    assert json.loads(status)['params'] == {'Light.Power': '0x02 bool', 'Light.Brightness': '0x03 int'}
+    assert json.loads(status)['params'] == {'Light.Power': '0x02 bool', 'Light.Brightness': '0x03 int',
+                                            'Location.Consent': '0x05 bool'}
     assert 'mfg' not in repr(sidewalk_device)
 
 
@@ -2137,6 +2166,30 @@ def test_sidewalk_sim_holds_what_it_sends(sidewalk_device, p256):
 
     sidewalk_device.send({'Light': {'Brightness': 60}})
     assert sidewalk_device.read_params()['Light'] == {'Name': 'Light', 'Power': False, 'Brightness': 60}
+
+
+def test_sidewalk_sim_sends_its_location_only_with_consent(sidewalk_device, p256):
+    sidewalk_device.write_credentials(_mfg_store(p256))
+    state = json.loads((sidewalk_device.state_dir / 'device.json').read_text())
+    state['wireless_device_id'] = '00000000-0000-0000-0000-000000000000'
+    (sidewalk_device.state_dir / 'device.json').write_text(json.dumps(state))
+    sidewalk_device._radio = _radio()
+
+    assert sidewalk_device.send_location(11.5, 22.75)['WirelessDeviceId'] == '00000000-0000-0000-0000-000000000000'
+    sidewalk_device.send({'Location': {'Consent': False}})
+    with pytest.raises(ValueError, match='consent is withheld'):
+        sidewalk_device.send_location(11.5, 22.75)
+    assert len(sidewalk_device._radio.data.published) == 2
+
+
+def test_sidewalk_sim_refuses_a_location_its_config_has_no_service_for(tmp_path):
+    from esp_morpheus.sims.sidewalk_device import SidewalkDeviceSim
+
+    config = SidewalkDeviceSim.default_config()
+    del config['services']
+    device = SidewalkDeviceSim.create(tmp_path / 'dev', config, 'aa:bb:cc:dd:ee:02')
+    with pytest.raises(ValueError, match='no location service'):
+        device.send_location(11.5, 22.75)
 
 
 def test_provision_sidewalk_writes_nothing_from_a_bad_store(sidewalk_device, p256):

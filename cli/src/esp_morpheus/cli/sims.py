@@ -276,6 +276,20 @@ def sidewalk_send(payload, file_path):
     output.ok(f"Sent from-node message {event['WirelessMetadata']['Sidewalk']['Seq']}")
 
 
+# A negative coordinate would otherwise read as an option.
+@sidewalk_shell.command('locate', context_settings={'ignore_unknown_options': True})
+@click.argument('latitude', type=click.FloatRange(-90, 90))
+@click.argument('longitude', type=click.FloatRange(-180, 180))
+@click.argument('altitude', type=float, required=False)
+def sidewalk_locate(latitude, longitude, altitude):
+    """Report the device at LATITUDE LONGITUDE [ALTITUDE], as AWS does once it resolves its location."""
+    try:
+        _sim().send_location(latitude, longitude, altitude)
+    except (ValueError, RuntimeError) as e:
+        output.fail(str(e))
+    output.ok('Sent the position')
+
+
 @sidewalk_shell.command('status')
 def sidewalk_status():
     """Show the device's MAC, node id and parameter ids."""

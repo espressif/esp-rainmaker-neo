@@ -173,6 +173,7 @@ type IoTWirelessClientInterface interface {
 	SendDataToWirelessDevice(ctx context.Context, params *iotwireless.SendDataToWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.SendDataToWirelessDeviceOutput, error)
 	CreateWirelessDevice(ctx context.Context, params *iotwireless.CreateWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.CreateWirelessDeviceOutput, error)
 	GetWirelessDevice(ctx context.Context, params *iotwireless.GetWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.GetWirelessDeviceOutput, error)
+	UpdateWirelessDevice(ctx context.Context, params *iotwireless.UpdateWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.UpdateWirelessDeviceOutput, error)
 	DeleteWirelessDevice(ctx context.Context, params *iotwireless.DeleteWirelessDeviceInput, optFns ...func(*iotwireless.Options)) (*iotwireless.DeleteWirelessDeviceOutput, error)
 	GetDeviceProfile(ctx context.Context, params *iotwireless.GetDeviceProfileInput, optFns ...func(*iotwireless.Options)) (*iotwireless.GetDeviceProfileOutput, error)
 }

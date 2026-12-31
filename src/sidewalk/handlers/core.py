@@ -38,9 +38,14 @@ DEPLOYMENT_TAG_KEY = "rmng_deployment"
 SIDEWALK_DEVICE_PROFILE_PARAMETER = "/rmng/sidewalk/device-profile-id"
 
 
-def sidewalk_destination_name(prefix: str, rmng_region: str) -> str:
-    """The IoT Wireless destination the wireless stack creates for a deployment and the claim names on every device: ("rmng-", "ap-south-1") -> "rmng-sidewalk-wireless-ap-south-1"."""
+def sidewalk_from_node_destination_name(prefix: str, rmng_region: str) -> str:
+    """The IoT Wireless destination a deployment's from-node messages arrive on, which the claim names on every device: ("rmng-", "ap-south-1") -> "rmng-sidewalk-wireless-ap-south-1"."""
     return f"{prefix}sidewalk-wireless-{rmng_region}"
+
+
+def sidewalk_location_destination_name(prefix: str, rmng_region: str) -> str:
+    """The IoT Wireless destination the positions AWS resolves go to: ("rmng-", "ap-south-1") -> "rmng-sidewalk-location-ap-south-1"."""
+    return f"{prefix}sidewalk-location-{rmng_region}"
 
 
 class SidewalkCore(Construct):
@@ -62,7 +67,8 @@ class SidewalkCore(Construct):
             resources=[get_table_arn(USER_TABLE_NAMES['USER_DETAILS'], region)]
         ))
 
-        destination_name = sidewalk_destination_name(common_resources.prefix, region)
+        from_node_destination_name = sidewalk_from_node_destination_name(common_resources.prefix, region)
+        location_destination_name = sidewalk_location_destination_name(common_resources.prefix, region)
 
         # rmng-claim-base publishes the CA key ARN, so a deployment without the claim group fails here.
         grant_claim_chain(self, lambda_role, region)
@@ -87,7 +93,7 @@ class SidewalkCore(Construct):
             actions=["iot:AttachThingPrincipal", "iot:DescribeCertificate", "iot:DetachThingPrincipal", "iot:UpdateCertificate"],
             resources=[f"arn:aws:iot:{region}:{Aws.ACCOUNT_ID}:cert/*"]
         ))
-        # CreateWirelessDevice is checked against the new WirelessDevice and the destination and profile it names. The request tag exists only for the new device, so it is required there; the other two are pinned by exact ARN.
+        # CreateWirelessDevice is checked against the new WirelessDevice and the destinations and profile it names. The request tag exists only for the new device, so it is required there; the destinations are pinned by exact ARN.
         sidewalk_arn = f"arn:aws:iotwireless:{SIDEWALK_REGION}:{Aws.ACCOUNT_ID}"
         lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["iotwireless:CreateWirelessDevice"],
@@ -97,7 +103,8 @@ class SidewalkCore(Construct):
         # Any profile in the account: the one in use comes from SSM at claim time, and a reused device is packed with the profile it was minted against.
         lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["iotwireless:CreateWirelessDevice"],
-            resources=[f"{sidewalk_arn}:Destination/{destination_name}",
+            resources=[f"{sidewalk_arn}:Destination/{from_node_destination_name}",
+                       f"{sidewalk_arn}:Destination/{location_destination_name}",
                        f"{sidewalk_arn}:DeviceProfile/*"],
         ))
         lambda_role.add_to_policy(iam.PolicyStatement(
@@ -117,16 +124,22 @@ class SidewalkCore(Construct):
                 f"aws:ResourceTag/{DEPLOYMENT_TAG_KEY}": deployment_tag,
             }},
         ))
-        # GetWirelessDevice returns the device's private keys, so only this deployment's devices. Delete is for the surplus device of a claim that lost the race to name one, or could not name it.
+        # GetWirelessDevice returns the device's private keys, so only this deployment's devices. Delete is for the surplus device of a claim that lost the race to name one, or could not name it. Update turns on positioning for a reused device minted without it.
         lambda_role.add_to_policy(iam.PolicyStatement(
-            actions=["iotwireless:GetWirelessDevice", "iotwireless:DeleteWirelessDevice"],
+            actions=["iotwireless:GetWirelessDevice", "iotwireless:DeleteWirelessDevice", "iotwireless:UpdateWirelessDevice"],
             resources=[f"{sidewalk_arn}:WirelessDevice/*"],
             conditions={"StringEquals": {f"aws:ResourceTag/{DEPLOYMENT_TAG_KEY}": deployment_tag}},
+        ))
+        # The update is also checked against the location destination it names, which carries no deployment tag.
+        lambda_role.add_to_policy(iam.PolicyStatement(
+            actions=["iotwireless:UpdateWirelessDevice"],
+            resources=[f"{sidewalk_arn}:Destination/{location_destination_name}"],
         ))
 
         environment = {
             "SIDEWALK_DEVICE_PROFILE_PARAMETER": SIDEWALK_DEVICE_PROFILE_PARAMETER,
-            "SIDEWALK_DESTINATION_NAME": destination_name,
+            "SIDEWALK_FROM_NODE_DESTINATION_NAME": from_node_destination_name,
+            "SIDEWALK_LOCATION_DESTINATION_NAME": location_destination_name,
             "SIDEWALK_DEPLOYMENT_TAG": deployment_tag,
             "CLAIMING_CA_ID": CLAIMING_CA_ID,
         }

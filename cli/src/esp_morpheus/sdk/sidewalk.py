@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from ..outputs import find_output
 from .user import verify_failed
-from .util import timezone_param
+from .util import service_param, timezone_param
 
 # --- manufacturing store (MFG TLV v8) -----------------------------------------
 # Layout from esp-sidewalk tools/provisioning/sid_provision/run.py: "SID0", a big-endian u32 version,
@@ -95,6 +95,8 @@ CODE_FIELD = "code"
 # Reserved for notifications in reported params, config.NotifyParamsKey in Go.
 NOTIFY_PARAMS_KEY = "notify"
 METADATA_PARAM_TYPES = frozenset({"esp.param.name"})
+LOCATION_SERVICE_TYPE = "esp.service.location"
+CONSENT_PARAM_TYPE = "esp.param.consent"
 _INT32_MIN, _INT32_MAX = -(1 << 31), (1 << 31) - 1
 _CBOR_UINT, _CBOR_NEGINT, _CBOR_MAP = 0x00, 0x20, 0xA0
 _CBOR_FALSE, _CBOR_TRUE = 0xF4, 0xF5
@@ -287,22 +289,21 @@ FROM_NODE_MESSAGE_TYPE = "CUSTOM_COMMAND_ID_NOTIFY"
 
 
 class SidewalkRadio:
-    """What AWS IoT Wireless does for a device: carry its from-node messages to the destination.
+    """What AWS IoT Wireless does for a device: carry its from-node messages, and the positions it resolves, to their destinations.
 
     Publishing to the destination topic stands in for the network, so it proves rule -> from-node function ->
     shadow, not AWS's own hand-off. Uses ambient AWS credentials in the radio region the stack reports.
     """
 
-    def __init__(self, radio_region, destination_name):
+    def __init__(self, radio_region, destination_name, location_destination_name=None):
         if not radio_region or not destination_name:
-            raise RuntimeError("the rmng-sidewalk-wireless outputs SidewalkRadioRegion and SidewalkDestinationName "
-                               "are missing; redeploy the sidewalk group")
+            raise RuntimeError("the rmng-sidewalk-wireless outputs SidewalkRadioRegion and SidewalkDestinationName are "
+                               "missing; redeploy the sidewalk group")
         self.region = radio_region
         self.wireless = boto3.client("iotwireless", region_name=radio_region)
-        dest = self.wireless.get_destination(Name=destination_name)
-        if dest["ExpressionType"] != "MqttTopic":
-            raise RuntimeError(f"destination {destination_name} targets a {dest['ExpressionType']}, not a topic")
-        self.topic = dest["Expression"]
+        self.location_destination_name = location_destination_name
+        self.topic = self._topic(destination_name)
+        self._location_topic = None
         # The radio region's broker, not the deployment's: a from-node message published anywhere else reaches no rule.
         endpoint = boto3.client("iot", region_name=radio_region).describe_endpoint(
             endpointType="iot:Data-ATS")["endpointAddress"]
@@ -314,7 +315,35 @@ class SidewalkRadio:
         # Every home's wireless stack sits in us-east-1, so one outputs file can hold several; read this home's, or messages reach another home's rule.
         home = find_output(outputs.get("rmng-base", {}), "StackRegion")
         scoped = outputs.get(f"rmng-sidewalk-wireless-{home}", {}) if home else outputs
-        return cls(find_output(scoped, "SidewalkRadioRegion"), find_output(scoped, "SidewalkDestinationName"))
+        return cls(find_output(scoped, "SidewalkRadioRegion"), find_output(scoped, "SidewalkDestinationName"),
+                   find_output(scoped, "SidewalkLocationDestinationName"))
+
+    @property
+    def location_topic(self):
+        """The location destination's topic, read on first use, so a deployment without one still runs every other command."""
+        if self._location_topic is None:
+            if not self.location_destination_name:
+                raise RuntimeError("the rmng-sidewalk-wireless output SidewalkLocationDestinationName is missing; "
+                                   "redeploy the sidewalk group")
+            self._location_topic = self._topic(self.location_destination_name)
+        return self._location_topic
+
+    def _topic(self, destination_name):
+        dest = self.wireless.get_destination(Name=destination_name)
+        if dest["ExpressionType"] != "MqttTopic":
+            raise RuntimeError(f"destination {destination_name} targets a {dest['ExpressionType']}, not a topic")
+        return dest["Expression"]
+
+    def positioning(self, wireless_device_id):
+        """Where AWS sends a device's frames and its resolved positions: (from-node destination, location destination, or None while positioning is off)."""
+        device = self.wireless.get_wireless_device(Identifier=wireless_device_id, IdentifierType="WirelessDeviceId")
+        if device.get("Positioning") != "Enabled":
+            return device["DestinationName"], None
+        return device["DestinationName"], device.get("Sidewalk", {}).get("Positioning", {}).get("DestinationName")
+
+    def turn_off_positioning(self, wireless_device_id):
+        """Turns AWS positioning off, as on a device minted before the claim turned it on."""
+        self.wireless.update_wireless_device(Id=wireless_device_id, Positioning="Disabled")
 
     def wireless_device_id(self, smsn):
         """The wireless device AWS knows by this manufacturing serial, or None."""
@@ -358,6 +387,28 @@ class SidewalkRadio:
         self.data.publish(topic=self.topic, qos=1, payload=json.dumps(event).encode())
         return event
 
+    def publish_location(self, wireless_device_id, latitude, longitude, altitude=None, resolved_at=None):
+        """Publish the position AWS IoT Wireless sends to the location destination's topic once it resolves a device's location: a GeoJSON Point, longitude first, in AWS's documented shape."""
+        self._seq += 1
+        resolved_at = resolved_at or datetime.datetime.now(datetime.UTC)
+        properties = {
+            "measurementType": "Wi-Fi",
+            "horizontalAccuracy": 16,
+            "timestamp": resolved_at.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        }
+        # The cloud keeps a measured altitude only beside a vertical accuracy other than 0.
+        if altitude is not None:
+            properties["verticalAccuracy"] = 17.2
+        event = {
+            "coordinates": [longitude, latitude] + ([] if altitude is None else [altitude]),
+            "WirelessDeviceId": wireless_device_id,
+            "type": "Point",
+            "properties": properties,
+            "WirelessMetaData": {"Sidewalk": {"linkType": "LoRa", "seq": self._seq}},
+        }
+        self.data.publish(topic=self.location_topic, qos=1, payload=json.dumps(event).encode())
+        return event
+
 
 # --- provisioning -------------------------------------------------------------
 
@@ -377,6 +428,11 @@ def _associate(user, group_id, link):
         if failure != _ASSOC_NOT_VERIFIED or attempt == ASSOC_ATTEMPTS:
             raise RuntimeError(f"association failed: {failure}")
         time.sleep(ASSOC_RETRY_INTERVAL)
+
+
+def consent_param(config):
+    """Where a config keeps the location consent: (service id, param id) of its esp.param.consent, or None when it has none."""
+    return service_param(config, CONSENT_PARAM_TYPE)
 
 
 def provision_sidewalk(user, group_id, link, timezone=None):
