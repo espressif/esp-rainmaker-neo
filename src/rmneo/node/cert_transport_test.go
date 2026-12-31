@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -161,9 +162,44 @@ var _ = Describe("VerifySignature", func() {
 		Expect(err).NotTo(HaveOccurred())
 		testNode := node.NewNode("node-1")
 		testNode.Certificates = []*iottypes.CertificateDescription{nil, {}, describe(other), describe(signer)}
-		verifying, err := testNode.VerifySignature(hash[:], signature)
+		verifying, err := testNode.VerifySignature([]byte("challenge"), signature)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(verifying.Equal(signer)).To(BeTrue())
+	})
+
+	It("verifies a P-521 node over SHA-512 and refuses its SHA-256 signature", func() {
+		key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+		Expect(err).NotTo(HaveOccurred())
+		testNode := node.NewNode("node-1")
+		testNode.Certificates = []*iottypes.CertificateDescription{{CertificatePem: aws.String(certPEMForKey(key))}}
+
+		strong := sha512.Sum512([]byte("challenge"))
+		signature, err := ecdsa.SignASN1(rand.Reader, key, strong[:])
+		Expect(err).NotTo(HaveOccurred())
+		_, err = testNode.VerifySignature([]byte("challenge"), signature)
+		Expect(err).NotTo(HaveOccurred())
+
+		weak, err := ecdsa.SignASN1(rand.Reader, key, hash[:])
+		Expect(err).NotTo(HaveOccurred())
+		_, err = testNode.VerifySignature([]byte("challenge"), weak)
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("verifies an RSA-3072 node's PSS signature over SHA-384 and refuses its SHA-256 signature", func() {
+		key := rsaKey(3072)
+		testNode := node.NewNode("node-1")
+		testNode.Certificates = []*iottypes.CertificateDescription{{CertificatePem: aws.String(certPEMForKey(key))}}
+
+		strong := sha512.Sum384([]byte("challenge"))
+		signature, err := rsa.SignPSS(rand.Reader, key, crypto.SHA384, strong[:], nil)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = testNode.VerifySignature([]byte("challenge"), signature)
+		Expect(err).NotTo(HaveOccurred())
+
+		weak, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, hash[:], nil)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = testNode.VerifySignature([]byte("challenge"), weak)
+		Expect(err).To(HaveOccurred())
 	})
 
 	It("refuses a signature no certificate verifies", func() {
@@ -173,7 +209,7 @@ var _ = Describe("VerifySignature", func() {
 		Expect(err).NotTo(HaveOccurred())
 		testNode := node.NewNode("node-1")
 		testNode.Certificates = []*iottypes.CertificateDescription{nil, describe(cert)}
-		_, err = testNode.VerifySignature(hash[:], signature)
+		_, err = testNode.VerifySignature([]byte("challenge"), signature)
 		Expect(err).To(HaveOccurred())
 	})
 })

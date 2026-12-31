@@ -6,9 +6,12 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	crand "crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -73,6 +76,13 @@ func makeCSR(commonName string) (string, *ecdsa.PrivateKey) {
 	}, key)
 	Expect(err).To(BeNil())
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})), key
+}
+
+// csrFor returns a PEM CSR for a key the caller made, for the key types makeCSR does not cover.
+func csrFor(key crypto.Signer) string {
+	der, err := x509.CreateCertificateRequest(crand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "x"}}, key)
+	Expect(err).To(BeNil())
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
 }
 
 // originalBuildIssuer restores the real issuer after a spec supplied its own.
@@ -539,6 +549,39 @@ var _ = Describe("Claim Verify", func() {
 			Expect(err).To(BeNil())
 		})
 
+		DescribeTable("issues for a device key stronger than P-256, and the certificate carries that key",
+			func(newKey func() crypto.Signer) {
+				key := newKey()
+				resp, err := handleRequest(ctx, makeRequest(callerA, map[string]interface{}{
+					"mac_addr": testMac, "csr": csrFor(key),
+				}))
+				Expect(err).To(BeNil())
+				Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
+
+				cert := certFrom(resp)
+				Expect(cert.Subject.CommonName).To(Equal(nodeID))
+				Expect(cert.PublicKey).To(Equal(key.Public()))
+				caCert, err := certissuer.ParseCertificatePEM(caPEM)
+				Expect(err).To(BeNil())
+				Expect(cert.CheckSignatureFrom(caCert)).To(Succeed())
+			},
+			Entry("P-384", func() crypto.Signer {
+				key, err := ecdsa.GenerateKey(elliptic.P384(), crand.Reader)
+				Expect(err).To(BeNil())
+				return key
+			}),
+			Entry("P-521", func() crypto.Signer {
+				key, err := ecdsa.GenerateKey(elliptic.P521(), crand.Reader)
+				Expect(err).To(BeNil())
+				return key
+			}),
+			Entry("RSA-3072", func() crypto.Signer {
+				key, err := rsa.GenerateKey(crand.Reader, 3072)
+				Expect(err).To(BeNil())
+				return key
+			}),
+		)
+
 		It("accepts a normalized form of the same MAC", func() {
 			resp := verifyFor(callerA, "aa-bb-cc-dd-ee-ff")
 			Expect(resp.StatusCode).To(Equal(http.StatusCreated), resp.Body)
@@ -807,21 +850,31 @@ var _ = Describe("Claim Verify", func() {
 			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
 		})
 
-		It("rejects a CSR on the wrong curve", func() {
-			key, err := ecdsa.GenerateKey(elliptic.P384(), crand.Reader)
-			Expect(err).To(BeNil())
-			der, err := x509.CreateCertificateRequest(crand.Reader, &x509.CertificateRequest{
-				Subject: pkix.Name{CommonName: "x"}, SignatureAlgorithm: x509.ECDSAWithSHA384,
-			}, key)
-			Expect(err).To(BeNil())
-			csr := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
-
-			resp, err := handleRequest(ctx, makeRequest(callerA, map[string]interface{}{
-				"mac_addr": testMac, "csr": csr,
-			}))
-			Expect(err).To(BeNil())
-			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
-		})
+		DescribeTable("rejects a CSR whose key the crypto policy refuses",
+			func(newKey func() crypto.Signer) {
+				resp, err := handleRequest(ctx, makeRequest(callerA, map[string]interface{}{
+					"mac_addr": testMac, "csr": csrFor(newKey()),
+				}))
+				Expect(err).To(BeNil())
+				Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+				Expect(iotMock.VerifyThingExists(nodeID)).To(BeFalse(), "no node is registered for a refused key")
+			},
+			Entry("P-224", func() crypto.Signer {
+				key, err := ecdsa.GenerateKey(elliptic.P224(), crand.Reader)
+				Expect(err).To(BeNil())
+				return key
+			}),
+			Entry("RSA-1024", func() crypto.Signer {
+				key, err := rsa.GenerateKey(crand.Reader, 1024)
+				Expect(err).To(BeNil())
+				return key
+			}),
+			Entry("Ed25519", func() crypto.Signer {
+				_, key, err := ed25519.GenerateKey(crand.Reader)
+				Expect(err).To(BeNil())
+				return key
+			}),
+		)
 
 		It("rejects an oversized CSR before parsing it", func() {
 			oversized := "-----BEGIN CERTIFICATE REQUEST-----\n"

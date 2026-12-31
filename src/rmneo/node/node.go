@@ -6,7 +6,6 @@ package node
 
 import (
 	"context"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/x509"
@@ -297,8 +296,8 @@ func (n *Node) LoadCertificates(ctx context.Context) error {
 	return nil
 }
 
-// VerifySignature returns the attached certificate whose key verifies the signature, so a caller can read what that certificate says about the node and never another one on the thing.
-func (n *Node) VerifySignature(challengeHash []byte, signature []byte) (*x509.Certificate, error) {
+// VerifySignature returns the attached certificate whose key verifies the signature over the challenge, so a caller can read what that certificate says about the node and never another one on the thing. Each key is checked over the hash cryptopolicy.ChallengeDigest pairs with it.
+func (n *Node) VerifySignature(challenge []byte, signature []byte) (*x509.Certificate, error) {
 	for _, cert := range n.Certificates {
 		if cert == nil || cert.CertificatePem == nil {
 			continue
@@ -313,9 +312,10 @@ func (n *Node) VerifySignature(challengeHash []byte, signature []byte) (*x509.Ce
 			continue
 		}
 
+		hash, challengeHash := cryptopolicy.ChallengeDigest(parsedCert.PublicKey, challenge)
 		switch publicKey := parsedCert.PublicKey.(type) {
 		case *rsa.PublicKey:
-			err = rsa.VerifyPSS(publicKey, crypto.SHA256, challengeHash, signature, nil)
+			err = rsa.VerifyPSS(publicKey, hash, challengeHash, signature, nil)
 		case *ecdsa.PublicKey:
 			if ecdsa.VerifyASN1(publicKey, challengeHash, signature) {
 				err = nil

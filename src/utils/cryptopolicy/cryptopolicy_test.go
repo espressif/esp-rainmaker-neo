@@ -65,3 +65,22 @@ var _ = Describe("CheckPublicKey", func() {
 		Entry("no key", func() crypto.PublicKey { return nil }, false),
 	)
 })
+
+var _ = Describe("ChallengeDigest", func() {
+	DescribeTable("pairs each key with the hash of matching strength",
+		func(pub func() crypto.PublicKey, hash crypto.Hash) {
+			got, digest := cryptopolicy.ChallengeDigest(pub(), []byte("challenge"))
+			Expect(got).To(Equal(hash))
+			want := hash.New()
+			want.Write([]byte("challenge"))
+			Expect(digest).To(Equal(want.Sum(nil)))
+		},
+		Entry("P-256", func() crypto.PublicKey { return ecPub(elliptic.P256()) }, crypto.SHA256),
+		Entry("P-384", func() crypto.PublicKey { return ecPub(elliptic.P384()) }, crypto.SHA384),
+		Entry("P-521", func() crypto.PublicKey { return ecPub(elliptic.P521()) }, crypto.SHA512),
+		Entry("RSA-2048", func() crypto.PublicKey { return rsaPub(2048) }, crypto.SHA256),
+		Entry("RSA-3071, one bit under the limit", func() crypto.PublicKey { return rsaPub(3071) }, crypto.SHA256),
+		Entry("RSA-3072, at the limit", func() crypto.PublicKey { return rsaPub(3072) }, crypto.SHA384),
+		Entry("RSA-4096", func() crypto.PublicKey { return rsaPub(4096) }, crypto.SHA384),
+	)
+})

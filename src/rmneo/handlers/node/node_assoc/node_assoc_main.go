@@ -270,15 +270,13 @@ func handleVerify(ctx context.Context, request events.APIGatewayProxyRequest) (e
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to fetch certificates for thing")), nil
 	}
 
-	// Compute the SHA256 hash of the challenge and verify signature
-	challengeHash := sha256.Sum256([]byte(challenge))
 	signature, err := hex.DecodeString(requestBody.ChallengeResponse)
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Send()
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Invalid challenge response format")), nil
 	}
 
-	verifying, err := n.VerifySignature(challengeHash[:], signature)
+	verifying, err := n.VerifySignature([]byte(challenge), signature)
 	if err != nil {
 		rlog.Error(rmngCtx).Err(err).Send()
 		burnAssocRequest(rmngCtx, requestID)

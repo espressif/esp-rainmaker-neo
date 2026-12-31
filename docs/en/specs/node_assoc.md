@@ -55,7 +55,7 @@ Four kinds of node can be associated:
 7. Client calls association initiate API to get the request ID and challenge
    1. For RainMaker nodes (challenge_response flow):
       1. Client sends the challenge to the node over local communication
-      2. Node hashes the challenge (SHA256), signs it using its private key, and hex-encodes the signature
+      2. Node hashes the challenge, signs it using its private key, and hex-encodes the signature. The hash follows the node's key: SHA-512 for P-521, SHA-384 for P-384 and RSA of 3072 bits or more, SHA-256 for P-256 and smaller RSA keys
       3. Client sends the challenge response and node_id to the association verify API
       4. On success, node is added to the group immediately
    2. For Matter nodes (nocsr_elements flow):
@@ -201,7 +201,7 @@ This flow works for both Matter and non-Matter groups. It verifies the node usin
 
 - **Process**:
   1. Load the node's certificates from AWS IoT Core. A plugin node, such as a [Sidewalk](sidewalk.md) node, has one too: the plugin's claim issues it, naming the transport in its subject, and verify places the node by it ([Node registration §3.9](node_reg.md#39-node-identity), Who writes the cloud transport)
-  2. Compute SHA256 hash of the stored `challenge`
+  2. For each certificate, hash the stored `challenge` with the hash that matches that certificate's key (see the flow above)
   3. Hex-decode the `challenge_response` to get the raw signature
   4. Verify the signature against the hashed challenge using the node's public certificate
      - Supports both ECDSA and RSA-PSS signature algorithms

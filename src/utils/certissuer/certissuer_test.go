@@ -262,11 +262,11 @@ var _ = Describe("CertIssuer", func() {
 			Entry("empty common name", func() (any, certissuer.Profile) {
 				return newSubjectKey(), certissuer.Profile{CommonName: ""}
 			}),
-			Entry("non-ECDSA subject key", func() (any, certissuer.Profile) {
+			Entry("a subject that is no key", func() (any, certissuer.Profile) {
 				return struct{}{}, certissuer.Profile{CommonName: nodeID}
 			}),
-			Entry("wrong curve", func() (any, certissuer.Profile) {
-				key, err := ecdsa.GenerateKey(elliptic.P384(), crand.Reader)
+			Entry("a curve the crypto policy refuses", func() (any, certissuer.Profile) {
+				key, err := ecdsa.GenerateKey(elliptic.P224(), crand.Reader)
 				Expect(err).To(BeNil())
 				return &key.PublicKey, certissuer.Profile{CommonName: nodeID}
 			}),

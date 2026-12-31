@@ -201,7 +201,7 @@ paths:
         one must be used (they are mutually exclusive):
 
         **Method 1: challenge_response (traditional flow)**
-        - The node signs the SHA256 hash of the challenge using its private key.
+        - The node signs the hash of the challenge using its private key. The hash follows the node's key: SHA-512 for P-521, SHA-384 for P-384 and for RSA of 3072 bits or more, SHA-256 for P-256 and smaller RSA keys.
         - Requires `node_id` to identify the node whose certificates will be used for verification.
         - Works for both Matter and non-Matter groups.
         - The node is immediately added to the group upon successful verification.
@@ -242,7 +242,7 @@ paths:
               challengeResponseNonMatter:
                 summary: "Non-Matter group: challenge_response flow"
                 description: |
-                  The node signs the SHA256 hash of the challenge using its private key.
+                  The node signs the hash of the challenge using its private key.
                   Requires node_id. The node is immediately added to the group.
                 value:
                   challenge_response: "304502210098f3e3b2a1c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f502207a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5"
@@ -5255,9 +5255,11 @@ components:
         csr:
           type: string
           description: |
-            PEM-encoded PKCS#10 certificate signing request. Must be ECDSA
-            P-256, at most 8 KB, and carry a valid self-signature. Only its
-            public key is used; the subject is discarded.
+            PEM-encoded PKCS#10 certificate signing request. Its key must be
+            ECDSA P-256, P-384 or P-521, or RSA of at least 2048 bits; P-521
+            or RSA-3072 is recommended. At most 8 KB, with a valid
+            self-signature. Only its public key is used; the subject is
+            discarded.
           example:
             "-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE
             REQUEST-----"
@@ -6041,7 +6043,7 @@ components:
         challenge_response:
           type: string
           description: |
-            Hex-encoded signature of the SHA256 hash of the challenge, signed by the node's private key.
+            Hex-encoded signature of the hash of the challenge, signed by the node's private key. The hash follows the node's key: SHA-512 for P-521, SHA-384 for P-384 and for RSA of 3072 bits or more, SHA-256 for P-256 and smaller RSA keys. An RSA key signs with RSA-PSS.
             **Mutually exclusive with nocsr_elements** - exactly one must be provided.
         node_id:
           type: string
