@@ -113,14 +113,17 @@ tags:
       device MAC, then exchange a CSR for a certificate signed by the
       deployment's claiming CA. Present only on deployments that enable claiming
       (indicated by the rmng-claim-core AssistedClaiming output being present in
-      the published outputs).
+      the published outputs). Meant for development and prototyping of Wi-Fi
+      devices; for production, register them with `POST /v1/admin/nodes` or a
+      bulk registration job.
   - name: Amazon Sidewalk
     description:
       Onboarding for devices that reach the cloud over Amazon Sidewalk rather
       than a network of their own - claim a device, which assigns its node ID
       and mints its Sidewalk credentials in one call. Present only on
       deployments that enable Sidewalk (indicated by the rmng-sidewalk-core
-      Sidewalk output being present in the published outputs).
+      Sidewalk output being present in the published outputs). Admin
+      registration does not support Sidewalk devices yet.
   # --- Admin surface below ---
   - name: Node Administration
     description:
