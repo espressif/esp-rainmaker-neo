@@ -752,3 +752,40 @@ Absent means no hop.
 | A third-party client minting a user agent | Only a human login establishes one; `client_credentials` never does, and the legacy password sign-in issues only to the Home app client |
 | A relying party unable to demand fresh authentication | `prompt=login` and `max_age` are honoured before any shortcut is considered |
 | Another site signing a person out (logout CSRF) | Only an `id_token_hint` minted under the cookie's own session ends it unasked; anything else is the person's decision on `/user/logout`, whose answer needs the cookie and its `csrf_token`. See [The sign-out question](#the-sign-out-question) |
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Session store | DynamoDB row keyed by SHA-256 of an opaque `__Host-` cookie | Server-side (Infinispan / persistent sessions) | Server-side Okta session | Server-side tenant session | Managed-login cookie |
+| Default lifetime | 400 d rolling; no idle timeout; capped only by a provider's `session_max_ttl_seconds` | Idle 30 min / max 10 h (realm defaults) | Global session policy (idle + max) | Idle 3 d / absolute 7 d (configurable) | 1 h by default; per client up to 90 d with session tracking |
+| Per-IdP cap | `session_max_ttl_seconds`, federated logins only; can only shorten | — | Per-policy rules | — | — |
+| User list + remote sign-out | `GET/DELETE /v1/user/sessions` and the connected apps, first-party only | Account Console device activity | Sessions API (admin) | Sessions Management API | `ListUserSessions` / `RevokeUserSession` with session tracking; `GlobalSignOut` |
+| `prompt` / `max_age` / `id_token_hint` | Honoured; `prompt=none` combined with `login` or `select_account` shows the sign-in page | `prompt`, `max_age`; `id_token_hint` ignored | `prompt`, `max_age`; no `id_token_hint` at `/authorize` | `prompt`, `max_age`; `id_token_hint` not documented | `prompt` and `max_age` on managed login |
+| RP-initiated logout | OIDC RP-Initiated Logout 1.0, a "Sign out?" question when needed, and the upstream hop | Yes | Yes | Yes | Proprietary `/logout?logout_uri=` |
+| Back-channel logout | Not implemented | Yes | Front-channel SLO; Universal Logout (server-to-server, not OIDC back-channel) | Yes (Enterprise) | No |
+| Step-up | `prompt=login` and `max_age` force a fresh sign-in; `acr_values` is not read | ACR-driven authentication flows | `acr_values` step-up | `acr_values` / Actions MFA step-up | `acr_values` and `max_age` on managed login (rolling out) |
+| Expiry clocks | Two: `expires_at` (any activity) and `cookie_expires_at` (front channel only) | Idle + max | Idle + max | Idle + absolute | Per-client SSO session validity; 90-day absolute limit |
+| App (cookie-less) sessions | Listed and remotely endable; never SSO | Offline sessions | Refresh tokens listable per user + client (Users API) | Not listed as sessions | Token sessions with a `sid`, with session tracking |
+| Session fixation | `__Host-` cookie; re-auth mints a new cookie, keeps `sid`, deletes the old row | Same user session reused on re-login | Not documented | Not documented | New cookie; old session not invalidated |
+| Refresh tokens vs session | A session grant is clamped to its session and ends with it; an `offline_access` grant is independent | Refresh ends with the SSO session | Independent unless sessions cleared with `oauthTokens=true` | Independent (`offline_access`); Online refresh tokens end with the session (Beta) | Independent, unless revoked with `revoke_associated_sessions=LINKED` |
+| Cookie | `__Host-esp_session`, `HttpOnly`, `Secure`, `SameSite=Lax`, opaque 256-bit, only hash stored | `KEYCLOAK_SESSION` / `KEYCLOAK_IDENTITY` | `idx` (Identity Engine); `sid` (Classic) | `auth0` session cookie | Managed cookie |
+| Logout CSRF | Ends at once only for an `id_token_hint` minted under this session; otherwise a "Sign out?" page whose answer needs the cookie and a CSRF token | Confirmation page by default | Requires `id_token_hint` | Consent prompt without a matching hint (can be disabled) | No confirmation |
+| `id_token_hint` at logout | Signature + issuer checked; expiry ignored; a hint for another session or user leads to the question | Verified; expired accepted | Required; expired accepted if the subject matches | Optional; a mismatch shows the consent prompt | Not supported |
+| Mobile SSO | System browser (RFC 8252) shares the cookie jar; embedded webviews get none | Same (RFC 8252) | Same + Native SSO | Same | Same |
+
+## Edge-case behaviour
+
+| Scenario | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| `max_age=0` | Always re-authenticates | Re-authenticates | Re-authenticates | Re-authenticates | `max_age` honoured; `0` not called out |
+| `id_token_hint` at authorize names another user | Shortcut dropped; normal login, never switches user | Ignored | Not supported | Not documented | Not supported |
+| Logout with an expired `id_token_hint` | Signs out at once when it names this session (expiry ignored) | Signs out (`exp` not checked) | Signs out if the subject matches | Not documented | Not supported (no hint) |
+| Logout hint names another user | "Sign out?" question; nothing ends until the person answers | Confirmation page; the hinted session is logged out | Session not ended | Consent prompt | Not supported |
+| Unregistered `post_logout_redirect_uri` | Ignored; the sign-out ends on ESP User's own page | `400` error page; no redirect | Not documented | Rejected | Redirects only to allowed URLs; error not documented |
+| Logout without a hint | "Sign out?" question, then the cookie's session ends | Confirmation page | Not allowed (hint required) | Consent prompt (can be disabled) | Accepted (`client_id` + `logout_uri`) |
+| Old session cookie after re-login | Stops working (old row deleted) | Still works (same session reused) | Not documented | Not documented | Still valid (new cookie issued, old not invalidated) |
+
+Same in all five where `prompt` is supported, as OIDC Core requires: `prompt=none` alone with no session redirects with `error=login_required`; `prompt=login` always re-authenticates; the id_token carries `auth_time` when `max_age` is sent; and logout echoes `state` on the post-logout redirect where it supports one.

@@ -250,3 +250,32 @@ requires. A client with no default is refused with `invalid_target` and must nam
 **A token verifies perfectly and my API still rejects it.** That is the audience check working.
 Compare the token's `aud` against the exact string the API expects; a token minted for another
 product verifies flawlessly and is still not for you.
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Selecting the audience | RFC 8707 `resource` at authorize and token | Audience via client-scope mappers; `resource` behind an experimental flag | Server's configured audience; `resource` on custom servers (Early Access) | Proprietary `audience`; `resource` via the Resource Parameter Compatibility Profile (default for new tenants) | RFC 8707 `resource` on managed login sets `aud`; resource servers in scope names |
+| Allowlist | `allowed_resources`; absent means none | Client scopes assigned to the client | Access policy rules per client | Client grants (M2M); user flows open unless restricted | Custom scopes allowed per client |
+| Multiple audiences | A sign-in may cover several; each access token is for one | Allowed (token exchange `audience`) | Allowed via repeated `resource` (custom server, Early Access) | No (one API per request) | No (one resource per request) |
+| Audience on refresh | Picks one of the sign-in's resources; never widens | Rebuilt from current mappings | Policies re-evaluated; config change revokes tokens | Not documented | The original `aud` is carried over |
+| Error for an unregistered audience | `invalid_target` before login starts | Token exchange: `400 invalid_client` for an unknown audience, `400 invalid_request` for one not available | Not documented | Issued under the default policy; denied under a per-app policy | `resource` is checked only as a URL; error not documented |
+| Resource-server checks | `kid` from JWKS, signature, `iss`, `aud` (absent fails closed), `exp`/`nbf`, access token not id token, `sub` | Same set via adapters | Same set via JWT verifier | Same set via SDKs | `aud` when a resource was requested, else `client_id` |
+| Omitted audience | The client's `default_resource`; with none, `invalid_target` | `account` or none; `azp` names the client | Server's default audience | The tenant's default audience if set, else an opaque token | No `aud` on access token |
+| ID token audience | Always the client | Always the client | Always the client | Always the client | Always the client |
+| Profile claims on access token | Scope-gated contact claims ride the access token too | Mapper dependent | Configurable claims | Custom claims via Actions | Not by default |
+| Resource matching | Literal string; trailing `/` is a different resource | Literal | Literal | Literal | Literal |
+
+## Edge-case behaviour
+
+| Scenario | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Two resource / audience values | Authorize: the sign-in covers both; a token request: `400 invalid_target` | Several `audience` values accepted (token exchange) | Accepted on a custom server (Early Access) | Not supported (one API) | Not supported (one resource) |
+| Resource the client is not allowed | Authorize: redirect `invalid_target`; token: `400 invalid_target` | Token exchange: `400 invalid_request` | Not documented | Issued under the default policy; denied under a per-app policy | Not documented |
+| No resource requested | `aud` is the client's `default_resource`; with none, `invalid_target` | From client roles / mappers; may be absent | The authorization server's audience | Opaque token for `/userinfo`, unless the tenant sets a default audience | No `aud`; `client_id` claim |
+| Permission removed after the refresh token was issued | `400 invalid_target`; family kept | Refresh succeeds; that API is dropped from the token | Policies re-evaluated; config change revokes tokens | Not documented | Not documented |
+| Different `resource` at refresh (RFC 8707 §2.2) | One the sign-in covers is honoured; any other is `400 invalid_target` | `invalid_target` with the experimental flag; otherwise ignored | Not documented | Narrowing honoured; a new audience only via MRRT | Original audience kept; `resource` on refresh not documented |
+
+Same in all five, as OIDC Core requires: the id_token's `aud` is always the client, whatever the access token's audience.

@@ -193,3 +193,37 @@ An API's names are known only once its stack has deployed it (neo and MCP after 
 - **[RFC 6749 §2](https://www.rfc-editor.org/rfc/rfc6749#section-2)** — client types (`public`/`confidential`) and `token_endpoint_auth_method`.
 - **[RFC 8252 (BCP 212)](https://www.rfc-editor.org/rfc/rfc8252)** — native apps: public clients, PKCE, private-use or loopback redirects (rule 10); **[RFC 7009](https://www.rfc-editor.org/rfc/rfc7009)** — revocation, how a native app signs out.
 - **[RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)/[7592](https://www.rfc-editor.org/rfc/rfc7592) (Dynamic Client Registration)** — not supported; this API is admin-managed, not self-service DCR.
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Registration surface | Admin-only REST CRUD at `/v1/admin/clients`; no DCR; an MCP client instead names itself by the URL of its metadata document, unregistered | Admin REST API + OIDC Dynamic Client Registration | Apps API + DCR (`/oauth2/v1/clients`) | Management API `/api/v2/clients` + optional DCR | `CreateUserPoolClient`; RFC 7591 DCR at `/oauth2/register` on the Essentials and Plus plans |
+| Client secret at rest | Plaintext, retrievable via `?get_secret=true` | Stored; viewable and regenerable in the console | Managed; viewable in console | Readable via Management API with `read:client_keys` | Returned by `DescribeUserPoolClient`, or kept in Secrets Manager |
+| Secret rotation | None; delete and recreate the client | Regenerate; client-secret rotation policy (supported since 26.8) | Two active secrets for zero-downtime rotation | `rotate-secret` endpoint | Two active secrets (`AddUserPoolClientSecret`) |
+| Redirect URI matching | Exact string; validated at write (scheme, host, loopback-only `http`); a metadata-document client's loopback entry matches any port | Wildcards allowed (`*` suffix) | Exact; optional subdomain wildcard | Subdomain wildcards allowed | Exact, except that any port matches on a loopback host; `https` except loopback |
+| Implicit / ROPC grants | Refused at write time | Per-client toggles (Implicit, Direct Access Grants), off by default | Per-app toggles | Per-application grant types; implicit on by default | Implicit allowed; password via `USER_PASSWORD_AUTH` |
+| Audience allowlist | `allowed_resources`; absent means none | Client scopes + audience mappers | Custom authorization server access policies | API client grants | Resource servers + custom scopes per client |
+| First-party marker | `first_party`: skips the consent screen and admits the session and connected-apps APIs | "Consent required" toggle | Consent setting per app | `is_first_party` (skips consent) | None |
+| Client auth methods | `none` for a public client; a confidential client uses `client_secret_basic` or `client_secret_post` at `/oauth2/token`, Basic only at `/oauth2/revoke` | Basic, post, `private_key_jwt`, `client_secret_jwt`, mTLS | Basic, post, `private_key_jwt`, `client_secret_jwt`, mTLS (Early Access) | Basic, post, `private_key_jwt`, mTLS | Basic, post |
+| Post-logout redirect URIs | Exact match, same validation as `redirect_uris`; an unregistered URI is ignored and the sign-out ends on ESP User's own page | Valid post-logout redirect URIs; wildcards allowed | Sign-out redirect URIs | Allowed Logout URLs; wildcards allowed | Allowed sign-out URLs |
+| Per-client provider restriction | `allowed_providers`, checked at the login page, `/federation/start` and the SSO shortcut | Identity-provider redirector / per-client flow override | Routing rules | Per-application enabled connections | `SupportedIdentityProviders` per client |
+| Deleting a client | Hard delete; refresh fails `401 invalid_client`, access tokens valid until expiry | Refresh fails `401 invalid_client` | Tokens revoked | Not documented | Apps using the client are blocked; error not documented |
+| Direct (non-browser) login gate | No per-client toggle: `/v1/user/auth/token` issues tokens for the Home app client, whichever app calls | Direct Access Grants toggle per client | Per-app grant types | Per-application grant types | Auth flows enabled per client (`ExplicitAuthFlows`) |
+| Ownership | One client per product, named `<product>-<surface>` | Convention only | Convention only | Convention only | Convention only |
+
+## Edge-case behaviour
+
+| Scenario | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Redirect URI with `*` | `400` | Accepted (trailing `*`; bare `*` too) | Only with `wildcard_redirect` on (off by default); subdomain only | One `*` in the leftmost subdomain | Not documented |
+| `http://` on a non-loopback host | `400` | Accepted unless a client policy rejects it | Not documented | Not documented | Rejected (`https` except loopback) |
+| `javascript:` / `data:` redirect URI | `400` | Rejected (illegal scheme) | Not documented | Not documented | Not documented |
+| Redirect URI with a `#fragment` | `400` | Rejected | Not documented | Fragment stripped | Rejected |
+| Loopback redirect on another port (RFC 8252 §7.3) | A registered client: rejected, exact match includes the port; a metadata-document client: accepted | Any port when registered without one | Not supported | Not documented | Accepted: the port is ignored on loopback |
+| Implicit or password grant on a client | `400` | Allowed per client (off by default) | Allowed per app | Allowed; implicit on by default | Allowed |
+| Refresh after the client is deleted | `401 invalid_client`; access tokens valid until expiry | `401 invalid_client` | Tokens revoked | Not documented | Rejected; error not documented |
+
+Same in all five: once a URI is registered, `/authorize` compares the request against it as each server's matching rule says; the differences above are in what each lets you register and how loopback ports match.

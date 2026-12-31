@@ -243,3 +243,22 @@ used by the publisher at deploy and by the well-known Lambda at request time.
 > thumbprint. JWKS is cached for an hour (`max-age=3600`), and this endpoint and
 > the verifiers read SSM once per container, so a key change reaches them on a
 > cold start.
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Discovery documents | OIDC + RFC 8414, built per request by the well-known Lambda | OIDC + RFC 8414, dynamic | OIDC + RFC 8414 | OIDC + RFC 8414 | OIDC |
+| Signing algorithms | RS256 only | RS/PS/ES/HS/EdDSA, configurable | RS256 | RS256, PS256, HS256 | RS256 |
+| Key custody | KMS asymmetric key; private half never exported | DB keystore or a Java keystore file; an HSM only through a custom key provider | Vendor-managed | Vendor-managed | AWS-managed |
+| Key rotation | None today: one key is published, and ESP User's verifiers load the key set on a cold start | Manual; add key provider with priority | Automatic + manual | Manual rotate with next-key preview | AWS-managed; no customer control |
+| `kid` | RFC 7638 JWK thumbprint | Generated id | Opaque id | Opaque id | Opaque id |
+| JWKS caching | `max-age=3600` | Short / no cache headers | Vendor-set | Vendor-set | Vendor-set |
+| Issuer | The deployment's base URL; changing it is a migration | Per realm, URL-derived | Per org / authorization server; custom domain | Per tenant; custom domain | Per pool; original or updated issuer format |
+| Hosting | Served by the ESP User API on the issuer's host | Served by the server | Vendor-hosted | Vendor-hosted | AWS-hosted |
+| Token response caching | `Cache-Control: no-store` + `Pragma: no-cache` | `no-store` | `no-store` | `no-store` | Not documented |
+| `alg: none` | Rejected | Rejected | Rejected | Rejected | Not documented |
+
+**Edge cases:** `alg: none` is rejected and token responses are `no-store`, as RFC 8725 and RFC 6749 require. On an unknown `kid`, ESP User's own verifiers refuse the token rather than refetch the JWKS.

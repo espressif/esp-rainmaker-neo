@@ -3,15 +3,14 @@
 ## What this is
 
 The `/v1/user/auth/*` routes: password sign-in, sign-up and its verification, password recovery and
-change, refresh and sign-out, byte-compatible with `main` so apps built against it keep working. The
+change, refresh and sign-out, compatible with `main` except for the password change and sign-out ([Contract](#contract)). The
 hosted sign-in page uses the sign-up, verification and recovery routes for its account screens. A
 password is checked by the Cognito pool of a password provider row ([Choosing a provider](#choosing-a-provider)),
 and the tokens returned are **ESP User's own**, never Cognito's.
 
-## Contract (unchanged from `main`)
+## Contract
 
-Same paths, request bodies, and response shapes as `main`, so a main-era client
-needs no change:
+Same paths and response shapes as `main`, and the same request bodies plus optional fields, except for the password change and sign-out:
 
 | Route | Body | Returns |
 |---|---|---|
@@ -22,7 +21,14 @@ needs no change:
 | `POST /v1/user/auth/password-recovery` | `{username, provider?}` | `{message}` |
 | `POST /v1/user/auth/password-recovery/confirmation` | `{username, code, new_password, provider?}` | `{message}` |
 | `POST /v1/user/auth/password` | `{old_password, new_password}`, our access token as `Authorization: Bearer` | `{message}` |
-| `POST /v1/user/auth/signout` | `{access_token?, refresh_token?, global?}` | `{message}` |
+| `POST /v1/user/auth/signout` | `{refresh_token, global?}` | `{message}` |
+
+Two routes take a body a main-era client may not send:
+
+- **password**: `main` took the access token in the body as `access_token`; it is read only from `Authorization: Bearer` (RFC 6750 §2.1), so a body token answers `401 Password change failed`.
+- **signout**: `refresh_token` is required (`400` without it), `global: "true"` is refused with `400`, and a body `access_token` is ignored.
+
+Refresh also rotates on every use, unlike `main` ([Refresh rotation](#refresh-rotation)).
 
 Every route that reaches a Cognito pool by name (sign-in, signup, signup verify, password recovery and its confirmation) takes an optional `provider` naming the pool, so an account in any password pool can be created, signed in and recovered; the sign-in page sends it, and a main-era client omits it. A password change takes its pool from the caller's token instead, and refresh and signout touch only our own tokens; none of them takes `provider`.
 
@@ -143,7 +149,8 @@ Cognito answers some correct passwords with a challenge rather than tokens; thos
   picks which of the sign-in's APIs the renewed access token is for.
 - **signup / verify / password-recovery / password**: operate directly on the
   Cognito pool (`SignUp`, `ConfirmSignUp`, `ForgotPassword`, `ConfirmForgotPassword`,
-  `ChangePassword`), exactly as `main`. These do not mint tokens.
+  `ChangePassword`), the same operations `main` called. These do not mint tokens; unlike `main`, a
+  password change or recovery confirmation also signs the person out everywhere (below).
 - **signout**: revokes **our** refresh token / family through our revoke path as the Home app client, so a token issued to another client is refused with `401`. A missing refresh token is
   rejected rather than reported as success, and a global signout request is refused: our sessions are
   refresh families of ours, which a provider-side sign-out does not touch, so a success there would
@@ -232,3 +239,28 @@ Three messages name the product, and only when the provider row answering the re
 - All eight routes are unauthenticated at the gateway; `POST .../password`
   and `.../signout`, which carry the caller's `access_token` in the body (as on
   `main`).
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Password sign-in | Converting proxy: Cognito `USER_PASSWORD_AUTH` against the provider's pool, ESP tokens issued | Direct Access Grants (ROPC) per client | ROPC / Authn API / embedded IDX | ROPC (`password`, `password-realm`) | `InitiateAuth` `USER_PASSWORD_AUTH` or SRP |
+| Refresh rotation on this path | Always; reuse revokes the family, except a retry within 60 s | Optional | Optional | Optional | Optional |
+| Enumeration resistance | Every route answers uniformly; only a confirmed account's own password at signup gets `409` | Generic login/reset messages; signup reveals an existing email | User-enumeration prevention setting (off by default) | Generic login errors; signup reveals an existing user by default | `PreventUserExistenceErrors`; `SignUp` still reveals existing user |
+| Migration from a legacy store | Converting proxy over the Cognito pool | User Storage SPI | Password import inline hook | Custom DB lazy migration | User Migration Lambda trigger |
+| Signup / reset / change password | Yes, passed through to the provider's Cognito pool | Yes | Yes | Yes | Yes |
+| Contract | `main`-era `/v1/user/auth/*` paths and bodies, except the password change (`Bearer` token) and sign-out (`refresh_token` required) | Not applicable | Not applicable | Not applicable | Not applicable |
+| Global sign-out | `global` refused (provider sign-out would not end our sessions) | Logout all sessions | Clear user sessions | Management API | `GlobalSignOut` |
+| Change password | Our access token as `Bearer` + old password, re-presented to the provider the token's `idp` names; a sign-in without a password is refused `403`; the caller's other sessions end | Account Console | Change Password API (old + new) | Management API / reset flow | `ChangePassword` (access token + old password) |
+
+## Edge-case behaviour
+
+| Scenario | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Wrong password vs unknown user | Same `401` | Same message (dummy hash for unknown users) | Distinguishable unless enumeration prevention is on (off by default) | Same "Wrong email or password" | API default distinguishable (`UserNotFoundException`); `ENABLED` makes it generic |
+| Signup with a registered email | `201` and the code re-sent; `409` only for a confirmed account presenting its own password | "Email already associated" error | Not documented | `user_exists` by default | `UsernameExistsException` |
+| Password reset for an unknown user | Same `200`, nothing sent | Same message, nothing sent | Distinguishable unless recovery enumeration prevention is on | Same message, nothing sent | API default `UserNotFoundException`; `ENABLED` simulates delivery |
+| Unconfirmed account, correct password | `Signin failed. Account not verified — reset your password.` (reachable only with the credential) | Signs in, then the Verify Email required action (when enabled) | Not documented | Signs in by default with `email_verified=false` | `UserNotConfirmedException` |
+| Main-era app re-sends an already-used refresh token | Treated as theft unless it is a retry within 60 s: family deleted, user signs in again (`main` echoed the same token) | Per its rotation setting (see [auth-flows.md](auth-flows.md#edge-case-behaviour)) | Per its rotation setting | Per its rotation setting | Per its rotation setting |

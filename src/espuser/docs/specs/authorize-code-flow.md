@@ -250,3 +250,36 @@ The flow record threading a request from `/oauth2/authorize` through sign-in to 
 - **[RFC 9700 (BCP 240) §2.1.1](https://www.rfc-editor.org/rfc/rfc9700#section-2.1.1)** — PKCE downgrade protection; exact redirect matching; no code replay.
 - **[OIDC Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html)** — `openid` scope → id_token; [§3.1.2.1](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest) and [§3.1.2.6](https://openid.net/specs/openid-connect-core-1_0.html#AuthError) for `prompt` and `consent_required`.
 - **[RFC 6749 §10.2](https://www.rfc-editor.org/rfc/rfc6749#section-10.2), [RFC 8252 §8.6](https://www.rfc-editor.org/rfc/rfc8252#section-8.6), [RFC 9700 §4.11.2](https://www.rfc-editor.org/rfc/rfc9700#section-4.11.2)** — consent for clients the authorization server does not control; **[RFC 9700 §4.16](https://www.rfc-editor.org/rfc/rfc9700#section-4.16)** — clickjacking.
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| PKCE | `S256` only; forced for public clients; downgrade-protected | `plain`/`S256`; optional per client | `S256`; required for native/SPA apps | `S256` supported | Supported, optional |
+| Hosted login UI | Sign-in, consent and sign-out pages served by ESP User on its own origin; each shows the client's name and `logo_uri`, and `allow_sign_up: false` hides sign-up | Themeable (FreeMarker themes) | Sign-In Widget, branding, custom domain | Universal Login, branding, custom domain | Managed login / Hosted UI with branding |
+| Consent screen | For a client without `first_party`, and on `prompt=consent`; long-lived access is its own row | Yes, per client | Yes | Yes; skippable for first-party | None |
+| `nonce` | Ignored; not put in the ID token | Yes | Yes | Yes | Yes |
+| PAR / JAR | No | Yes | Yes | Yes (higher tiers) | No |
+| Authorize rate limiting | None of its own | Brute-force detection; no request quota built in | Org rate limits | Tenant rate limits | Service quotas |
+| Code reuse | Denied; tokens from the first exchange stay valid | Denied; first exchange's refresh tokens die | Denied; revocation not documented | Single use; revocation not documented | Denied; revocation not documented |
+| Invalid `redirect_uri` | Error page; never redirected | Error page | Error page | Error page | Error page |
+| Code lifetime | 10 min from issue, single use; the sign-in has 15 min to reach a code | 60 s default (configurable) | 300 s | 10 min, fixed | 5 min |
+| Code binding at exchange | `client_id` + `redirect_uri` + PKCE must match the flow record | Client + redirect + PKCE | Client + redirect + PKCE | Client + redirect + PKCE | Client + redirect + PKCE |
+| Flow state in the browser | Opaque flow id in a `__Host-`, `HttpOnly`, `Secure`, `SameSite=Lax` cookie | Auth-session cookie | Not documented | Transaction cookie | Managed cookie |
+
+## Edge-case behaviour
+
+| Scenario | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Public client omits `code_challenge` | Error page `400 invalid_request` | Accepted unless PKCE is enforced per client or by policy | Rejected: public clients must use PKCE | Accepted; enforce with an Action | Accepted (PKCE optional) |
+| `code_challenge_method=plain` | Error page `400 invalid_request` | Accepted unless the client is pinned to `S256` | Rejected (`S256` only) | Rejected (`S256` only) | Redirect `error=invalid_request` |
+| Verifier sent for a code issued without a challenge | `400 invalid_grant` | `400 invalid_grant` | Not documented | Not documented | Not documented |
+| Scope beyond the client's allowed scopes | Redirect `error=invalid_scope` | Redirect `error=invalid_scope` | Whole request rejected | Silently narrowed, no error | Docs conflict; token endpoint `invalid_grant` |
+| `nonce` sent | Ignored; not put in the ID token | Echoed into the id_token | Echoed into the id_token | Echoed into the id_token | Echoed into the id_token |
+| Code redeemed twice | `invalid_grant`; first exchange's tokens stay valid | `invalid_grant`; first exchange's refresh tokens die | `invalid_grant`; revocation not documented | Fails (single use); revocation not documented | `invalid_grant`; revocation not documented |
+| `response_type=token` | Error page `unsupported_response_type` | Redirect `error=unauthorized_client` | `unsupported_response_type` | "Grant type not allowed" unless implicit is on (on by default) | Redirect `error=unauthorized_client` |
+| Login page framed in an iframe (RFC 9700 §4.13) | Blocked: CSP `frame-ancestors 'none'` and `X-Frame-Options: DENY` | Blocked: `SAMEORIGIN` / `frame-ancestors 'self'` | Blocked by default; Trusted Origins opt-in | Blocked: `X-Frame-Options: deny` | Not documented officially (reported `DENY`) |
+
+Same in all five, as RFC 6749 / RFC 7636 require: an unregistered `redirect_uri` gets an error page and is never redirected to; a wrong `code_verifier`, an expired code, or a `client_id` / `redirect_uri` mismatch at `/token` is `invalid_grant`; a missing `code` is `invalid_request`; `state` is echoed unchanged.
