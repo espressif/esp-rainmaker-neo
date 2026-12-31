@@ -128,3 +128,22 @@ for anything else.
 
 - [federation.md](federation.md) — the brokered authorization-code flow
 - [legacy-user-auth.md](legacy-user-auth.md) — the password surface and its token conversion
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Provider configuration | One row in `espuser-identity-providers`; no deploy | Identity Provider per realm (console / REST) | Identity Providers API | Connections (Management API) | `CreateIdentityProvider` per pool |
+| Protocols | OIDC, plus `otp` rows and Cognito password rows answered on ESP User's own page | OIDC, SAML, social | OIDC, SAML, social, smart card | OIDC, SAML, social, AD/LDAP, WS-Fed | OIDC, SAML, Google/Apple/Facebook/Amazon |
+| Endpoint discovery | OIDC discovery, with per-row URL pins | Discovery import or manual | Discovery or manual | Discovery or manual | Discovery or manual |
+| Upstream sign-out | `end_session_url` + `end_session_redirect_param`; one fixed return URL | Front/back-channel logout to brokered IdP | SAML SLO; IdP Single Logout for SAML and OIDC (Early Access) | Federated logout (`?federated`) | SAML SLO |
+| Password against an upstream | `password_verifier: cognito` on the row; app-client operations only | Only via LDAP/Kerberos user federation | Delegated authentication (AD/LDAP agent) | Custom Database connection scripts | Not applicable (native pool users) |
+| Upstream client secret | Plaintext in the row; DynamoDB encryption at rest + IAM | DB; Vault SPI supported | Managed | Managed | Managed |
+| Per-provider session cap | `session_max_ttl_seconds`, federated logins only; can only shorten | — | — | — | — |
+| Clients at the provider | Exactly one confidential client, shared by brokered login and the password surface | One client per IdP config | One client per IdP | One client per connection | One client per IdP |
+| Default provider | The bundled Cognito pool, seeded as an ordinary row that every deploy rewrites, keeping only `enabled` | None | Okta itself | Username-Password database | The pool itself |
+| No password-capable provider | Password routes exist but refuse everything | Not applicable | Not applicable | Not applicable | Not applicable |
+
+**Edge cases:** compared with the brokered login in [federation.md](federation.md#edge-case-behaviour).

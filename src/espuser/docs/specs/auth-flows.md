@@ -189,3 +189,41 @@ token_type_hint=refresh_token   (optional)
 
 3. **Is the refresh token a JWT?**
    - No. Access / id tokens are stateless JWTs; the refresh token is an HMAC-signed string backed by its family row, so it can be rotated and revoked. Clients treat it as opaque.
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Refresh token format | HMAC-signed `user_id\|client_id\|family_id\|counter` with a dedicated key; one store row per family | Signed JWT | Opaque | Opaque | Opaque (encrypted) |
+| Rotation | Always, every use | A new token on every use; invalidating the old one is optional ("Revoke Refresh Token", off by default) | Optional, grace 0–60 s (default 30 s) | Optional, with overlap period (off by default) | Optional, grace ≤ 60 s; rotated token keeps the original expiry |
+| Reuse detection | Replay deletes the whole family; a one-step-behind retry within 60 s gets the current token re-issued | Reuse beyond `Refresh Token Max Reuse` revokes the client session | Reuse revokes the newest refresh token and access tokens | Reuse revokes the token family | Reuse after grace period is rejected |
+| Grants at `/oauth2/token` | `authorization_code`, `refresh_token`, `client_credentials` | + device, CIBA, token exchange, password | + device, token exchange, password, SAML bearer, CIBA | + device, password, token exchange | `authorization_code`, `refresh_token`, `client_credentials` |
+| Access-token revocation | Not revocable; 1 h stateless JWT | Session-backed; revocable | Revocable via `/revoke` | Not revocable (JWT) | `RevokeToken` invalidates for Cognito APIs only |
+| Introspection (RFC 7662) | None | Yes | Yes | No | No |
+| Sender-constrained tokens (DPoP / mTLS) | None | DPoP (26.4+) and mTLS, per client | DPoP; mTLS (Early Access), per app | DPoP and mTLS | None documented |
+| User-wide sign-out | Sign out everywhere ends every session and its session grants; `offline_access` grants stay until the app is disconnected | Logout all sessions (admin / account console) | Clear user sessions API | Delete sessions / revoke refresh tokens via Management API | `GlobalSignOut` / `AdminUserGlobalSignOut` |
+| Userinfo claims | Read from the access token: `sub`, `user_id`, `is_admin`, `is_super_admin`, and scope-gated `email`, `phone_number`, `name`, `locale`, `picture`; each contact with its `*_verified` flag, always `true` | Scope / mapper driven, includes `*_verified` | Scope driven, includes `email_verified` | Scope driven, includes `email_verified` | Pool attributes, includes `email_verified` |
+| Revoke scope | Whole refresh family; `200` for an unknown token | Access token: added to the revoked-token list; refresh token: its client session | Single token; a refresh token takes its access tokens with it | Refresh token; also its grant when "Refresh Token Revocation Deletes Grant" is on | Refresh token + access tokens minted from it |
+| Token-endpoint client auth | `none` for a public client; a confidential client uses `client_secret_basic` or `client_secret_post` at `/token`, Basic only at `/revoke` | Basic, post, JWT, mTLS | Basic, post, JWT, mTLS (Early Access) | Basic, post, JWT, mTLS | Basic, post |
+| Refresh token lifetime | 365 d rolling; a session grant is clamped to its session, an `offline_access` grant is not | Bound to SSO session idle/max | Configurable per policy (default unlimited with 7 d idle) | Idle + absolute, configurable | 1 h – 10 years, default 30 d |
+
+## Edge-case behaviour
+
+| Scenario | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Rotated refresh token retried within seconds | One step behind within 60 s: current token re-issued, family kept | `invalid_grant`, client session revoked (rotation on; off by default) | Accepted within grace (default 30 s, 0–60 s) | Accepted within the overlap period (off by default) | Accepted within grace (0–60 s) |
+| Rotated refresh token reused later | `invalid_grant`; whole family deleted | `invalid_grant`; client session revoked | Newest refresh token and access tokens revoked | Token family and grant revoked | Rejected; family revocation not documented |
+| Two concurrent refreshes with one token | One wins; the other `invalid_grant`, family kept | Serialised; second `invalid_grant`, client session revoked | Not documented | Without overlap the second triggers reuse detection | Not documented |
+| Refresh token presented by another client | `400 invalid_grant` | `400 invalid_grant` | Not documented | Not documented | Rejected (error code not specified) |
+| `client_secret_post` at `/token` | Accepted; `/revoke` takes Basic only | Accepted | Accepted | Accepted | Accepted |
+| Access token sent to `/revoke` | `200`, no-op | Accepted; access token revoked | `200`; access token revoked | Not revocable | `400 unsupported_token_type` |
+| Refresh after browser logout | A session grant: `invalid_grant` (its family was deleted); an `offline_access` grant keeps working | `invalid_grant` "Session not active" | Still works unless sessions cleared with `oauthTokens=true` | Works (`offline_access`); Online refresh tokens stop | Still works: `/logout` revokes no tokens; fails after `GlobalSignOut` |
+| Revoke a token issued to another client (RFC 7009 §2.1) | Refused `400 invalid_grant` | Refused `400 invalid_request` | Not revoked; error code not documented | Refused with an error | Issuing client's id required; mismatch not documented |
+| Refresh with a narrower `scope` (RFC 6749 §6) | `scope` ignored; original scope returned | Narrowed (24.0+) | Not documented | Narrowed | Not documented |
+| Refresh with a broader `scope` (RFC 6749 §6) | `scope` ignored; original scope returned | Ungranted scopes dropped; unknown scope `400 invalid_scope` | Rejected (System Log reason `refresh_scopes_denied`) | Cannot elevate | Not documented |
+| `client_credentials` by a public client (RFC 6749 §5.2) | `400 unauthorized_client` | `401 unauthorized_client` | Not allowed for SPA and native apps; error not documented | Not documented | `400 unauthorized_client` |
+| Access token in the userinfo URL query (RFC 6750 §2.3) | Accepted: query parameters are read like form fields | Not accepted (`401`) | Not documented | Not documented | Not documented |
+
+Same in all five, as RFC 6749 / RFC 7009 / RFC 6750 require: an unknown `grant_type` is `unsupported_grant_type`; a bad client secret is `401 invalid_client`; an unknown or already-revoked refresh token at `/revoke` is `200`; an expired token at userinfo is `401 invalid_token`; a `client_credentials` response carries no refresh token.

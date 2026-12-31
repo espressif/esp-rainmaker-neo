@@ -269,3 +269,30 @@ providers that client allows.
 A pool that fronts Google, GitHub or Apple can be reached without its hosted UI rendering at all:
 the provider row pins an `authorize_url` that already carries `identity_provider=<Name>`, and
 Cognito answers that by redirecting straight upstream. This needs **no code** — `AppendQuery` preserves a pinned query string, so it is a registry row and nothing else.
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Broker model | Normalize and reissue; upstream tokens discarded | Identity brokering; upstream tokens optionally stored | Okta reissues its own tokens | Auth0 reissues; upstream token kept on the user profile | Federated user created in the pool; Cognito tokens |
+| Account linking | Automatic by verified email/phone; conflicting accounts refused | "First broker login" flow: link after re-auth or trust email | Account link policy (auto / disabled) with matching rule | Not automatic; via Actions + Management API | Manual `AdminLinkProviderForUser` |
+| Unverified upstream contact | Dropped; nothing verified means no account | Stored unverified; realm Verify Email may apply | Not documented | Carried as `email_verified=false` | Unverified unless mapped |
+| Attribute mapping | Fixed set of keys; mapping can redirect but not widen | Flexible IdP mappers | Profile Editor mappings with expression language | Connection mapping / Actions | Per-IdP attribute mapping |
+| Native token exchange (RFC 8693) | None | Standard token exchange for internal tokens (26.2+); brokered tokens need the preview v1 | Native SSO token exchange | Native social login / custom token exchange | No |
+| Upstream PKCE / state | Own `state` (HMAC), `nonce`, PKCE per leg; never replayed | Own `state`; upstream PKCE is a per-IdP option, off by default | Own per leg | Own per leg | Own per leg |
+| Provider selection | One enabled redirect provider is skipped to; otherwise the sign-in page lists the client's providers | Login page lists IdPs; `kc_idp_hint` | Routing rules / IdP discovery | Universal Login lists connections; `connection` param | Hosted UI lists IdPs; `identity_provider` param |
+| Mix-up defence (RFC 9207) | No `iss` response parameter is read; the `state` HMAC and the flow cookie bind the callback to its flow | Yes | Not documented | Opt-in tenant setting ("Include Issuer in Authorization Responses") | Not documented |
+| Callback tied to browser | `__Host-esp_flow_id` cookie must name the flow in `state` | Auth-session cookie | Not documented | Transaction cookie | Managed cookie |
+| Trusting an upstream id as `sub` | Optional `sub` mapping; operator must lock the claim against user writes | Federated identity link (separate id) | Separate Okta id | Separate Auth0 id | Separate pool `sub` |
+
+## Edge-case behaviour
+
+| Scenario | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Upstream `email_verified=false` | Contact dropped; nothing verified → refused | Stored unverified | Not documented | Login proceeds with `email_verified=false` | Unverified unless mapped |
+| Upstream email matches an existing account | Linked by verified email/phone; two different accounts → refused | Confirm-link page then re-auth (auto-link configurable) | Account link policy, off by default | Separate profile; link via Actions | Separate profile unless pre-linked |
+| Callback finished in another browser | `400`, no flow read | `400` error page | Not documented | Not documented | Not documented |
+
+Same in all five, as OIDC Core requires: an upstream `state` or `nonce` mismatch, or an id_token with a bad signature, `iss`, `aud` or `exp`, fails the login.

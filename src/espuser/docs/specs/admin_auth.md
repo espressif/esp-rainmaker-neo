@@ -42,3 +42,20 @@ The user id is generated before the account is created and set in the **same ope
 
 - End-user login and end-user identity (see [authorize-code-flow.md](authorize-code-flow.md)).
 - The OAuth-client registry ([admin-clients.md](admin-clients.md)).
+
+## Comparison with industry IdPs
+
+Vendor columns as their documentation stood on 2026-11-22 (Keycloak 26.8).
+
+| Aspect | ESP User (this spec) | Keycloak | Okta | Auth0 | Amazon Cognito |
+|---|---|---|---|---|---|
+| Where admins live | Dedicated Cognito admin pool, separate from end users; no app DB record | `master` realm, separate from application realms | Same org as end users; admin rights are role assignments | Dashboard members are Auth0 accounts, separate from tenant users | No admin concept; pools are administered by IAM principals |
+| Privilege tiers | One tier: admin-pool membership is the whole privilege | Fine-grained `realm-management` roles + admin permissions | Standard roles (Super/Org/App Admin, …) + custom admin roles | Dashboard roles (Admin, Editor, Viewer, …) | IAM policies per API action |
+| Admin auth API | None; admin apps call the Cognito pool directly | Admin REST API | Management API | Management API v2 | AWS SDK `Admin*` operations |
+| User id | Set when the admin is created: a random UUID at deploy, a UUIDv5 of the email from the esp-morpheus CLI; stable | Random UUID, stable across email change | Random opaque id (`00u…`), stable | `<identity provider>\|<id>`, stable | `sub` in a Cognito-specific format (not guaranteed to be a UUID), stable |
+| Admin MFA | Whatever the admin pool enforces | Per-realm OTP / WebAuthn policy | Enforceable for the Admin Console | Dashboard MFA | Pool MFA (TOTP / SMS) |
+| Identity provisioning | A deploy writes the user id when it creates the admin; the esp-morpheus CLI sets it right after creating one | Created by admin or import | Created by admin, import or directory sync | Created by dashboard invite | `AdminCreateUser` (attributes set at create) |
+| Self-signup | Disabled; admins are provisioned | Off for `master` by default | Admins are assigned, never self-registered | Invite only | Configurable; off for admin pools by convention |
+| Issuers | Two: users carry the ESP User issuer, admins carry Cognito's | One per realm | One per authorization server | One per tenant | One per pool |
+
+**Edge cases:** an end-user token on an admin API is refused in all five, since every admin API requires admin credentials; ESP User's gateway authorizer answers `401`.
