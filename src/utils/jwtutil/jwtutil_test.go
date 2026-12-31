@@ -243,6 +243,22 @@ var _ = Describe("JWT forgery resistance (RFC 9700 / OWASP JWT)", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	DescribeTable("rejects a token our own key signed with an RSA algorithm other than RS256",
+		func(method *jwt.SigningMethodRSA) {
+			tok := jwt.NewWithClaims(method, jwt.MapClaims{
+				"iss": issuer, "sub": "u1", "exp": time.Now().Add(time.Hour).Unix(),
+			})
+			tok.Header["kid"] = kid
+			token, err := tok.SignedString(priv)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = jwtutil.VerifyOIDCToken(jwks, issuer, token)
+			Expect(err).To(HaveOccurred())
+		},
+		Entry("RS384", jwt.SigningMethodRS384),
+		Entry("RS512", jwt.SigningMethodRS512),
+	)
+
 	It("rejects a token whose kid is unknown to the JWKS", func() {
 		token, err := jwtutil.SignRS256(jwt.MapClaims{
 			"iss": issuer, "sub": "u1", "exp": time.Now().Add(time.Hour).Unix(),
