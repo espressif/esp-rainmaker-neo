@@ -282,7 +282,7 @@ var _ = Describe("Assume Role Main", func() {
 			Expect(err).To(BeNil())
 			Expect(group3).ToNot(BeNil())
 
-			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Test Sub Group")
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Test Sub Group", nil)
 			Expect(err).To(BeNil())
 			Expect(subGroup).ToNot(BeNil())
 
@@ -515,9 +515,9 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should return 403 when user has subgroup access but node belongs to a sibling subgroup", func() {
-			subA, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubA")
+			subA, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubA", nil)
 			Expect(err).To(BeNil())
-			subB, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubB")
+			subB, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubB", nil)
 			Expect(err).To(BeNil())
 
 			putNodeInGroup(ctx, testGroup.GroupID, nodeID, subB.SubGroupID)
@@ -535,7 +535,7 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should allow user access via a shared subgroup that the node belongs to", func() {
-			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Sub")
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Sub", nil)
 			Expect(err).To(BeNil())
 
 			putNodeInGroup(ctx, testGroup.GroupID, nodeID, subGroup.SubGroupID)
@@ -574,7 +574,7 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should refuse params to a member with only a shared subgroup", func() {
-			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Sub")
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Sub", nil)
 			Expect(err).To(BeNil())
 			putNodeInGroup(ctx, testGroup.GroupID, nodeID, subGroup.SubGroupID)
 			setRowTransport(ctx, testGroup.GroupID, nodeID, "sidewalk")
@@ -687,7 +687,7 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should scope the policy to one subgroup for a full-access member", func() {
-			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Sub")
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Sub", nil)
 			Expect(err).To(BeNil())
 
 			response := CallAssumeRoleHandlerWithGroup(ctx, testUser.GetID(), testGroup.GroupID, subGroup.SubGroupID)
@@ -702,9 +702,9 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should give a subentity member only its shared subgroups, not the group wildcards", func() {
-			subA, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubA")
+			subA, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubA", nil)
 			Expect(err).To(BeNil())
-			_, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubB")
+			_, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubB", nil)
 			Expect(err).To(BeNil())
 			shareSubGroupWithUser2(subA.SubGroupID)
 
@@ -723,7 +723,7 @@ var _ = Describe("Assume Role Main", func() {
 		It("should point a subentity member with too many shared subgroups at the per-subgroup route", func() {
 			var subGroupIDs []string
 			for i := 0; i < 12; i++ {
-				sub, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, fmt.Sprintf("Shared %d", i))
+				sub, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, fmt.Sprintf("Shared %d", i), nil)
 				Expect(err).To(BeNil())
 				shareSubGroupWithUser2(sub.SubGroupID)
 				subGroupIDs = append(subGroupIDs, sub.SubGroupID)
@@ -738,7 +738,7 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should let a subentity member scope down to its own shared subgroup", func() {
-			subA, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubA")
+			subA, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubA", nil)
 			Expect(err).To(BeNil())
 			shareSubGroupWithUser2(subA.SubGroupID)
 
@@ -754,9 +754,9 @@ var _ = Describe("Assume Role Main", func() {
 		})
 
 		It("should return forbidden when a subentity member asks for a sibling subgroup", func() {
-			subA, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubA")
+			subA, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubA", nil)
 			Expect(err).To(BeNil())
-			subB, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubB")
+			subB, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "SubB", nil)
 			Expect(err).To(BeNil())
 			shareSubGroupWithUser2(subA.SubGroupID)
 
@@ -800,7 +800,7 @@ var _ = Describe("Assume Role Main", func() {
 			Expect(err).To(BeNil())
 			Expect(adminGroup).ToNot(BeNil())
 
-			adminSubgroup, err = group.CreateSubGroup(adminContext, adminGroup.GroupID, "Admin Test SubGroup")
+			adminSubgroup, err = group.CreateSubGroup(adminContext, adminGroup.GroupID, "Admin Test SubGroup", nil)
 			Expect(err).To(BeNil())
 			Expect(adminSubgroup).ToNot(BeNil())
 		})
@@ -921,7 +921,7 @@ var _ = Describe("Assume Role Main", func() {
 
 		It("should stay within the STS limit at the supported shared subgroup count", func() {
 			for i := 0; i < supportedSharedSubgroupsPerSession; i++ {
-				subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, fmt.Sprintf("Budget Sub Group %d", i))
+				subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, fmt.Sprintf("Budget Sub Group %d", i), nil)
 				Expect(err).To(BeNil())
 				_, err = group.ShareSubGroupWithTarget(rmng_context, testGroup.GroupID, subGroup.SubGroupID, group.ShareTarget{UserID: testUser2.GetID()}, auth.UserInfo{})
 				Expect(err).To(BeNil())

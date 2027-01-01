@@ -8,6 +8,7 @@ from app_common import CommonResources
 from src.rmneo.handlers.user.assume_role.stack import AssumeRoleAPI
 from src.rmneo.handlers.user.user_client.stack import RegisterClient
 from src.rmneo.handlers.user.user_creds.stack import UserCredsAPI
+from src.rmneo.handlers.user.user_custom_data.stack import UserCustomDataAPI
 
 
 class UserCore(Construct):
@@ -20,3 +21,4 @@ class UserCore(Construct):
         AssumeRoleAPI(self, "AssumeRoleAPI", common_resources)
         RegisterClient(self, "RegisterClientAPI", common_resources)
         UserCredsAPI(self, "UserCredsAPI", common_resources)
+        UserCustomDataAPI(self, "UserCustomDataAPI", common_resources)

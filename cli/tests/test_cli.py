@@ -27,6 +27,7 @@ from esp_morpheus.cli import output, shell
 from esp_morpheus.cli.context import Session, pass_device
 from esp_morpheus.cli.main import admin, cli, device, user
 from esp_morpheus.outputs import OutputsError
+from esp_morpheus.sdk.user import User as SdkUser
 
 
 @pytest.fixture
@@ -75,6 +76,9 @@ def isolated_config(tmp_path, monkeypatch):
     ['user', 'someone', 'api', '--help'],
     ['user', 'someone', 'group', '--help'],
     ['user', 'someone', 'group', 'subgroup', '--help'],
+    ['user', 'someone', 'group', 'custom-data', '--help'],
+    ['user', 'someone', 'group', 'subgroup', 'custom-data', '--help'],
+    ['user', 'someone', 'custom-data', '--help'],
     ['user', 'someone', 'group', 'users', '--help'],
     ['user', 'someone', 'matter', '--help'],
     ['user', 'someone', 'node', '--help'],
@@ -4502,3 +4506,82 @@ def test_providers_update_refuses_a_redirect_param_with_a_clear_of_the_url_befor
                            '--clear', 'end-session-url')
     assert result.exit_code == output.EXIT_USAGE
     _assert_untouched(providers_cli)
+
+
+@pytest.fixture
+def custom_data_user(monkeypatch):
+    """A signed-in user whose API calls are recorded as (method, path, body, params) and answered from replies."""
+    calls, replies = [], {}
+
+    def make_api_request(method, path, data=None, params=None, **kwargs):
+        calls.append((method, path, json.loads(data) if data else None, params))
+        return replies[(method, path)]
+    user = SdkUser.__new__(SdkUser)
+    user.make_api_request = make_api_request
+    monkeypatch.setattr(Session, 'authenticated_user', lambda self, on_failure='raise': user)
+    return calls, replies
+
+
+def test_custom_data_update_sends_the_example_file_wrapped_on_the_subgroup_route(run, custom_data_user):
+    calls, replies = custom_data_user
+    path = '/v1/groups/g1/subgroups/k3x/custom-data'
+    replies[('PATCH', path)] = _Response(200, {'theme': {'v': {'mode': 'dark'}}})
+    example = Path(__file__).parents[1] / 'src/esp_morpheus/data/examples/custom_data.example.json'
+
+    result = run('user', 'someone', 'group', 'subgroup', 'custom-data', 'update', 'g1', 'k3x', '--file', str(example))
+
+    assert result.exit_code == 0, result.output
+    assert calls == [('PATCH', path, {'custom_data': json.loads(example.read_text())}, None)]
+
+
+def test_custom_data_get_narrows_to_keys_and_a_refusal_names_the_api_message(run, custom_data_user):
+    calls, replies = custom_data_user
+    replies[('GET', '/v1/groups/g1/custom-data')] = _Response(404, {'message': 'Group not found or not accessible'})
+
+    result = run('user', 'someone', 'group', 'custom-data', 'get', 'g1', '--keys', 'theme,lang')
+
+    assert result.exit_code != 0
+    assert 'Group not found or not accessible' in result.output
+    assert calls == [('GET', '/v1/groups/g1/custom-data', None, {'keys': 'theme,lang'})]
+
+
+def test_custom_data_clear_expects_204(run, custom_data_user):
+    _, replies = custom_data_user
+    replies[('DELETE', '/v1/groups/g1/custom-data')] = _Response(204, {})
+
+    result = run('user', 'someone', 'group', 'custom-data', 'clear', 'g1')
+
+    assert result.exit_code == 0, result.output
+    assert 'Cleared custom data of group g1' in result.output
+
+
+def test_user_custom_data_update_sends_the_example_file_wrapped(run, custom_data_user):
+    calls, replies = custom_data_user
+    replies[('PATCH', '/v1/user/custom-data')] = _Response(200, {'last_home': {'v': 'group-1'}})
+    example = Path(__file__).parents[1] / 'src/esp_morpheus/data/examples/user_custom_data.example.json'
+
+    result = run('user', 'someone', 'custom-data', 'update', '--file', str(example))
+
+    assert result.exit_code == 0, result.output
+    assert calls == [('PATCH', '/v1/user/custom-data', {'custom_data': json.loads(example.read_text())}, None)]
+
+
+def test_user_custom_data_get_narrows_to_keys_and_a_refusal_names_the_api_message(run, custom_data_user):
+    calls, replies = custom_data_user
+    replies[('GET', '/v1/user/custom-data')] = _Response(403, {'message': 'Only a signed-in user has user custom data'})
+
+    result = run('user', 'someone', 'custom-data', 'get', '--keys', 'units')
+
+    assert result.exit_code != 0
+    assert 'Only a signed-in user has user custom data' in result.output
+    assert calls == [('GET', '/v1/user/custom-data', None, {'keys': 'units'})]
+
+
+def test_user_custom_data_clear_expects_204(run, custom_data_user):
+    _, replies = custom_data_user
+    replies[('DELETE', '/v1/user/custom-data')] = _Response(204, {})
+
+    result = run('user', 'someone', 'custom-data', 'clear')
+
+    assert result.exit_code == 0, result.output
+    assert "Cleared the user's custom data" in result.output

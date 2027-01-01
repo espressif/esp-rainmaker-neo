@@ -5,6 +5,8 @@
 package jsonutil
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -158,4 +160,45 @@ var _ = Describe("jsonutils", func() {
 			}))
 		})
 	})
+
+	Describe("MergePatch", func() {
+		DescribeTable("merges per RFC 7396",
+			func(target, patch, want string) {
+				Expect(MergePatch(json.RawMessage(target), json.RawMessage(patch))).To(MatchJSON(want))
+			},
+			Entry("merges objects field by field", `{"a": 1, "b": {"c": 2, "d": 3}}`, `{"b": {"c": 9}}`, `{"a": 1, "b": {"c": 9, "d": 3}}`),
+			Entry("removes a field set to null", `{"a": 1, "b": 2}`, `{"b": null}`, `{"a": 1}`),
+			Entry("replaces an array whole", `{"l": [1, 2]}`, `{"l": [3]}`, `{"l": [3]}`),
+			Entry("replaces an object with a scalar", `{"a": {"b": 1}}`, `5`, `5`),
+			Entry("drops nulls inside a field that was missing", `{}`, `{"e": {"f": null}}`, `{"e": {}}`),
+			Entry("treats a scalar target as an empty object", `7`, `{"a": 1}`, `{"a": 1}`),
+		)
+	})
+
+	Describe("DecodeStrict", func() {
+		type target struct {
+			A int `json:"a"`
+		}
+		It("decodes the fields target has", func() {
+			var got target
+			Expect(DecodeStrict([]byte(`{"a": 1}`), &got)).To(Succeed())
+			Expect(got).To(Equal(target{A: 1}))
+		})
+		It("refuses a field target has no place for", func() {
+			var got target
+			Expect(DecodeStrict([]byte(`{"a": 1, "x": 2}`), &got)).To(MatchError(ContainSubstring(`unknown field "x"`)))
+		})
+	})
+
+	DescribeTable("MeasureNestingDepth",
+		func(raw string, want int) {
+			Expect(MeasureNestingDepth([]byte(raw))).To(Equal(want))
+		},
+		Entry("a scalar", `5`, 0),
+		Entry("brackets inside a string", `"[{x}]"`, 0),
+		Entry("an escaped quote does not end the string", `"a\"[["`, 0),
+		Entry("an object holding an array", `{"a": [1]}`, 2),
+		Entry("siblings count once", `[[1], [2], {"b": {}}]`, 3),
+		Entry("a deep nesting", strings.Repeat("[", 10000)+strings.Repeat("]", 10000), 10000),
+	)
 })

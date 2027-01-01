@@ -535,9 +535,9 @@ var _ = Describe("Publish Input Event Handler", func() {
 
 	It("should handle getGroupInfo for a thing in one or more sub-groups", func() {
 		rmngContext := rmngctx.NewRmngContext(testUser)
-		subGroup1, err := group.CreateSubGroup(rmngContext, groupID, "Test Sub-Group 1")
+		subGroup1, err := group.CreateSubGroup(rmngContext, groupID, "Test Sub-Group 1", nil)
 		Expect(err).To(BeNil())
-		subGroup2, err := group.CreateSubGroup(rmngContext, groupID, "Test Sub-Group 2")
+		subGroup2, err := group.CreateSubGroup(rmngContext, groupID, "Test Sub-Group 2", nil)
 		Expect(err).To(BeNil())
 
 		_, err = group.UpdateNodeAndSubgroup(rmngContext, groupID, thingName, subGroup1.SubGroupID, group_node_db.SubGroupOperationTypeAdd)

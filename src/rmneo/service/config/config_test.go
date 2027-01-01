@@ -277,7 +277,7 @@ var _ = Describe("ConfigService", func() {
 			groupID := createdGroup.GroupID
 
 			// Create a subgroup
-			createdSubgroup, err := group.CreateSubGroup(ownerCtx, groupID, "Test Subgroup")
+			createdSubgroup, err := group.CreateSubGroup(ownerCtx, groupID, "Test Subgroup", nil)
 			Expect(err).To(BeNil())
 			Expect(createdSubgroup).ToNot(BeNil())
 			subgroupID := createdSubgroup.SubGroupID

@@ -16,6 +16,7 @@ import (
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/assoc_request_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/automation_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/claimant_quota_db"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/custom_data_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/node_details_db"
@@ -135,6 +136,7 @@ func TestSetup() {
 	dynamoDBMock.AddTable(user_integration_db.UserEndpointsTable, "user_id", "integration_endpoint")
 	dynamoDBMock.AddTable(nodes_online_db.NodesOnlineTable, "clientId", "")
 	dynamoDBMock.AddTable(automation_db.AutomationsTable, "group_id", "automation_id")
+	dynamoDBMock.AddTable(custom_data_db.CustomDataTable, "entity_id", "sub_entity_id")
 	dynamoDBMock.AddTable(user_integration_db.UserDetailsTable, "user_id", "")
 	dynamoDBMock.AddSecondaryIndex(user_integration_db.UserDetailsByEmailIndex, user_integration_db.UserDetailsTable, "email", "")
 	dynamoDBMock.AddSecondaryIndex("espuser-user-details-by-phone", user_integration_db.UserDetailsTable, "phone", "")

@@ -92,7 +92,6 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 
 ## Code Structure
 - Prefer early returns over nested if-else
-- A function with more than four parameters takes a struct instead.
 - In an options struct (such as `parallel.ParallelOptions`), each field's comment states its default.
 - Define a struct with `json` tags for JSON you read or write; no `map[string]any` or `map[string]interface{}`. Exception: a payload whose keys are not known in advance, such as node params.
 - Keep code flat and readable
@@ -128,8 +127,9 @@ Any other package under `src/<module>/` is a service package. `src/esp-cloud-com
 - Single item: if the item doesn't exist, return an error.
 - Multiple items: if there are no items, return an empty list instead of an error.
 - Always create separate DB structs for each table, with a `dynamodbav:""` tag on each field.
+- Join the parts of a composite partition or sort key with `#`, most general part first, in one helper per key. Only the last part may contain a `#`. 
 - The DB package owns the stored shape: it normalises what it reads and writes and refuses a corrupt item, so no caller repeats the check.
-- Update only the attributes or map keys a request names (`SET custom_data.#key`), never rewrite the whole item, so concurrent edits to other keys survive without a version check.
+- Update only the attributes or map keys a request names (`SET custom_data.#key`), never rewrite the whole item. When the write depends on what the request read (a permission or size check), lock on that attribute (`WriteOpts.Lock`) and retry once on a fresh read, so the write never lands on a stale check.
 - Prefer ordered single-item writes over a transaction; use a transaction only when a half-done write would be visible and harmful, and say why in a comment.
 - All DynamoDB access goes through `dynamodbutil.Table[T]`, never the raw client. Call `attributevalue` directly only for what a table does not handle, such as a single attribute value or a stream record.
 - Do not read an item you already hold or are about to write. Pass the item down to the function that needs it, and use the item `Table.Update` returns instead of a `Get` after the write. This holds across a Lambda invoke too: put the item in the event.

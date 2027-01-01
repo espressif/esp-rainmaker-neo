@@ -1348,6 +1348,19 @@ class User:
             return None
         return response.json()
 
+    def get_custom_data(self, keys=None):
+        """The raw response to reading this user's own custom data, narrowed to keys when given."""
+        params = {"keys": ",".join(keys)} if keys else None
+        return self.make_api_request('GET', '/v1/user/custom-data', params=params)
+
+    def patch_custom_data(self, custom_data):
+        """The raw response to writing the named keys of this user's own custom data: a None value deletes its key."""
+        return self.make_api_request('PATCH', '/v1/user/custom-data', data=json.dumps({"custom_data": custom_data}))
+
+    def clear_custom_data(self):
+        """The raw response to clearing every key of this user's own custom data but the product's `_` keys."""
+        return self.make_api_request('DELETE', '/v1/user/custom-data')
+
     def mqtt_disconnect_and_wait(self):
         self.mqtt_disconnect()
         if self.disconnect_future:

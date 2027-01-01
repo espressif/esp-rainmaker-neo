@@ -7,7 +7,7 @@
 import click
 
 from . import output
-from .context import pass_unverified_user, pass_user
+from .context import pass_unverified_user, pass_user, split_csv
 
 
 @click.command()
@@ -188,4 +188,45 @@ def upload_file(user, file_type, file_path):
     output.emit_kv('Uploaded', {'local file': file_path, 'S3 location': result})
 
 
-COMMANDS = [auth, connect, subscribe, publish, read_shadow, get_shadow, api, upload_file]
+@click.group('custom-data')
+def custom_data():
+    """Read and write this user's own custom data."""
+
+
+@custom_data.command('get')
+@click.option('--keys', callback=split_csv, help='Only these comma-separated keys.')
+@pass_user
+def custom_data_get(user, keys):
+    """Show this user's own custom data."""
+    response = user.get_custom_data(keys)
+    if response.status_code != 200:
+        output.fail_response("read the user's custom data", response)
+    output.emit_json(response.json())
+
+
+@custom_data.command('update')
+@click.argument('data', nargs=-1)
+@click.option('--file', 'file_path', type=click.Path(exists=True, dir_okay=False),
+              help='Read the custom data patch from a file; data/examples/user_custom_data.example.json in this package shows the format.')
+@pass_user
+def custom_data_update(user, data, file_path):
+    """Write the keys DATA names, a JSON object of keys: {"last_home": {"v": "g1"}, "old": null}."""
+    patch = output.parse_custom_data_patch(data, file_path)
+    response = user.patch_custom_data(patch)
+    if response.status_code != 200:
+        output.fail_response("write the user's custom data", response)
+    output.ok(f"Wrote {len(patch)} key(s) on the user's custom data")
+    output.emit_json(response.json())
+
+
+@custom_data.command('clear')
+@pass_user
+def custom_data_clear(user):
+    """Remove every key of this user's own custom data but the product's `_` keys."""
+    response = user.clear_custom_data()
+    if response.status_code != 204:
+        output.fail_response("clear the user's custom data", response)
+    output.ok("Cleared the user's custom data")
+
+
+COMMANDS = [auth, connect, subscribe, publish, read_shadow, get_shadow, api, upload_file, custom_data]

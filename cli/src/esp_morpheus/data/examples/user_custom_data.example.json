@@ -1,0 +1,6 @@
+{
+  "last_home": {"v": "group-1"},
+  "units": {"v": {"temperature": "C", "wind": "kmh"}},
+  "recent_scenes": {"v": ["movie", "dinner"], "op": "replace"},
+  "old_key": null
+}

@@ -19,6 +19,7 @@ Format: `type(scope): description`
 - `test`: Adding tests
 - `chore`: Maintenance tasks
 - Each commit on main builds and passes the unit tests on its own. Commits on a branch need not, as long as they are squashed before or at merge.
+- Once an MR has reviewers, commits that address review comments stay as separate commits on top of the feature commits; do not fold them in until the author asks.
 - Don't break lines in the commit message. You can logically break into list/paragraph breaks if needed.
 
 ## Versioning

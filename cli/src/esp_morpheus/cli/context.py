@@ -451,3 +451,10 @@ def pass_unverified_user(f):
 def pass_device(f):
     """Give a subcommand the Device its `esp-morpheus device <node>` group resolved."""
     return _pass_ready(f, lambda session: session.device, DEVICE_REMEDY)
+
+
+def split_csv(ctx, param, value):
+    """A comma-separated option value as a list, ignoring empty entries."""
+    if not value:
+        return []
+    return [item.strip() for item in value.split(',') if item.strip()]

@@ -38,11 +38,11 @@ var _ = Describe("Subgroup access conditions", func() {
 		Expect(err).To(BeNil())
 		parentID = parentGroup.GroupID
 
-		sharedSubGroup, err := group.CreateSubGroup(ownerCtx, parentID, "Shared Subgroup")
+		sharedSubGroup, err := group.CreateSubGroup(ownerCtx, parentID, "Shared Subgroup", nil)
 		Expect(err).To(BeNil())
 		sharedSub = sharedSubGroup.SubGroupID
 
-		otherSubGroup, err := group.CreateSubGroup(ownerCtx, parentID, "Other Subgroup")
+		otherSubGroup, err := group.CreateSubGroup(ownerCtx, parentID, "Other Subgroup", nil)
 		Expect(err).To(BeNil())
 		otherSub = otherSubGroup.SubGroupID
 

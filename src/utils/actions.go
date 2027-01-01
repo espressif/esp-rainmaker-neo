@@ -45,6 +45,13 @@ const (
 	GroupDeleteAutomation GroupActions = "group:deleteautomation"
 	// Write a plugin node's config or reported params, which the plugin decodes and the group reads unchecked
 	GroupWriteNodeConfigParams GroupActions = "group:writenodeconfigparams"
+	// Read or write custom data on the group itself, or on a subgroup; a subgroup also needs the caller's subgroup scope
+	GroupGetGroupCustomData       GroupActions = "group:getgroupcustomdata"
+	GroupUpdateGroupCustomData    GroupActions = "group:updategroupcustomdata"
+	GroupGetSubGroupCustomData    GroupActions = "group:getsubgroupcustomdata"
+	GroupUpdateSubGroupCustomData GroupActions = "group:updatesubgroupcustomdata"
+	// Read and write every custom-data key whatever its perms say, change a key's perms and clear the map
+	GroupManageCustomData GroupActions = "group:managecustomdata"
 )
 
 func (g GroupActions) String() string {
@@ -66,10 +73,10 @@ func GetGroupPermissions(accessType GroupAccessType) []string {
 	case GroupPrimaryAccess:
 		return []string{GroupAll.String()}
 	case GroupSecondaryAccess:
-		// Primary minus group:editnodes, group:delete, group:share, group:updatecapabilities, group:listusers and group:writenodeconfigparams
-		return []string{GroupCreateSubGroup.String(), GroupGet.String(), GroupListSubEntities.String(), GroupUpdate.String(), GroupUpdateSubGroup.String(), GroupGetAutomation.String(), GroupEditAutomation.String(), GroupDeleteAutomation.String(), GroupDeleteSubGroup.String(), GroupListPrimaryUsers.String()}
+		// Primary minus group:editnodes, group:delete, group:share, group:updatecapabilities, group:listusers, group:writenodeconfigparams and group:managecustomdata
+		return []string{GroupCreateSubGroup.String(), GroupGet.String(), GroupListSubEntities.String(), GroupUpdate.String(), GroupUpdateSubGroup.String(), GroupGetAutomation.String(), GroupEditAutomation.String(), GroupDeleteAutomation.String(), GroupDeleteSubGroup.String(), GroupListPrimaryUsers.String(), GroupGetGroupCustomData.String(), GroupUpdateGroupCustomData.String(), GroupGetSubGroupCustomData.String(), GroupUpdateSubGroupCustomData.String()}
 	case GroupSubEntityAccess:
-		return []string{GroupListSubEntities.String(), GroupUpdateSubGroup.String(), GroupListPrimaryUsers.String()}
+		return []string{GroupListSubEntities.String(), GroupUpdateSubGroup.String(), GroupListPrimaryUsers.String(), GroupGetSubGroupCustomData.String(), GroupUpdateSubGroupCustomData.String()}
 	case GroupDeviceAccess:
 		// Group read only. GroupGet gates reading the group itself, GroupListSubEntities gates reaching its nodes. Deliberately no update/share/delete and no automation actions.
 		return []string{GroupGet.String(), GroupListSubEntities.String()}

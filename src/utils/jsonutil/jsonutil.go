@@ -3,11 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package jsonutils converts between a dotted key path ("Light.Power")
-// and its nested map form ({"Light":{"Power":<value>}}).
+// and its nested map form ({"Light":{"Power":<value>}}), merges JSON documents per RFC 7396, decodes JSON that may not carry unknown fields, and measures nesting depth.
 // Maps are built directly, not via JSON text, so values keep their exact Go type.
 package jsonutil
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -67,4 +69,84 @@ func flatten(prefix string, value interface{}, out map[string]interface{}) {
 		}
 		flatten(key, v, out)
 	}
+}
+
+// MergePatch applies patch per RFC 7396: {"a":1,"b":2} + {"b":null,"c":3} -> {"a":1,"c":3}.
+func MergePatch(target, patch json.RawMessage) json.RawMessage {
+	if !isObject(patch) {
+		return patch
+	}
+	var targetFields map[string]any
+	if isObject(target) {
+		targetFields = decodeObject(target)
+	}
+	merged, err := json.Marshal(mergeFields(targetFields, decodeObject(patch)))
+	if err != nil {
+		return patch
+	}
+	return merged
+}
+
+// mergeFields: target may be nil.
+func mergeFields(target, patch map[string]any) map[string]any {
+	if target == nil {
+		target = map[string]any{}
+	}
+	for field, value := range patch {
+		patchChild, isChildObject := value.(map[string]any)
+		switch {
+		case value == nil:
+			delete(target, field)
+		case isChildObject:
+			targetChild, _ := target[field].(map[string]any)
+			target[field] = mergeFields(targetChild, patchChild)
+		default:
+			target[field] = value
+		}
+	}
+	return target
+}
+
+// isObject reports whether raw is valid JSON holding one object: `{"a":1}` -> true, `{"a":` or `[1]` -> false.
+func isObject(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
+}
+
+// decodeObject decodes raw, already checked with isObject, keeping numbers exact (UseNumber).
+func decodeObject(raw json.RawMessage) map[string]any {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var fields map[string]any
+	_ = decoder.Decode(&fields)
+	return fields
+}
+
+// DecodeStrict refuses a field target has no place for: {"a": 1, "x": 2} into struct{A int} is an error.
+func DecodeStrict(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(target)
+}
+
+// MeasureNestingDepth counts without decoding, skipping brackets inside strings: `{"a": [1]}` -> 2, `"[x]"` -> 0.
+func MeasureNestingDepth(raw []byte) int {
+	depth, deepest, inString, escaped := 0, 0, false, false
+	for _, char := range raw {
+		switch {
+		case escaped:
+			escaped = false
+		case inString && char == '\\':
+			escaped = true
+		case char == '"':
+			inString = !inString
+		case inString:
+		case char == '{' || char == '[':
+			depth++
+			deepest = max(deepest, depth)
+		case char == '}' || char == ']':
+			depth--
+		}
+	}
+	return deepest
 }

@@ -37,6 +37,7 @@ erDiagram
     Sidewalk["Sidewalk"]
     MatterFabric["Matter Fabric"]
     GroupCapability["Group Capability"]
+    CustomData["Custom Data"]
     IoTEventMode["IoT Event Mode"]
     NOC["NOC"]
     Admin["Admin"]
@@ -89,6 +90,9 @@ erDiagram
     Sidewalk ||--o{ Trigger : "has the Cloud evaluate, on each message from the node"
     Sidewalk ||--o{ Timeseries : "has the Cloud record, on each message from the node"
     Group ||--o{ GroupCapability : has
+    Group ||--o| CustomData : has
+    Subgroup ||--o| CustomData : has
+    User ||--o| CustomData : "has its own"
     GroupCapability ||--o| MatterFabric : "matter makes the Group a"
     MatterFabric ||--o{ NOC : issues
     Node ||--o| NOC : "on the fabric, holds"
@@ -124,7 +128,7 @@ erDiagram
     classDef node fill:#ebfbee,stroke:#2f9e44,color:#14532d
     classDef conn fill:#fff9db,stroke:#e67700,color:#663c00
     classDef admin fill:#f3f0ff,stroke:#7048e8,color:#3b2a80
-    class User,Group,Subgroup,Automation,AppEndpoint,VoiceAssistantEndpoint,Session,ConnectedApp,GroupCapability user
+    class User,Group,Subgroup,Automation,AppEndpoint,VoiceAssistantEndpoint,Session,ConnectedApp,GroupCapability,CustomData user
     class Node,Device,Service,Parameter,Property,Timeseries,Configuration,X509Certificate,Schedule,Trigger,NodeTag,NodeConnection,IndexedParams node
     class Bridge,ChildNode,Controller,Sidewalk,MatterFabric,NOC conn
     class Admin,RegistrationJob,UpdateJob,OTAImage,OTAJob,AdminGroup,AdminParentGroup,Integration,IdentityProvider,OAuthClient,File,FileTemplate,IoTEventMode admin

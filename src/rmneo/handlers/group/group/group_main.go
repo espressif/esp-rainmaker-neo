@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	_ "github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport/all"
 
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/node/transport"
 
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/customdata"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/sharing_request_db"
@@ -31,8 +33,9 @@ import (
 )
 
 type CreateGroupRequest struct {
-	GroupName    string   `json:"group_name"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	GroupName    string                     `json:"group_name"`
+	Capabilities []string                   `json:"capabilities,omitempty"`
+	CustomData   customdata.CustomDataPatch `json:"custom_data,omitempty"`
 }
 
 type CreateGroupResponse struct {
@@ -52,12 +55,14 @@ type GroupInfo struct {
 	NodeDetails map[string]NodeTransportInfo `json:"node_details,omitempty"`
 	Subgroups   []SubGroupInfo               `json:"subgroups,omitempty"`
 	Matter      map[string]interface{}       `json:"matter,omitempty"`
+	CustomData  customdata.EntityCustomData  `json:"custom_data,omitempty"`
 }
 
 type SubGroupInfo struct {
-	SubgroupID   string   `json:"subgroup_id"`
-	SubgroupName string   `json:"subgroup_name"`
-	NodeIDs      []string `json:"node_ids,omitempty"`
+	SubgroupID   string                      `json:"subgroup_id"`
+	SubgroupName string                      `json:"subgroup_name"`
+	NodeIDs      []string                    `json:"node_ids,omitempty"`
+	CustomData   customdata.EntityCustomData `json:"custom_data,omitempty"`
 }
 
 type NodeTransportInfo struct {
@@ -72,7 +77,8 @@ type NodeTransportInfo struct {
 }
 
 type CreateSubgroupRequest struct {
-	SubgroupName string `json:"subgroup_name"`
+	SubgroupName string                     `json:"subgroup_name"`
+	CustomData   customdata.CustomDataPatch `json:"custom_data,omitempty"`
 }
 
 type CreateSubgroupResponse struct {
@@ -409,16 +415,14 @@ func handleCreateGroup(context context.Context, request events.APIGatewayProxyRe
 	}
 
 	// Build options from request
-	var opts *group.CreateGroupOptions
-	if len(req.Capabilities) > 0 {
-		opts = &group.CreateGroupOptions{
-			Capabilities: req.Capabilities,
-		}
-	}
+	opts := &group.CreateGroupOptions{Capabilities: req.Capabilities, CustomData: req.CustomData}
 
 	createdGroup, err := group.CreateGroupForUserWithOptions(ctx, req.GroupName, opts)
 	if err != nil {
 		rlog.Error(ctx).Err(err).Send()
+		if errors.Is(err, group.ErrInvalidInitialCustomData) || errors.Is(err, group.ErrCustomDataNotSaved) {
+			return utils.APIErrorRespJSON(err), nil
+		}
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to create group")), nil
 	}
 
@@ -436,10 +440,12 @@ func handleCreateSubgroup(context context.Context, request events.APIGatewayProx
 		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Invalid request body")), nil
 	}
 
-	// Create the subgroup
-	createdSubgroup, err := group.CreateSubGroup(ctx, groupID, req.SubgroupName)
+	createdSubgroup, err := group.CreateSubGroup(ctx, groupID, req.SubgroupName, req.CustomData)
 	if err != nil {
 		rlog.Error(ctx).Err(err).Send()
+		if errors.Is(err, group.ErrInvalidInitialCustomData) || errors.Is(err, group.ErrCustomDataNotSaved) {
+			return utils.APIErrorRespJSON(err), nil
+		}
 		return utils.APIGwRespJSON(http.StatusInternalServerError, utils.NewAPIStatus("Failed to create subgroup")), nil
 	}
 
@@ -461,6 +467,12 @@ func handleListGroups(context context.Context, request events.APIGatewayProxyReq
 
 	roles := group.RolesOfNodes(ctx, groups...)
 
+	if includesCustomData(request) {
+		if err := group.LoadCustomData(ctx, groups); err != nil {
+			rlog.Error(ctx).Err(err).Send()
+			return utils.APIErrorRespJSON(err), nil
+		}
+	}
 	groupInfos := make([]GroupInfo, 0, len(groups))
 	for _, grp := range groups {
 		groupInfo, err := convertToGroupInfo(ctx, &grp, roles)
@@ -504,6 +516,12 @@ func handleGetGroup(context context.Context, request events.APIGatewayProxyReque
 		return utils.APIGwRespJSON(http.StatusNotFound, utils.NewAPIStatus("Group not found")), nil
 	}
 
+	if includesCustomData(request) {
+		if err := group.LoadCustomData(ctx, groups); err != nil {
+			rlog.Error(ctx).Err(err).Send()
+			return utils.APIErrorRespJSON(err), nil
+		}
+	}
 	roles := group.RolesOfNodes(ctx, groups[0])
 	groupInfo, err := convertToGroupInfo(ctx, &groups[0], roles)
 	if err != nil {
@@ -514,6 +532,11 @@ func handleGetGroup(context context.Context, request events.APIGatewayProxyReque
 	return utils.APIGwRespJSON(http.StatusOK, groupInfo), nil
 }
 
+// Custom data is opt-in: each group and subgroup may carry 64 KB, which can cross the Lambda response limit.
+func includesCustomData(request events.APIGatewayProxyRequest) bool {
+	return slices.Contains(rmngrequest.ParseQueryList(request.QueryStringParameters, "include"), "custom_data")
+}
+
 func convertToGroupInfo(ctx *rmngctx.RmngContext, grp *group.Group, roles map[string][]string) (GroupInfo, error) {
 	subgroupInfos := make([]SubGroupInfo, 0, len(grp.SubGroups))
 	for _, subgroup := range grp.SubGroups {
@@ -521,6 +544,7 @@ func convertToGroupInfo(ctx *rmngctx.RmngContext, grp *group.Group, roles map[st
 			SubgroupID:   subgroup.SubGroupID,
 			SubgroupName: subgroup.SubGroupName,
 			NodeIDs:      group_node_db.GetNodeIDs(subgroup.NodeGroupEntries),
+			CustomData:   subgroup.CustomData,
 		})
 	}
 
@@ -536,6 +560,7 @@ func convertToGroupInfo(ctx *rmngctx.RmngContext, grp *group.Group, roles map[st
 		NodeIDs:     group_node_db.GetNodeIDs(grp.NodeGroupEntries),
 		NodeDetails: make(map[string]NodeTransportInfo),
 		Subgroups:   subgroupInfos,
+		CustomData:  grp.CustomData,
 	}
 
 	for nodeID, groupNode := range grp.NodeGroupEntries {
@@ -645,6 +670,56 @@ func handlePatchSubGroup(context context.Context, request events.APIGatewayProxy
 	}
 
 	return utils.APIGwRespJSON(http.StatusOK, utils.NewAPIStatus("success")), nil
+}
+
+// subGroupId is empty on the group route.
+func handleGetCustomData(context context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+	ctx := principal.FromAPIRequest(context, request)
+	if ctx == nil {
+		return utils.APIGwRespJSON(http.StatusUnauthorized, utils.NewAPIStatus("Unauthorized")), nil
+	}
+	data, err := group.GetCustomData(ctx, request.PathParameters["groupId"], request.PathParameters["subGroupId"], rmngrequest.ParseQueryList(request.QueryStringParameters, "keys"))
+	if err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIErrorRespJSON(err), nil
+	}
+	return utils.APIGwRespJSON(http.StatusOK, data), nil
+}
+
+type customDataRequest struct {
+	CustomData customdata.CustomDataPatch `json:"custom_data"`
+}
+
+func handlePatchCustomData(context context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+	ctx := principal.FromAPIRequest(context, request)
+	if ctx == nil {
+		return utils.APIGwRespJSON(http.StatusUnauthorized, utils.NewAPIStatus("Unauthorized")), nil
+	}
+	if err := customdata.CheckRequestBodySize(request.Body); err != nil {
+		return utils.APIErrorRespJSON(err), nil
+	}
+	var req customDataRequest
+	if err := rmngrequest.ExtractRequestStruct(request, &req); err != nil {
+		return utils.APIGwRespJSON(http.StatusBadRequest, utils.NewAPIStatus("Invalid request body")), nil
+	}
+	data, err := group.UpdateCustomData(ctx, request.PathParameters["groupId"], request.PathParameters["subGroupId"], req.CustomData)
+	if err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIErrorRespJSON(err), nil
+	}
+	return utils.APIGwRespJSON(http.StatusOK, data), nil
+}
+
+func handleDeleteCustomData(context context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+	ctx := principal.FromAPIRequest(context, request)
+	if ctx == nil {
+		return utils.APIGwRespJSON(http.StatusUnauthorized, utils.NewAPIStatus("Unauthorized")), nil
+	}
+	if err := group.ClearCustomData(ctx, request.PathParameters["groupId"], request.PathParameters["subGroupId"]); err != nil {
+		rlog.Error(ctx).Err(err).Send()
+		return utils.APIErrorRespJSON(err), nil
+	}
+	return utils.APIGwRespNoContent(), nil
 }
 
 func handleDeleteGroup(context context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
@@ -1067,6 +1142,17 @@ func handleRequest(ctx context.Context, request events.APIGatewayProxyRequest) (
 			return handlePatchSubGroup(ctx, request)
 		case "DELETE":
 			return handleDeleteSubgroup(ctx, request)
+		}
+
+	case "/v1/groups/{groupId}/custom-data",
+		"/v1/groups/{groupId}/subgroups/{subGroupId}/custom-data":
+		switch request.HTTPMethod {
+		case "GET":
+			return handleGetCustomData(ctx, request)
+		case "PATCH":
+			return handlePatchCustomData(ctx, request)
+		case "DELETE":
+			return handleDeleteCustomData(ctx, request)
 		}
 
 	case "/v1/groups/{groupId}/subgroups/{subGroupId}/users":

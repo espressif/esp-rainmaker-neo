@@ -1691,7 +1691,7 @@ var _ = Describe("Matter Attestation Verification", func() {
 		// fully valid Matter payload and varies only the caller's standing in the group.
 		Context("device NOC permission", func() {
 			joinAsSubgroupMember := func(memberID string) {
-				subGroup, err := group.CreateSubGroup(rmng_context, matterGroupID, "Kitchen")
+				subGroup, err := group.CreateSubGroup(rmng_context, matterGroupID, "Kitchen", nil)
 				Expect(err).To(BeNil())
 				_, err = group.ShareSubGroupWithTarget(rmng_context, matterGroupID, subGroup.SubGroupID, group.ShareTarget{UserID: memberID}, auth.UserInfo{})
 				Expect(err).To(BeNil())

@@ -53,6 +53,10 @@ class GroupAPI(Construct):
             ]
         ))
         group_lambda_role.add_to_policy(iam.PolicyStatement(
+            actions=["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:BatchWriteItem"],
+            resources=[get_table_arn(TABLE_NAMES['CUSTOM_DATA'], region)],
+        ))
+        group_lambda_role.add_to_policy(iam.PolicyStatement(
             actions=["iot:Publish"],
             resources=[get_topic_arn('rainmaker/nodes/*/from_cloud', region), get_topic_arn('rainmaker_*/nodes/*/from_cloud', region)]
         ))
@@ -362,6 +366,36 @@ class GroupAPI(Construct):
         add_cors_options(
             self, "SubgroupOptionsMethod", common_resources,
             subgroup_resource_id, allowed_methods=["PATCH", "DELETE"]
+        )
+
+        # Add custom-data resource: /v1/groups/{groupId}/custom-data (GET, PATCH, DELETE)
+        group_custom_data_resource_id = get_or_create_api_resource(
+            self, "GroupCustomDataResource", common_resources,
+            group_id_resource_id, "custom-data"
+        )
+        for method in ("GET", "PATCH", "DELETE"):
+            create_cfn_api_method(
+                self, f"GroupCustomData{method.capitalize()}Method", common_resources,
+                group_custom_data_resource_id, method, self.group_function
+            )
+        add_cors_options(
+            self, "GroupCustomDataOptionsMethod", common_resources,
+            group_custom_data_resource_id, allowed_methods=["GET", "PATCH", "DELETE"]
+        )
+
+        # Add subgroup custom-data resource: /v1/groups/{groupId}/subgroups/{subGroupId}/custom-data (GET, PATCH, DELETE)
+        subgroup_custom_data_resource_id = get_or_create_api_resource(
+            self, "SubgroupCustomDataResource", common_resources,
+            subgroup_resource_id, "custom-data"
+        )
+        for method in ("GET", "PATCH", "DELETE"):
+            create_cfn_api_method(
+                self, f"SubgroupCustomData{method.capitalize()}Method", common_resources,
+                subgroup_custom_data_resource_id, method, self.group_function
+            )
+        add_cors_options(
+            self, "SubgroupCustomDataOptionsMethod", common_resources,
+            subgroup_custom_data_resource_id, allowed_methods=["GET", "PATCH", "DELETE"]
         )
 
         # Add sharing-requests resource: /v1/groups/{groupId}/subgroups/{subGroupId}/sharing-requests

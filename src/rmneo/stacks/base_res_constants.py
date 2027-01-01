@@ -31,6 +31,7 @@ TABLE_NAMES = {
     'GROUP_DEVICE_MAPPING': 'rmng-group-node-assoc',
     'SHARING_REQUESTS': 'rmng-sharing-requests',
     'AUTOMATIONS': 'rmng-automations',
+    'CUSTOM_DATA': 'rmng-custom-data',
 
     'NODE_DETAILS': 'rmng-nodes',
     'NODES_ONLINE': 'rmng-nodes-online',

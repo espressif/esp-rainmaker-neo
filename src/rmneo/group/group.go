@@ -6,6 +6,7 @@ package group
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	ddbu "github.com/espressif/esp-rainmaker-neo/src/awsutils/dynamodbutil"
 	"github.com/espressif/esp-rainmaker-neo/src/awsutils/lambdautil"
+	"github.com/espressif/esp-rainmaker-neo/src/rmneo/customdata"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/group_node_db"
 	"github.com/espressif/esp-rainmaker-neo/src/rmneo/db/sharing_request_db"
@@ -78,6 +80,7 @@ type SubGroup struct {
 	SubGroupID       string
 	SubGroupName     string
 	NodeGroupEntries map[string]*group_node_db.GroupNode // node_id -> group_node_item
+	CustomData       customdata.EntityCustomData         // filled only by LoadCustomData
 }
 
 type Group struct {
@@ -88,6 +91,7 @@ type Group struct {
 	SubGroups        []SubGroup                          // subgroup_id -> node_id -> group_node_item
 	Capabilities     []string
 	CapabilityData   map[string]map[string]interface{}
+	CustomData       customdata.EntityCustomData // filled only by LoadCustomData
 }
 
 type GroupInDB struct {
@@ -98,7 +102,8 @@ type GroupInDB struct {
 
 // CreateGroupOptions contains optional parameters for group creation
 type CreateGroupOptions struct {
-	Capabilities []string `json:"capabilities,omitempty"`
+	Capabilities []string                   `json:"capabilities,omitempty"`
+	CustomData   customdata.CustomDataPatch `json:"custom_data,omitempty"` // nil writes no custom-data entry
 }
 
 // CreateGroupForUserWithOptions creates a new top-level group with optional capabilities.
@@ -113,11 +118,18 @@ func CreateGroupForUserWithOptions(ctx *rmngctx.RmngContext, groupName string, o
 	var capabilityData map[string]map[string]interface{}
 
 	var capabilities []string
+	var customData customdata.CustomDataPatch
 	if opts != nil {
 		capabilities = opts.Capabilities
+		customData = opts.CustomData
 	}
 	if err := ValidateCapabilities(capabilities); err != nil {
 		return nil, rmerror.NewRMError(err, "invalid capabilities")
+	}
+	// The groupCreator is the group's primary; the checks do not depend on the group id, which is not chosen yet.
+	groupCreator, _ := buildCustomDataCaller(ctx, "", utils.GroupPrimaryAccess)
+	if err := customdata.ValidateInitialCustomData(newGroupCustomDataEntity(""), groupCreator, customData); err != nil {
+		return nil, rmerror.NewRMError(errors.Join(ErrInvalidInitialCustomData, err), "invalid custom data in group create").WithClientStatus(rmerror.NewRMError(err, "").ClientError())
 	}
 
 	for i := 0; i < 3; i++ {
@@ -165,6 +177,15 @@ func CreateGroupForUserWithOptions(ctx *rmngctx.RmngContext, groupName string, o
 	if err := invokeCapabilityOnUserJoinGroup(ctx, group.GroupID, ctx.Accessor.GetID(), group.Capabilities); err != nil {
 		rlog.Error(ctx).Err(err).Msg("Failed to invoke OnUserJoinGroup for capabilities")
 		// Don't fail the group creation, just log the error
+	}
+
+	// With no custom_data there is no item yet: a GET reads {} and the first PATCH creates it.
+	if len(customData) > 0 {
+		if err := customdata.CreateInitialCustomData(ctx, newGroupCustomDataEntity(group.GroupID), groupCreator, customData); err != nil {
+			// The row stays, so keep the reason's status; read it before the join, since rmerror follows single-error unwraps only.
+			status, reason := rmerror.NewRMError(err, "").ClientError()
+			return nil, rmerror.NewRMError(errors.Join(ErrCustomDataNotSaved, err), "failed to save custom data of a new entity").WithClientStatus(status, fmt.Sprintf("%s was created, but its custom data was not saved: %s. Send it with PATCH", "Group "+group.GroupID, reason))
+		}
 	}
 
 	return group, nil
@@ -310,17 +331,21 @@ func (g Group) HasWholeGroupAccess() bool {
 	return g.AccessType == utils.GroupPrimaryAccess || g.AccessType == utils.GroupSecondaryAccess
 }
 
-// CreateSubGroup creates a new subgroup within the given parent group.
-func CreateSubGroup(ctx *rmngctx.RmngContext, parentGroupID, subGroupName string) (*SubGroup, error) {
+// CreateSubGroup applies first-write defaults for the creator's role on the parent group.
+func CreateSubGroup(ctx *rmngctx.RmngContext, parentGroupID, subGroupName string, customData customdata.CustomDataPatch) (*SubGroup, error) {
 	groupDB := group_db.NewGroupDB(ctx)
 
 	var subGroup *SubGroup
-	var err error
 
 	// Check that we have access to the parent group
-	_, err = GetUserGroupAccess(ctx, parentGroupID)
+	access, err := GetUserGroupAccess(ctx, parentGroupID)
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "parent group does not exist")
+	}
+	// The checks do not depend on the subgroup id, which is not chosen yet.
+	subgroupCreator, _ := buildCustomDataCaller(ctx, parentGroupID, access)
+	if err := customdata.ValidateInitialCustomData(newSubgroupCustomDataEntity(parentGroupID, ""), subgroupCreator, customData); err != nil {
+		return nil, rmerror.NewRMError(errors.Join(ErrInvalidInitialCustomData, err), "invalid custom data in subgroup create").WithClientStatus(rmerror.NewRMError(err, "").ClientError())
 	}
 
 	for i := 0; i < 5; i++ {
@@ -341,6 +366,14 @@ func CreateSubGroup(ctx *rmngctx.RmngContext, parentGroupID, subGroupName string
 
 	if err != nil {
 		return nil, rmerror.NewRMError(err, "failed to create unique subgroup after 3 attempts")
+	}
+
+	if len(customData) > 0 {
+		if err := customdata.CreateInitialCustomData(ctx, newSubgroupCustomDataEntity(parentGroupID, subGroup.SubGroupID), subgroupCreator, customData); err != nil {
+			// The row stays, so keep the reason's status; read it before the join, since rmerror follows single-error unwraps only.
+			status, reason := rmerror.NewRMError(err, "").ClientError()
+			return nil, rmerror.NewRMError(errors.Join(ErrCustomDataNotSaved, err), "failed to save custom data of a new entity").WithClientStatus(status, fmt.Sprintf("%s was created, but its custom data was not saved: %s. Send it with PATCH", "Subgroup "+subGroup.SubGroupID, reason))
+		}
 	}
 
 	return subGroup, nil
@@ -660,6 +693,11 @@ func DeleteGroup(ctx *rmngctx.RmngContext, groupID string) error {
 		return rmerror.NewRMError(err, "failed to delete user-group mappings")
 	}
 
+	// After the rows, so a PATCH that starts later finds no row and cannot recreate the data; a leftover is unreachable once the group is gone.
+	if err := customdata.DeleteCustomData(ctx, newGroupCustomDataEntity(groupID)); err != nil {
+		rlog.Warn(ctx).Err(err).Str("groupID", groupID).Msg("failed to delete custom data of deleted group")
+	}
+
 	CleanupGroupAsync(ctx, groupID)
 
 	return nil
@@ -711,6 +749,11 @@ func DeleteSubGroup(ctx *rmngctx.RmngContext, groupID string, subGroupID string)
 	err = groupDB.DeleteSubGroup(groupID, subGroupID)
 	if err != nil {
 		return rmerror.NewRMError(err, "failed to delete subgroup")
+	}
+
+	// After the row, so a later PATCH cannot recreate the data (custom-data.md Known limitations).
+	if err := customdata.DeleteCustomData(ctx, newSubgroupCustomDataEntity(groupID, subGroupID)); err != nil {
+		rlog.Warn(ctx).Err(err).Str("subGroupID", subGroupID).Msg("failed to delete custom data of deleted subgroup")
 	}
 
 	userGroupDB := user_group_db.NewUserGroupDB(ctx)

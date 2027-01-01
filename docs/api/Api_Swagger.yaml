@@ -78,6 +78,8 @@ tags:
   - name: Group Management
     description:
       Create, list, update, and delete groups and subgroups; manage memberships.
+  - name: User Custom Data
+    description: Key-value data on the caller's own account, such as the last selected home.
   - name: Group Sharing
     description: Share an entire group with another user.
   - name: Subgroup Sharing
@@ -921,6 +923,127 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /v1/user/custom-data:
+    get:
+      summary: Read the caller's own custom data
+      description: |
+        Returns every key on the caller's own account, each with its effective `p`
+        (`usr`, the user, is implied). Product keys under the reserved `_` prefix are
+        returned only when their `p.r` or `p.rw` names `usr`. A user with no data reads `{}`.
+      tags:
+        - User Custom Data
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/CustomDataKeys"
+      responses:
+        "200":
+          description: The readable entity custom data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserCustomData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller is a device, not a signed-in user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    patch:
+      summary: Add, change or delete keys on the caller's own custom data
+      description: |
+        Same body and merge rules as the group route. The caller is the user, `usr`, which
+        is implied on every key and dropped if named; only `ad` may be named. Keys
+        starting with `_` are reserved for the product and a request naming one is 400.
+        A body over 64 KB is 413.
+      tags:
+        - User Custom Data
+      security:
+        - sigv4: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [custom_data]
+              properties:
+                custom_data:
+                  $ref: "#/components/schemas/UserCustomDataPatch"
+      responses:
+        "200":
+          description: All keys applied; the body is what the caller may now read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserCustomData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller is a device, not a signed-in user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Custom data kept changing while saving, by other writes to the same map; send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The body, or the stored map it would produce, is over 64 KB; the message states the cap.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The custom data was not saved, or it was saved but some members may still see the old data; the message says which, and sending the request again completes it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    delete:
+      summary: Clear the caller's own custom data
+      description: Removes every key the user wrote; keys under the reserved `_` prefix stay.
+      tags:
+        - User Custom Data
+      security:
+        - sigv4: []
+      responses:
+        "204":
+          description: Cleared
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller is a device, not a signed-in user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Custom data kept changing while clearing, by other writes to the same map; send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The custom data was not saved, or it was saved but some members may still see the old data; the message says which, and sending the request again completes it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   # ----------------------------------------------------------------------
   # ASSISTED CLAIMING
   # ----------------------------------------------------------------------
@@ -1173,6 +1296,12 @@ paths:
                 $ref: "#/components/schemas/CreateGroupResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "413":
+          description: "`custom_data` is over 64 KB; nothing is created, and the message states the cap."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1183,11 +1312,14 @@ paths:
     get:
       summary: List groups for the user
       description: |
-        Retrieves a list of groups of current user.
+        Retrieves a list of groups of current user. Custom data is embedded only with
+        `include=custom_data`, since every group and subgroup may carry up to 64 KB of it.
       tags:
         - Group Management
       security:
         - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/GroupInclude"
       responses:
         "200":
           description: Successful response
@@ -1305,6 +1437,12 @@ paths:
                 $ref: "#/components/schemas/CreateSubgroupResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "413":
+          description: "`custom_data` is over 64 KB; nothing is created, and the message states the cap."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1331,6 +1469,7 @@ paths:
         - sigv4: []
       parameters:
         - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/GroupInclude"
       responses:
         "200":
           description: Successful response
@@ -1492,6 +1631,275 @@ paths:
                 $ref: "#/components/schemas/SuccessResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
+
+  /v1/groups/{groupId}/custom-data:
+    get:
+      summary: Read a group's custom data
+      description: |
+        Returns the keys on the main group whose `p.r` or `p.rw` holds the caller's role,
+        each with its effective `p` (defaults applied). Keys the caller may not read are
+        simply absent. The caller's role comes from their membership: `prim`, `sec`,
+        or `sub` for a subgroup-shared member, who cannot reach the main group and gets 404.
+        A controller holds no role and gets 404.
+      tags:
+        - Group Management
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/CustomDataKeys"
+      responses:
+        "200":
+          description: The readable entity custom data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupCustomData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    patch:
+      summary: Add, change or delete keys on a group's custom data
+      description: |
+        Merges the request into the stored map: keys not named are untouched, `null` deletes a
+        key. On an existing key the `v` merges per RFC 7396 (objects field by field, `null`
+        removes a field, arrays and scalars replace) unless `op` is `replace`. All-or-nothing:
+        every key is validated and permission-checked against the stored entity custom data before anything
+        is written. Any member may create a key; changing or deleting an existing key needs the
+        caller's role in that key's `p.rw`, and only `prim` may change an existing key's
+        `p` (see `GroupCustomDataValueWithPerms` for role and default rules). Keys starting with `_` are
+        reserved and return `400`. A body over 64 KB is `413`; more than 200 keys, or a `v`
+        nested deeper than 28 levels, or with a number out of range, is `400`. Only the named keys are written; a
+        write racing another is checked again on the map the other left, so neither change is
+        lost. Key names are not private: a member who cannot read a key can
+        still learn that it exists.
+      tags:
+        - Group Management
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [custom_data]
+              properties:
+                custom_data:
+                  $ref: "#/components/schemas/GroupCustomDataPatch"
+      responses:
+        "200":
+          description: All keys applied; the body is what the caller may now read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupCustomData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: An existing key's `p.rw` excludes the caller's role, or a member other than `prim` changed an existing key's `p`; the message names the keys. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Custom data kept changing while saving, by other writes to the same map; send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The body, or the stored map it would produce, is over 64 KB; the message states the cap.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The custom data was not saved, or it was saved but some members may still see the old data; the message says which, and sending the request again completes it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    delete:
+      summary: Clear a group's custom data
+      description: Removes every member-written key; keys under the reserved `_` prefix stay. Only the primary member may; any other member is 403 and a non-member 404, as on the other routes.
+      tags:
+        - Group Management
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+      responses:
+        "204":
+          description: Cleared
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller is a member but not the primary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Custom data kept changing while clearing, by other writes to the same map; send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The custom data was not saved, or it was saved but some members may still see the old data; the message says which, and sending the request again completes it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/groups/{groupId}/subgroups/{subGroupId}/custom-data:
+    get:
+      summary: Read a subgroup's custom data
+      description: |
+        As for the group route, on one subgroup. A subgroup-shared member reaches only the
+        subgroups on its grant; any other subgroup, and `NONE`, answer 404. A subgroup that
+        does not exist is 404.
+      tags:
+        - Group Management
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/SubGroupId"
+        - $ref: "#/components/parameters/CustomDataKeys"
+      responses:
+        "200":
+          description: The readable entity custom data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubgroupCustomData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    patch:
+      summary: Add, change or delete keys on a subgroup's custom data
+      description: |
+        As for the group route, on one subgroup. A subgroup key may additionally name the
+        `sub` role. A key written without `p` is readable by every member role (`sec`, `sub`) and
+        writable by `prim` plus the writer's role; a key the subgroup-shared member should
+        edit sets `"rw": ["sub"]`. A subgroup that does not exist is 404.
+      tags:
+        - Group Management
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/SubGroupId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [custom_data]
+              properties:
+                custom_data:
+                  $ref: "#/components/schemas/SubgroupCustomDataPatch"
+      responses:
+        "200":
+          description: All keys applied; the body is what the caller may now read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubgroupCustomData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: An existing key's `p.rw` excludes the caller's role, or a member other than `prim` changed an existing key's `p`; the message names the keys. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Custom data kept changing while saving, by other writes to the same map; send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The body, or the stored map it would produce, is over 64 KB; the message states the cap.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The custom data was not saved, or it was saved but some members may still see the old data; the message says which, and sending the request again completes it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    delete:
+      summary: Clear a subgroup's custom data
+      description: Removes every member-written key; keys under the reserved `_` prefix stay. Only the primary member may; any other member is 403, and a non-member or a subgroup that does not exist 404.
+      tags:
+        - Group Management
+      security:
+        - sigv4: []
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/SubGroupId"
+      responses:
+        "204":
+          description: Cleared
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller is a member but not the primary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Custom data kept changing while clearing, by other writes to the same map; send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The custom data was not saved, or it was saved but some members may still see the old data; the message says which, and sending the request again completes it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/groups/{groupId}/nodes/{nodeId}:
     delete:
@@ -4962,6 +5370,26 @@ components:
         type: string
       description: The unique identifier of the group.
 
+    GroupInclude:
+      name: include
+      in: query
+      required: false
+      style: form
+      explode: false
+      schema:
+        type: array
+        items:
+          type: string
+          enum: [custom_data]
+      example: [custom_data]
+      description: Extras to embed, comma-separated. `custom_data` adds each group's and subgroup's readable custom data; without it, groups and subgroups carry no `custom_data`.
+    CustomDataKeys:
+      in: query
+      name: keys
+      required: false
+      schema:
+        type: string
+      description: Comma-separated key names to return instead of every readable key
     SubGroupId:
       in: path
       name: subGroupId
@@ -5537,6 +5965,10 @@ components:
           description:
             Optional list of capabilities to enable for this group (e.g.,
             ["matter"])
+        custom_data:
+          allOf:
+            - $ref: "#/components/schemas/GroupCustomDataPatch"
+          description: Optional keys written right after the group, with first-write defaults for the creator, who is its primary. If they are refused, no group is created. If the write fails, the group stays and the error, with the reason's status, names it. Send the data again with PATCH
 
     CreateGroupResponse:
       type: object
@@ -5724,6 +6156,8 @@ components:
             $ref: "#/components/schemas/SubGroupInfo"
         matter:
           $ref: "#/components/schemas/MatterTransportResponse"
+        custom_data:
+          $ref: "#/components/schemas/GroupCustomData"
         message:
           type: string
 
@@ -5794,8 +6228,182 @@ components:
           items:
             type: string
           description: List of node IDs associated with this subgroup
+        custom_data:
+          $ref: "#/components/schemas/SubgroupCustomData"
         message:
           type: string
+
+    CustomDataOp:
+      type: string
+      enum: [merge, replace]
+      default: merge
+      description: Request only. How `v` combines with the stored one on an existing key, RFC 7396 merge by default; `replace` takes it whole. Ignored on a new key.
+
+    GroupCustomDataValueWithPerms:
+      type: object
+      additionalProperties: false
+      required: [v]
+      properties:
+        v:
+          description: Any JSON value, nested at most 28 levels of objects and arrays. A number must be from 1e-130 to below 1e126 and is exact to about 15 digits, so send a longer one as text; `1.0` reads back as `1`. A field name may not be empty
+        p:
+          type: object
+          additionalProperties: false
+          description: Which roles may read (`r`), and read and write (`rw`), a key, on top of the implied `prim` (primary). On a new key a missing `r` means every member role and a missing `rw` means the writer's role; on an existing key a missing list keeps the stored one. A read shows `prim` first, then the stored list; by default `ad` neither reads nor writes member-written keys. Only `prim` may change an existing key's lists. Keys may name `sec` (secondary), `node` (the group's nodes) and `ad` (admin); `node` and `ad` grant no access yet. `prim` is dropped on the way in. An empty `rw` means only `prim` may change the key.
+          properties:
+            r:
+              type: array
+              items:
+                type: string
+                enum: [prim, sec, node, ad]
+              default: [prim, sec]
+              description: Roles that may read the key; roles in `rw` read it too. Default when omitted on a new key, as a read shows it.
+            rw:
+              type: array
+              items:
+                type: string
+                enum: [prim, sec, node, ad]
+              description: |
+                Roles that may read, change and delete the key. Default when omitted on a new key, as a read shows it:
+
+                | Written by | Default `rw` |
+                | --- | --- |
+                | `prim` | `["prim"]` |
+                | `sec` | `["prim", "sec"]` |
+        op:
+          $ref: "#/components/schemas/CustomDataOp"
+
+    SubgroupCustomDataValueWithPerms:
+      type: object
+      additionalProperties: false
+      required: [v]
+      properties:
+        v:
+          description: Any JSON value, nested at most 28 levels of objects and arrays. A number must be from 1e-130 to below 1e126 and is exact to about 15 digits, so send a longer one as text; `1.0` reads back as `1`. A field name may not be empty
+        p:
+          type: object
+          additionalProperties: false
+          description: Which roles may read (`r`), and read and write (`rw`), a key, on top of the implied `prim` (primary). On a new key a missing `r` means every member role and a missing `rw` means the writer's role; on an existing key a missing list keeps the stored one. A read shows `prim` first, then the stored list; by default `ad` neither reads nor writes member-written keys. Only `prim` may change an existing key's lists. Keys may name `sec` (secondary), `sub` (subgroup-shared member), `node` (the group's nodes) and `ad` (admin); `node` and `ad` grant no access yet. `prim` is dropped on the way in. An empty `rw` means only `prim` may change the key.
+          properties:
+            r:
+              type: array
+              items:
+                type: string
+                enum: [prim, sec, sub, node, ad]
+              default: [prim, sec, sub]
+              description: Roles that may read the key; roles in `rw` read it too. Default when omitted on a new key, as a read shows it.
+            rw:
+              type: array
+              items:
+                type: string
+                enum: [prim, sec, sub, node, ad]
+              description: |
+                Roles that may read, change and delete the key. Default when omitted on a new key, as a read shows it:
+
+                | Written by | Default `rw` |
+                | --- | --- |
+                | `prim` | `["prim"]` |
+                | `sec` | `["prim", "sec"]` |
+                | `sub` | `["prim", "sub"]` |
+        op:
+          $ref: "#/components/schemas/CustomDataOp"
+
+    UserCustomDataValueWithPerms:
+      type: object
+      additionalProperties: false
+      required: [v]
+      properties:
+        v:
+          description: Any JSON value, nested at most 28 levels of objects and arrays. A number must be from 1e-130 to below 1e126 and is exact to about 15 digits, so send a longer one as text; `1.0` reads back as `1`. A field name may not be empty
+        p:
+          type: object
+          additionalProperties: false
+          description: Which roles may read (`r`), and read and write (`rw`), a key, on top of the implied `usr` (the user). On an existing key a missing list keeps the stored one. A read shows `usr` first, then the stored list; by default `ad` neither reads nor writes the user's keys. Keys may name only `ad` (admin), which grants no access yet. `usr` is dropped on the way in. An empty `rw` means only `usr` may change the key.
+          properties:
+            r:
+              type: array
+              items:
+                type: string
+                enum: [usr, ad]
+              default: [usr]
+              description: Roles that may read the key; roles in `rw` read it too. Default when omitted on a new key, as a read shows it.
+            rw:
+              type: array
+              items:
+                type: string
+                enum: [usr, ad]
+              default: [usr]
+              description: Roles that may read, change and delete the key. Default when omitted on a new key, as a read shows it.
+        op:
+          $ref: "#/components/schemas/CustomDataOp"
+
+    GroupCustomData:
+      type: object
+      description: Stored values with perms the caller may read, keyed by name (`^[A-Za-z0-9_-]{1,64}$`), each with its effective perms. Omitted from group reads when the caller may read nothing, which is always the case for a controller.
+      additionalProperties:
+        $ref: "#/components/schemas/GroupCustomDataValueWithPerms"
+      example:
+        theme: {"v": {"dark": true}, "p": {"r": ["prim", "sec"], "rw": ["prim"]}}
+        scene_list: {"v": ["movie"], "p": {"r": ["prim", "sec"], "rw": ["prim", "sec"]}}
+
+    SubgroupCustomData:
+      type: object
+      description: Stored values with perms the caller may read on one subgroup, keyed by name (`^[A-Za-z0-9_-]{1,64}$`), each with its effective perms. Omitted from a subgroup in group reads when the caller may read nothing.
+      additionalProperties:
+        $ref: "#/components/schemas/SubgroupCustomDataValueWithPerms"
+      example:
+        room_icon: {"v": "sofa", "p": {"r": ["prim", "sec", "sub"], "rw": ["prim"]}}
+        scene_order: {"v": ["movie", "dinner"], "p": {"r": ["prim", "sec", "sub"], "rw": ["prim", "sub"]}}
+
+    UserCustomData:
+      type: object
+      description: Stored values with perms on the caller's own account, keyed by name (`^[A-Za-z0-9_-]{1,64}$`), each with its effective perms.
+      additionalProperties:
+        $ref: "#/components/schemas/UserCustomDataValueWithPerms"
+      example:
+        last_home: {"v": "group-1", "p": {"r": ["usr"], "rw": ["usr"]}}
+        units: {"v": {"temperature": "C", "wind": "kmh"}, "p": {"r": ["usr"], "rw": ["usr"]}}
+
+    GroupCustomDataPatch:
+      type: object
+      description: Keys to add or change (a value with perms) or delete (`null`), at most 200 per request
+      maxProperties: 200
+      additionalProperties:
+        nullable: true
+        allOf:
+          - $ref: "#/components/schemas/GroupCustomDataValueWithPerms"
+      example:
+        theme: {"v": {"dark": true}}
+        scene_list: {"v": ["movie"], "p": {"rw": ["prim", "sec"]}}
+        layout: {"v": {"cols": 2}, "op": "replace"}
+        old_key: null
+
+    SubgroupCustomDataPatch:
+      type: object
+      description: Keys to add or change (a value with perms) or delete (`null`), at most 200 per request
+      maxProperties: 200
+      additionalProperties:
+        nullable: true
+        allOf:
+          - $ref: "#/components/schemas/SubgroupCustomDataValueWithPerms"
+      example:
+        room_icon: {"v": "sofa"}
+        scene_order: {"v": ["movie", "dinner"], "p": {"rw": ["sub"]}, "op": "replace"}
+        old_key: null
+
+    UserCustomDataPatch:
+      type: object
+      description: Keys to add or change (a value with perms) or delete (`null`), at most 200 per request
+      maxProperties: 200
+      additionalProperties:
+        nullable: true
+        allOf:
+          - $ref: "#/components/schemas/UserCustomDataValueWithPerms"
+      example:
+        last_home: {"v": "group-1"}
+        units: {"v": {"temperature": "C", "wind": "kmh"}}
+        recent_scenes: {"v": ["movie", "dinner"], "op": "replace"}
+        old_key: null
 
     CreateSubgroupRequest:
       type: object
@@ -5803,6 +6411,10 @@ components:
         subgroup_name:
           type: string
           description: The name of the subgroup to create
+        custom_data:
+          allOf:
+            - $ref: "#/components/schemas/SubgroupCustomDataPatch"
+          description: Optional keys written right after the subgroup, with first-write defaults for the creator's role on the parent group. If they are refused, no subgroup is created. If the write fails, the subgroup stays and the error, with the reason's status, names it. Send the data again with PATCH
 
     CreateSubgroupResponse:
       type: object

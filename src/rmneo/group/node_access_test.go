@@ -62,9 +62,9 @@ var _ = Describe("GetUserNodeAccess", func() {
 		parentGroup, err := group.CreateGroupForUserWithOptions(ownerCtx, "Node Access Parent", nil)
 		Expect(err).To(BeNil())
 		parentID = parentGroup.GroupID
-		sharedSub, err := group.CreateSubGroup(ownerCtx, parentID, "Shared")
+		sharedSub, err := group.CreateSubGroup(ownerCtx, parentID, "Shared", nil)
 		Expect(err).To(BeNil())
-		otherSub, err := group.CreateSubGroup(ownerCtx, parentID, "Other")
+		otherSub, err := group.CreateSubGroup(ownerCtx, parentID, "Other", nil)
 		Expect(err).To(BeNil())
 		ShareAndApproveSubGroup(ownerCtx, sharedCtx, parentID, sharedSub.SubGroupID)
 

@@ -530,7 +530,7 @@ var _ = Describe("TriggerService Sharing access", func() {
 	})
 
 	It("subgroup access: subgroup share grants get/put/delete then unshare revokes", func() {
-		createdSubgroup, err := group.CreateSubGroup(ownerCtx, groupID, "Test Subgroup")
+		createdSubgroup, err := group.CreateSubGroup(ownerCtx, groupID, "Test Subgroup", nil)
 		Expect(err).To(BeNil())
 		Expect(createdSubgroup).ToNot(BeNil())
 		subgroupID := createdSubgroup.SubGroupID

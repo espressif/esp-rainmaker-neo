@@ -464,6 +464,10 @@ def _reset_user(user):
         delete_user_groups(user)
     except Exception as e:
         print(f"Warning cleaning user groups: {e}")
+    try:
+        user.clear_custom_data()
+    except Exception as e:
+        print(f"Warning clearing user custom data: {e}")
     # These users come from a pool, so anything left set here lands on whichever test borrows next.
     try:
         # First: a set flag makes the interrupt callback tear down mid-disconnect.
@@ -1262,7 +1266,10 @@ def shared_subgroup(test_user2, associated_device):
         def _ensure_subgroup(self):
             if self._subgroup_id is None:
                 subgroup_name = f"Test Subgroup {uuid.uuid4()}"
-                subgroup_id = self._user1_group_api.create_subgroup(self._group_id, subgroup_name)
+                subgroup_id = self._user1_group_api.create_subgroup(self._group_id, subgroup_name, custom_data={
+                    "timer": {"v": 300, "p": {"rw": ["sec", "sub"]}},
+                    "scene": {"v": "movie", "p": {"rw": ["sec"]}},
+                })
                 assert subgroup_id is not None, "Failed to create subgroup"
                 self._user1_group_api.add_node_to_subgroup(self._group_id, subgroup_id, self._device.node_thing_name)
                 self._subgroup_id = subgroup_id

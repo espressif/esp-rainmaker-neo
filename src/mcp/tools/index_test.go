@@ -60,7 +60,7 @@ var _ = Describe("Node index", func() {
 	It("records the rooms a node belongs to", func() {
 		grp, err := group.CreateGroupForUserWithOptions(ctx, "Home", nil)
 		Expect(err).NotTo(HaveOccurred())
-		kitchen, err := group.CreateSubGroup(ctx, grp.GroupID, "Kitchen")
+		kitchen, err := group.CreateSubGroup(ctx, grp.GroupID, "Kitchen", nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		addNode(ctx, grp.GroupID, "node-a")
@@ -76,9 +76,9 @@ var _ = Describe("Node index", func() {
 	It("records every room a node is in at once", func() {
 		grp, err := group.CreateGroupForUserWithOptions(ctx, "Home", nil)
 		Expect(err).NotTo(HaveOccurred())
-		kitchen, err := group.CreateSubGroup(ctx, grp.GroupID, "Kitchen")
+		kitchen, err := group.CreateSubGroup(ctx, grp.GroupID, "Kitchen", nil)
 		Expect(err).NotTo(HaveOccurred())
-		hallway, err := group.CreateSubGroup(ctx, grp.GroupID, "Hallway")
+		hallway, err := group.CreateSubGroup(ctx, grp.GroupID, "Hallway", nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		addNode(ctx, grp.GroupID, "node-a")

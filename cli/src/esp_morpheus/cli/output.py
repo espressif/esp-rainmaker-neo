@@ -404,5 +404,15 @@ def parse_json_arg(text, path=None):
         fail(f"Invalid JSON: {e}")
 
 
+def parse_custom_data_patch(data, file_path):
+    """The custom-data patch a `custom-data update` command was given, as DATA words or with --file: a JSON object of keys."""
+    if not data and not file_path:
+        fail('Give the custom data patch as DATA or with --file')
+    patch = parse_json_arg(' '.join(data), file_path)
+    if not isinstance(patch, dict):
+        fail(f"Expected a JSON object of keys, got {type(patch).__name__}")
+    return patch
+
+
 def is_tty():
     return sys.stdout.isatty()

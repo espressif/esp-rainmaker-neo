@@ -154,9 +154,12 @@ someone@example.com > q
 esp-morpheus [--client-outputs SRC] [--json] [--raw] [-v]
   user [--password PW] <identity> [SUBCOMMAND...]             # no subcommand -> prompt
       auth  connect  subscribe  publish  read-shadow  upload-file
+      custom-data            get | update | clear
       api                    get | post | put | patch | delete
       group                  create | list | rename | add-capabilities | share | users
+      group custom-data      get | update | clear
       group subgroup         create | rename | add-node | remove-node | share
+      group subgroup custom-data  get | update | clear
       node                   assoc | remove | claim
       matter                 initiate | verify | confirm | get-noc
       sharing                received | sent | accept | reject | withdraw
@@ -218,7 +221,12 @@ sharing received                           # shares sent to me
 sharing sent <group_id> --sent-by me       # shares my group sent that I sent
 sharing withdraw <group_id> <request_id>   # take back a pending invite
 group users <group_id>                     # a group's users and their access
+group custom-data update <group_id> --file custom_data.json   # write custom data keys
+group subgroup custom-data get <group_id> <subgroup_id>      # a subgroup's custom data
+custom-data update --file user_custom_data.json              # write this user's own custom data keys
 ```
+
+`src/esp_morpheus/data/examples/` has an example file for each `--file` above.
 
 `node camera-stream --local` signals over the camera's Local Control service instead of KVS, so signaling stays on the LAN:
 

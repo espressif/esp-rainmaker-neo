@@ -101,7 +101,7 @@ const (
 // ErrLastPrimaryUser is returned when removing a user would leave the group with no primary user; handlers map it to HTTP 409.
 var ErrLastPrimaryUser = errors.New("cannot remove the last primary user from the group")
 
-// ErrUserGroupNotFound means the caller has no group-level grant on the group: no row, or a subgroup-only one.
+// ErrUserGroupNotFound means no grant reaches the group or subgroup.
 var ErrUserGroupNotFound = errors.New("user group not found")
 
 var userGroupSchema = ddbu.Schema{
@@ -265,7 +265,7 @@ func (db *UserGroupDB) GetUserSubGroup(parentGroupID, subGroupID string) (*UserG
 		return nil, rmerror.NewRMError(err, "failed to get user group from DynamoDB")
 	}
 	if !exists {
-		return nil, rmerror.NewRMError(nil, "user group not found")
+		return nil, rmerror.NewRMError(ErrUserGroupNotFound, "user group not found")
 	}
 
 	// Group-level access (empty sub_entity_ids) covers any subgroup and returns
@@ -273,7 +273,7 @@ func (db *UserGroupDB) GetUserSubGroup(parentGroupID, subGroupID string) (*UserG
 	if len(entry.SubEntityIDs) > 0 {
 		hasSubGroup := slices.Contains(entry.SubEntityIDs, subGroupID)
 		if !hasSubGroup {
-			return nil, rmerror.NewRMError(nil, "user group not found")
+			return nil, rmerror.NewRMError(ErrUserGroupNotFound, "user group not found")
 		}
 		entry.SubEntityIDs = []string{subGroupID}
 	}

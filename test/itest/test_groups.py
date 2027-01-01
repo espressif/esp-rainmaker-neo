@@ -10,6 +10,7 @@ import pytest
 
 from py_sdk.test_group import Group
 from py_sdk.test_util import describe_thing_attributes, wait_until
+from src.rmneo.stacks.base_res_constants import TABLE_NAMES
 from test.itest.conftest import (
     IOT_ENDPOINT,
     REGION,
@@ -53,6 +54,12 @@ def test_create_subgroup(test_user1):
         ]
     }
     user1_group_api.verify_group_structure(main_group_id, expected_structure)
+
+    # A group created without custom_data has no items, like one created before rmng-custom-data existed: it reads {} and its first PATCH creates them.
+    assert user1_group_api.get_custom_data(main_group_id).json() == {}
+    response = user1_group_api.patch_custom_data(main_group_id, {"theme": {"v": "dark"}})
+    assert response.status_code == 200, response.text
+    assert user1_group_api.get_custom_data(main_group_id).json()["theme"]["v"] == "dark"
     user1_group_api.empty_and_delete_group(main_group_id)
 
 def test_update_group(test_user1):
@@ -76,6 +83,9 @@ def test_update_group(test_user1):
     assert group is not None, f"Group {group_id} not found after update"
     assert group["group_name"] == "Updated Group Name", f"Expected 'Updated Group Name', but got '{group['group_name']}'"
     assert group["access_type"] == "primary", f"Expected access_type 'primary' after update, got '{group.get('access_type')}'"
+
+    # A group that does not exist is 404 on its custom data
+    assert user1_group_api.get_custom_data("non-existent-group-id").status_code == 404
 
     # Clean up
     user1_group_api.delete_group(group_id)
@@ -116,6 +126,9 @@ def test_update_subgroup(test_user1):
         ]
     }
     user1_group_api.verify_group_structure(main_group_id, expected_structure_updated)
+
+    # A subgroup that does not exist is 404 on its custom data
+    assert user1_group_api.get_custom_data(main_group_id, "non-existent-subgroup-id").status_code == 404
 
     # Clean up
     user1_group_api.empty_and_delete_group(main_group_id)
@@ -1030,3 +1043,79 @@ def test_subgroup_delete_by_secondary_removes_member_mapping(test_user1, test_us
         )
     finally:
         owner_api.delete_group(group_id, warn_error=True)
+
+
+def test_custom_data_on_groups_and_subgroups(test_user1, test_user2):
+    owner_api = Group(test_user1)
+    secondary_api = Group(test_user2)
+    group_id = owner_api.create_group("Custom Data Home", custom_data={
+        "theme": {"v": {"mode": "dark"}},
+        "owner_note": {"v": "only me", "p": {"r": []}},
+    })
+    subgroup_id = owner_api.create_subgroup(group_id, "Kitchen", custom_data={"timer": {"v": 300}})
+    owner_api.share_group(group_id, test_user2.username, "secondary")
+    accept_sharing_request_for(test_user2, group_id, "")
+
+    # Positive: a merge keeps the other fields of a val, and the response shows the effective perms.
+    response = owner_api.patch_custom_data(group_id, {"theme": {"v": {"font": "large"}}})
+    assert response.status_code == 200, response.text
+    assert response.json()["theme"] == {"v": {"mode": "dark", "font": "large"}, "p": {"r": ["prim", "sec"], "rw": ["prim"]}}
+
+    response = secondary_api.get_custom_data(group_id)
+    assert response.status_code == 200, response.text
+    assert set(response.json()) == {"theme"}, "a secondary must not see a key whose r leaves it out"
+
+    response = secondary_api.patch_custom_data(group_id, {"scene": {"v": "movie"}}, subgroup_id=subgroup_id)
+    assert response.status_code == 200, response.text
+    assert response.json()["scene"]["p"] == {"r": ["prim", "sec", "sub"], "rw": ["prim", "sec"]}
+
+    listed = owner_api.list_groups(include_custom_data=True)
+    group = next(g for g in listed["groups"] if g["group_id"] == group_id)
+    assert set(group["custom_data"]) == {"theme", "owner_note"}
+    subgroup = next(s for s in group["subgroups"] if s["subgroup_id"] == subgroup_id)
+    assert set(subgroup["custom_data"]) == {"timer", "scene"}
+
+    # Negative: only the primary changes perms or clears the map; nothing was written.
+    response = secondary_api.patch_custom_data(group_id, {"scene": {"v": "dinner", "p": {"r": ["sec"]}}}, subgroup_id=subgroup_id)
+    assert response.status_code == 403, response.text
+    response = secondary_api.clear_custom_data(group_id)
+    assert response.status_code == 403, response.text
+    scene = owner_api.get_custom_data(group_id, subgroup_id=subgroup_id).json()["scene"]
+    assert scene == {"v": "movie", "p": {"r": ["prim", "sec", "sub"], "rw": ["prim", "sec"]}}
+    assert set(owner_api.get_custom_data(group_id).json()) == {"theme", "owner_note"}
+
+    response = owner_api.clear_custom_data(group_id)
+    assert response.status_code == 204, response.text
+    assert owner_api.get_custom_data(group_id).json() == {}
+
+    owner_api.unshare_group(group_id, test_user2.user_id)
+    owner_api.delete_subgroup(group_id, subgroup_id)
+    owner_api.delete_group(group_id)
+
+
+def test_custom_data_deleted_with_its_subgroup_and_group(test_user1):
+    owner_api = Group(test_user1)
+    group_id = owner_api.create_group("Custom Data Lifecycle", custom_data={"theme": {"v": "dark"}})
+    deleted_id = owner_api.create_subgroup(group_id, "Deleted", custom_data={"timer": {"v": 300}})
+    sibling_id = owner_api.create_subgroup(group_id, "Sibling", custom_data={"timer": {"v": 60}})
+
+    owner_api.delete_subgroup(group_id, deleted_id)
+
+    response = owner_api.get_custom_data(group_id, subgroup_id=deleted_id)
+    assert response.status_code == 404, response.text
+    response = owner_api.patch_custom_data(group_id, {"timer": {"v": 1}}, subgroup_id=deleted_id)
+    assert response.status_code == 404, response.text
+    assert owner_api.get_custom_data(group_id, subgroup_id=sibling_id).json()["timer"]["v"] == 60
+    assert owner_api.get_custom_data(group_id).json()["theme"]["v"] == "dark"
+
+    owner_api.delete_subgroup(group_id, sibling_id)
+    owner_api.delete_group(group_id)
+
+    # A deleted group's members lose access, so the API can only answer 404; the table shows the data went with it.
+    assert owner_api.get_custom_data(group_id).status_code == 404
+    items = boto3.client("dynamodb", region_name=REGION).query(
+        TableName=TABLE_NAMES["CUSTOM_DATA"],
+        KeyConditionExpression="entity_id = :owner",
+        ExpressionAttributeValues={":owner": {"S": f"group#{group_id}"}},
+    )["Items"]
+    assert items == [], f"custom data of deleted group {group_id} left behind: {items}"

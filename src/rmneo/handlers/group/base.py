@@ -73,3 +73,13 @@ class GroupBase(Construct):
             sort_key=dynamodb.Attribute(name="automation_id", type=dynamodb.AttributeType.STRING),
             removal_policy=RemovalPolicy.DESTROY,
         )
+
+        # Custom data of groups, subgroups and users: one item per owner, kept off rmng-groups so group loads never pay for it (see docs/en/specs/custom-data.md)
+        self.custom_data_table = ManagedTable(
+            self, "CustomDataTable",
+            common_resources=common_resources,
+            table_name=TABLE_NAMES['CUSTOM_DATA'],
+            partition_key=dynamodb.Attribute(name="entity_id", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="sub_entity_id", type=dynamodb.AttributeType.STRING),
+            removal_policy=RemovalPolicy.DESTROY,
+        )

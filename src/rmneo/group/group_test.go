@@ -188,7 +188,7 @@ var _ = Describe("Group", func() {
 
 	Describe("Subgroups", func() {
 		It("should return an error when the parent group does not exist", func() {
-			_, err := group.CreateSubGroup(rmng_context, "non-existent-group", "Subgroup")
+			_, err := group.CreateSubGroup(rmng_context, "non-existent-group", "Subgroup", nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("parent group does not exist"))
 		})
@@ -198,7 +198,7 @@ var _ = Describe("Group", func() {
 			Expect(err).To(BeNil())
 
 			subGroupName := "Subgroup"
-			subGroup, err := group.CreateSubGroup(rmng_context, parentGroup.GroupID, subGroupName)
+			subGroup, err := group.CreateSubGroup(rmng_context, parentGroup.GroupID, subGroupName, nil)
 			Expect(err).To(BeNil())
 			Expect(subGroup.SubGroupID).To(HaveLen(3))
 			Expect(subGroup.SubGroupID).To(MatchRegexp("^[a-z0-9]{3}$"))
@@ -227,9 +227,9 @@ var _ = Describe("Group", func() {
 			parentGroup, err := group.CreateGroupForUserWithOptions(rmng_context, "Parent Group", nil)
 			Expect(err).To(BeNil())
 
-			subGroup1, err := group.CreateSubGroup(rmng_context, parentGroup.GroupID, "Subgroup 1")
+			subGroup1, err := group.CreateSubGroup(rmng_context, parentGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
-			subGroup2, err := group.CreateSubGroup(rmng_context, parentGroup.GroupID, "Subgroup 2")
+			subGroup2, err := group.CreateSubGroup(rmng_context, parentGroup.GroupID, "Subgroup 2", nil)
 			Expect(err).To(BeNil())
 
 			expectedParentResult := group.Group{
@@ -247,7 +247,7 @@ var _ = Describe("Group", func() {
 		})
 
 		It("should not create subgroups with same subgroupIDs", func() {
-			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1")
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
 
 			groupDB := group_db.NewGroupDB(rmng_context)
@@ -263,11 +263,11 @@ var _ = Describe("Group", func() {
 			Expect(err).To(BeNil())
 
 			// Create subgroups
-			subGroup1, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1")
+			subGroup1, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
-			subGroup2, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 2")
+			subGroup2, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 2", nil)
 			Expect(err).To(BeNil())
-			subGroup3, err := group.CreateSubGroup(rmng_context, group2.GroupID, "Subgroup 3")
+			subGroup3, err := group.CreateSubGroup(rmng_context, group2.GroupID, "Subgroup 3", nil)
 			Expect(err).To(BeNil())
 
 			// List groups for the user
@@ -372,13 +372,13 @@ var _ = Describe("Group", func() {
 		)
 		BeforeEach(func() {
 			var err error
-			subGroup1, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1")
+			subGroup1, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
-			subGroup2, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 2")
+			subGroup2, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 2", nil)
 			Expect(err).To(BeNil())
-			subGroup3, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 3")
+			subGroup3, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 3", nil)
 			Expect(err).To(BeNil())
-			subGroup4, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 4")
+			subGroup4, err = group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 4", nil)
 			Expect(err).To(BeNil())
 
 			nodeID = "test-node"
@@ -635,7 +635,7 @@ var _ = Describe("Group", func() {
 		})
 
 		It("deletes the group after its nodes and subgroups are removed (full flow)", func() {
-			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1")
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
 
 			nodeID := "node1"
@@ -674,7 +674,7 @@ var _ = Describe("Group", func() {
 
 	Describe("DeleteSubGroup", func() {
 		It("deletes the subgroup after its nodes are removed from it (full flow)", func() {
-			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1")
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
 
 			nodeID := "node1"
@@ -709,9 +709,9 @@ var _ = Describe("Group", func() {
 
 			parentGroup, err := group.CreateGroupForUserWithOptions(rmngContext1, "Parent Group", nil)
 			Expect(err).To(BeNil())
-			subGroup1, err := group.CreateSubGroup(rmngContext1, parentGroup.GroupID, "Subgroup 1")
+			subGroup1, err := group.CreateSubGroup(rmngContext1, parentGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
-			subGroup2, err := group.CreateSubGroup(rmngContext1, parentGroup.GroupID, "Subgroup 2")
+			subGroup2, err := group.CreateSubGroup(rmngContext1, parentGroup.GroupID, "Subgroup 2", nil)
 			Expect(err).To(BeNil())
 
 			// Share both subgroups with another user (subentity access)
@@ -741,7 +741,7 @@ var _ = Describe("Group", func() {
 
 			parentGroup, err := group.CreateGroupForUserWithOptions(rmngContext1, "Parent Group", nil)
 			Expect(err).To(BeNil())
-			subGroup, err := group.CreateSubGroup(rmngContext1, parentGroup.GroupID, "Subgroup 1")
+			subGroup, err := group.CreateSubGroup(rmngContext1, parentGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
 
 			ShareAndApproveSubGroup(rmngContext1, rmngContext2, parentGroup.GroupID, subGroup.SubGroupID)
@@ -757,7 +757,7 @@ var _ = Describe("Group", func() {
 		})
 
 		It("should not affect the primary owner's mapping", func() {
-			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1")
+			subGroup, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
 
 			err = group.DeleteSubGroup(rmng_context, testGroup.GroupID, subGroup.SubGroupID)
@@ -778,11 +778,11 @@ var _ = Describe("Group", func() {
 		})
 
 		It("should remove only the targeted subgroup and preserve siblings", func() {
-			subGroup1, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1")
+			subGroup1, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
-			subGroup2, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 2")
+			subGroup2, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 2", nil)
 			Expect(err).To(BeNil())
-			subGroup3, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 3")
+			subGroup3, err := group.CreateSubGroup(rmng_context, testGroup.GroupID, "Subgroup 3", nil)
 			Expect(err).To(BeNil())
 
 			err = group.DeleteSubGroup(rmng_context, testGroup.GroupID, subGroup2.SubGroupID)
@@ -814,7 +814,7 @@ var _ = Describe("Group", func() {
 			owner := rmngctx.NewRmngContext(user.NewUser("sd-owner"))
 			parent, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
 			Expect(err).To(BeNil())
-			sub, err := group.CreateSubGroup(owner, parent.GroupID, "Kitchen")
+			sub, err := group.CreateSubGroup(owner, parent.GroupID, "Kitchen", nil)
 			Expect(err).To(BeNil())
 
 			ShareAndApproveGroup(owner, rmngctx.NewRmngContext(user.NewUser("sd-secondary")), parent.GroupID, utils.GroupSecondaryAccess)
@@ -832,7 +832,7 @@ var _ = Describe("Group", func() {
 			owner := rmngctx.NewRmngContext(user.NewUser("sd-owner2"))
 			parent, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
 			Expect(err).To(BeNil())
-			sub, err := group.CreateSubGroup(owner, parent.GroupID, "Kitchen")
+			sub, err := group.CreateSubGroup(owner, parent.GroupID, "Kitchen", nil)
 			Expect(err).To(BeNil())
 			ShareAndApproveSubGroup(owner, rmngctx.NewRmngContext(user.NewUser("sd-sub2")), parent.GroupID, sub.SubGroupID)
 
@@ -1074,7 +1074,7 @@ var _ = Describe("Group Sharing", func() {
 		})
 
 		It("should let a different user claim an unclaimed subgroup sharing request", func() {
-			subGroup, err := group.CreateSubGroup(rmngContext1, sharedGroupID.GroupID, "QR Subgroup")
+			subGroup, err := group.CreateSubGroup(rmngContext1, sharedGroupID.GroupID, "QR Subgroup", nil)
 			Expect(err).To(BeNil())
 
 			// A subgroup share carries no access_type of its own: it is always
@@ -1275,7 +1275,7 @@ var _ = Describe("Group Sharing", func() {
 		)
 		BeforeEach(func() {
 			// Create a subgroup in Shared Group and add a few nodes to the group
-			subGroup1, err := group.CreateSubGroup(rmngContext1, sharedGroupID.GroupID, "Subgroup 1")
+			subGroup1, err := group.CreateSubGroup(rmngContext1, sharedGroupID.GroupID, "Subgroup 1", nil)
 			Expect(err).To(BeNil())
 			nodeIDs := []string{"node1", "node2", "node3"}
 			for _, nodeID := range nodeIDs {
@@ -1347,12 +1347,12 @@ var _ = Describe("Group Sharing", func() {
 			parentGroupID = parentGroup.GroupID
 
 			// Create a subgroup
-			subGroup, err := group.CreateSubGroup(rmngContext1, parentGroupID, "Test Subgroup")
+			subGroup, err := group.CreateSubGroup(rmngContext1, parentGroupID, "Test Subgroup", nil)
 			Expect(err).To(BeNil())
 			subGroupID = subGroup.SubGroupID
 
 			// Create another subgroup
-			subGroup2, err := group.CreateSubGroup(rmngContext1, parentGroupID, "Test Subgroup 2")
+			subGroup2, err := group.CreateSubGroup(rmngContext1, parentGroupID, "Test Subgroup 2", nil)
 			Expect(err).To(BeNil())
 			subGroup2ID = subGroup2.SubGroupID
 			moreNodeIDs := []string{"node2", "node3", "node4"}
@@ -2185,7 +2185,7 @@ var _ = Describe("ListGroupSharingRequests", func() {
 		g, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
 		Expect(err).To(BeNil())
 		groupID = g.GroupID
-		sub, err := group.CreateSubGroup(owner, groupID, "Kitchen")
+		sub, err := group.CreateSubGroup(owner, groupID, "Kitchen", nil)
 		Expect(err).To(BeNil())
 		subGroupID = sub.SubGroupID
 
@@ -2376,10 +2376,10 @@ var _ = Describe("Deleting a group or subgroup with pending sharing requests", f
 		house, err := group.CreateGroupForUserWithOptions(owner, "House", nil)
 		Expect(err).To(BeNil())
 		groupID = house.GroupID
-		kitchen, err := group.CreateSubGroup(owner, groupID, "Kitchen")
+		kitchen, err := group.CreateSubGroup(owner, groupID, "Kitchen", nil)
 		Expect(err).To(BeNil())
 		kitchenID = kitchen.SubGroupID
-		bedroom, err := group.CreateSubGroup(owner, groupID, "Bedroom")
+		bedroom, err := group.CreateSubGroup(owner, groupID, "Bedroom", nil)
 		Expect(err).To(BeNil())
 		bedroomID = bedroom.SubGroupID
 		ShareAndApproveGroup(owner, secondary, groupID, utils.GroupSecondaryAccess)
@@ -2499,9 +2499,9 @@ var _ = Describe("ListUsersForGroupOrSubGroup", func() {
 		Expect(err).To(BeNil())
 
 		// Create subgroups
-		subGroup1, err = group.CreateSubGroup(rmng_context1, testGroup.GroupID, "Subgroup 1")
+		subGroup1, err = group.CreateSubGroup(rmng_context1, testGroup.GroupID, "Subgroup 1", nil)
 		Expect(err).To(BeNil())
-		subGroup2, err = group.CreateSubGroup(rmng_context1, testGroup.GroupID, "Subgroup 2")
+		subGroup2, err = group.CreateSubGroup(rmng_context1, testGroup.GroupID, "Subgroup 2", nil)
 		Expect(err).To(BeNil())
 
 		// Share the group with testUser2 (primary access)
@@ -3075,7 +3075,7 @@ var _ = Describe("Matter fabric access", func() {
 		Expect(err).To(BeNil())
 		groupID = g.GroupID
 
-		sub, err := group.CreateSubGroup(ctxOwner, groupID, "Kitchen")
+		sub, err := group.CreateSubGroup(ctxOwner, groupID, "Kitchen", nil)
 		Expect(err).To(BeNil())
 		subID = sub.SubGroupID
 	})
